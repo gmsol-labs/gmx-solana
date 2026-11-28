@@ -519,9 +519,9 @@ pub mod gmsol_evm_proxy {
     ///   high `s`, failed recovery or a recovered address differing from the EVM owner.
     /// - [`ProxyError::InvalidIntentNonce`] when a verified intent's nonce is not next.
     /// - [`ProxyError::NonceExhausted`] when the verified matching nonce is u64::MAX.
-    /// - SPL Token rejects a decimals mismatch with `MintDecimalsMismatch` and a
-    ///   balance below the amount with `InsufficientFunds`. Either failure rolls
-    ///   back the consumed nonce.
+    /// - SPL Token rejects a decimals mismatch with `MintDecimalsMismatch`, a
+    ///   balance below the amount with `InsufficientFunds` and a frozen source or
+    ///   destination with `AccountFrozen`.
     /// - CPI event emission fails if its supplied accounts are invalid.
     #[allow(clippy::too_many_arguments)]
     pub fn withdraw(
@@ -710,8 +710,7 @@ pub struct Withdraw<'info> {
     /// SPL Token mint withdrawn.
     pub mint: Account<'info, Mint>,
     /// Owner of the destination token account.
-    /// CHECK: only the address is used, as the signed recipient and the
-    /// destination's associated token account authority.
+    /// CHECK: only the address is used, as the signed recipient and the destination's ATA authority.
     pub recipient: UncheckedAccount<'info>,
     /// Proxy's associated token account for the mint.
     #[account(

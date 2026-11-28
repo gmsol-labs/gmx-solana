@@ -836,9 +836,9 @@
         "high `s`, failed recovery or a recovered address differing from the EVM owner.",
         "- [`ProxyError::InvalidIntentNonce`] when a verified intent's nonce is not next.",
         "- [`ProxyError::NonceExhausted`] when the verified matching nonce is u64::MAX.",
-        "- SPL Token rejects a decimals mismatch with `MintDecimalsMismatch` and a",
-        "balance below the amount with `InsufficientFunds`. Either failure rolls",
-        "back the consumed nonce.",
+        "- SPL Token rejects a decimals mismatch with `MintDecimalsMismatch`, a",
+        "balance below the amount with `InsufficientFunds` and a frozen source or",
+        "destination with `AccountFrozen`.",
         "- CPI event emission fails if its supplied accounts are invalid."
       ],
       "discriminator": [
@@ -914,8 +914,7 @@
         {
           "name": "recipient",
           "docs": [
-            "Owner of the destination token account.",
-            "destination's associated token account authority."
+            "Owner of the destination token account."
           ]
         },
         {
