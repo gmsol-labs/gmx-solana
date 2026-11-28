@@ -1,0 +1,15 @@
+{
+  "program": "29d2S7vB453rNYFdR5Ycwt7y9haRT5fwVwL9zTmBhfV2",
+  "store": "3JF3sEqM796hk5WFqA6EtmEwJQ9quALszsfJyvXNQKy3",
+  "genesisHash": "0x3333333333333333333333333333333333333333333333333333333333333333",
+  "chainId": "42161",
+  "evmAddress": "0x4444444444444444444444444444444444444444",
+  "proxyAccount": "JDBYcLQktjKqcFMe93sbV3rhxfHMkLfv6r8HYxsb1jQ9",
+  "mint": "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
+  "amount": "9007199254740993",
+  "decimals": 6,
+  "recipient": "QWmroo4YnnMqYW3cnxWkFdaTxGD3P7vMSzwMHGbUzwF",
+  "nonce": "3",
+  "deadline": "1700000120",
+  "digest": "0x7051e2cce98bd9b7237235bec29b47f1c6c4bc6b0af66990702eb9011da00b80"
+}

@@ -5,13 +5,23 @@ use std::str::FromStr;
 use alloy_primitives::{keccak256, B256, U256};
 use alloy_sol_types::{Eip712Domain, SolStruct};
 use anchor_lang::{prelude::Pubkey, solana_program::keccak};
-use gmsol_evm_proxy_intent::{digest, u64_word, Cancel, Domain, Intent, DOMAIN_TYPE};
+use gmsol_evm_proxy_intent::{digest, u64_word, Cancel, Domain, Intent, Withdraw, DOMAIN_TYPE};
 use serde_json::Value;
 
 mod reference {
     alloy_sol_types::sol! {
         struct Cancel {
             bytes32 proxyAccount;
+            uint64 nonce;
+            uint64 deadline;
+        }
+
+        struct Withdraw {
+            bytes32 proxyAccount;
+            string mint;
+            uint64 amount;
+            uint8 decimals;
+            string recipient;
             uint64 nonce;
             uint64 deadline;
         }
@@ -46,7 +56,22 @@ fn reference_cancel(cancel: &Cancel) -> reference::Cancel {
     }
 }
 
-fn case(bytes: impl Fn(&str) -> [u8; 32], number: impl Fn(&str) -> u64) -> (Domain, Cancel) {
+fn reference_withdraw(withdraw: &Withdraw) -> reference::Withdraw {
+    reference::Withdraw {
+        proxyAccount: B256::from(withdraw.proxy_account.to_bytes()),
+        mint: withdraw.mint.to_string(),
+        amount: withdraw.amount,
+        decimals: withdraw.decimals,
+        recipient: withdraw.recipient.to_string(),
+        nonce: withdraw.nonce,
+        deadline: withdraw.deadline,
+    }
+}
+
+fn case(
+    bytes: impl Fn(&str) -> [u8; 32],
+    number: impl Fn(&str) -> u64,
+) -> (Domain, Cancel, Withdraw) {
     let domain = Domain {
         program: Pubkey::new_from_array(bytes("program")),
         store: Pubkey::new_from_array(bytes("store")),
@@ -58,10 +83,19 @@ fn case(bytes: impl Fn(&str) -> [u8; 32], number: impl Fn(&str) -> u64) -> (Doma
         nonce: number("nonce"),
         deadline: number("deadline"),
     };
-    (domain, cancel)
+    let withdraw = Withdraw {
+        proxy_account: cancel.proxy_account,
+        mint: Pubkey::new_from_array(bytes("mint")),
+        amount: number("amount"),
+        decimals: bytes("decimals")[0],
+        recipient: Pubkey::new_from_array(bytes("recipient")),
+        nonce: cancel.nonce,
+        deadline: cancel.deadline,
+    };
+    (domain, cancel, withdraw)
 }
 
-fn cases() -> Vec<(Domain, Cancel)> {
+fn cases() -> Vec<(Domain, Cancel, Withdraw)> {
     let boundaries =
         [(0, 0), (u8::MAX, u64::MAX)].map(|(byte, number)| case(|_| [byte; 32], |_| number));
     let random = (0..RANDOM_CASES).map(|index| {
@@ -75,14 +109,15 @@ fn cases() -> Vec<(Domain, Cancel)> {
 
 #[test]
 fn type_strings_match_alloy() {
-    let (domain, _) = case(|_| [0; 32], |_| 0);
+    let (domain, ..) = case(|_| [0; 32], |_| 0);
     assert_eq!(DOMAIN_TYPE, reference_domain(&domain).encode_type());
     assert_eq!(Cancel::TYPE, reference::Cancel::eip712_encode_type());
+    assert_eq!(Withdraw::TYPE, reference::Withdraw::eip712_encode_type());
 }
 
 #[test]
 fn cancel_encoding_matches_alloy() {
-    for (domain, cancel) in cases() {
+    for (domain, cancel, _) in cases() {
         let reference_domain = reference_domain(&domain);
         let reference_cancel = reference_cancel(&cancel);
         assert_eq!(domain.separator(), reference_domain.separator().0);
@@ -93,6 +128,22 @@ fn cancel_encoding_matches_alloy() {
         assert_eq!(
             digest(&domain, &cancel),
             reference_cancel.eip712_signing_hash(&reference_domain).0
+        );
+    }
+}
+
+#[test]
+fn withdraw_encoding_matches_alloy() {
+    for (domain, _, withdraw) in cases() {
+        assert_eq!(
+            withdraw.struct_hash(),
+            reference_withdraw(&withdraw).eip712_hash_struct().0
+        );
+        assert_eq!(
+            digest(&domain, &withdraw),
+            reference_withdraw(&withdraw)
+                .eip712_signing_hash(&reference_domain(&domain))
+                .0
         );
     }
 }
@@ -123,6 +174,42 @@ fn shared_cancel_vector_matches_the_crate_and_alloy() {
     assert_eq!(digest(&domain, &cancel), expected);
     assert_eq!(
         reference_cancel(&cancel)
+            .eip712_signing_hash(&reference_domain(&domain))
+            .0,
+        expected
+    );
+}
+
+#[test]
+fn shared_withdraw_vector_matches_the_crate_and_alloy() {
+    let vector: Value = serde_json::from_str(include_str!("../fixtures/withdraw.json")).unwrap();
+    let pubkey = |key: &str| Pubkey::from_str(vector[key].as_str().unwrap()).unwrap();
+    let number = |key: &str| vector[key].as_str().unwrap().parse::<u64>().unwrap();
+    let bytes = |key: &str| -> [u8; 32] {
+        hex::decode(vector[key].as_str().unwrap().strip_prefix("0x").unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap()
+    };
+    let domain = Domain {
+        program: pubkey("program"),
+        store: pubkey("store"),
+        genesis_hash: bytes("genesisHash"),
+        chain_id: u64_word(number("chainId")),
+    };
+    let withdraw = Withdraw {
+        proxy_account: pubkey("proxyAccount"),
+        mint: pubkey("mint"),
+        amount: number("amount"),
+        decimals: u8::try_from(vector["decimals"].as_u64().unwrap()).unwrap(),
+        recipient: pubkey("recipient"),
+        nonce: number("nonce"),
+        deadline: number("deadline"),
+    };
+    let expected = bytes("digest");
+    assert_eq!(digest(&domain, &withdraw), expected);
+    assert_eq!(
+        reference_withdraw(&withdraw)
             .eip712_signing_hash(&reference_domain(&domain))
             .0,
         expected
