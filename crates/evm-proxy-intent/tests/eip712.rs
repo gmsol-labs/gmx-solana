@@ -135,13 +135,14 @@ fn cancel_encoding_matches_alloy() {
 #[test]
 fn withdraw_encoding_matches_alloy() {
     for (domain, _, withdraw) in cases() {
+        let reference_withdraw = reference_withdraw(&withdraw);
         assert_eq!(
             withdraw.struct_hash(),
-            reference_withdraw(&withdraw).eip712_hash_struct().0
+            reference_withdraw.eip712_hash_struct().0
         );
         assert_eq!(
             digest(&domain, &withdraw),
-            reference_withdraw(&withdraw)
+            reference_withdraw
                 .eip712_signing_hash(&reference_domain(&domain))
                 .0
         );

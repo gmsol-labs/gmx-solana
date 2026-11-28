@@ -13,6 +13,7 @@ const {
 } = sdk;
 
 const EVM_RECOVERY_ID_OFFSET = 27;
+const u64 = (value) => numberToBytes(value, { size: 8 }).reverse();
 const SYSTEM_PROGRAM = "11111111111111111111111111111111";
 
 const vector = JSON.parse(
@@ -48,7 +49,6 @@ test("Cancel transaction carries the signed fields and a viem signature", async 
   });
   const [[transaction]] = group.serialize();
   group.free();
-  const u64 = (value) => numberToBytes(value, { size: 8 }).reverse();
   const args = Buffer.concat([
     numberToBytes(cancel.chain_id, { size: 32 }),
     u64(cancel.nonce),
@@ -96,7 +96,6 @@ test("Withdraw transaction carries the signed fields and a viem signature", asyn
   });
   const [[transaction]] = group.serialize();
   group.free();
-  const u64 = (value) => numberToBytes(value, { size: 8 }).reverse();
   const args = Buffer.concat([
     numberToBytes(withdraw.chain_id, { size: 32 }),
     u64(withdraw.amount),
