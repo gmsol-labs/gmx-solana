@@ -1,4 +1,7 @@
+use std::ops::Deref;
+
 use crate::anchor_test::setup::{current_deployment, Deployment};
+use anchor_spl::{token::spl_token::error::TokenError, token_2022::spl_token_2022};
 use eyre::OptionExt;
 use futures_util::{stream, StreamExt};
 use gmsol_evm_proxy as evm_proxy;
@@ -12,7 +15,7 @@ use gmsol_sdk::{
         transaction_history::extract_cpi_events,
     },
     decode::{gmsol::programs::evm_proxy::EvmProxyCPIEvent, Decode},
-    evm_proxy_intent::{digest, evm_address, Cancel, Domain},
+    evm_proxy_intent::{digest, evm_address, Cancel, Domain, Intent, Withdraw},
     Client,
 };
 use gmsol_solana_utils::{
@@ -35,6 +38,8 @@ type PolicyClient = Client<SignerRef>;
 
 const NOMINEE_FUNDING_LAMPORTS: u64 = 10_000_000;
 const INTENT_VALIDITY_SECONDS: u64 = 120;
+const BALANCE: u64 = 1_000_000;
+const AMOUNT: u64 = 400_000;
 
 async fn read_config(
     client: &PolicyClient,
@@ -51,10 +56,10 @@ async fn send(transaction: TransactionBuilder<'_, SignerRef>) -> eyre::Result<Wi
         .await?)
 }
 
-async fn event(
+async fn events(
     client: &PolicyClient,
     signature: WithSlot<Signature>,
-) -> eyre::Result<EvmProxyCPIEvent> {
+) -> eyre::Result<Vec<EvmProxyCPIEvent>> {
     let program = client.evm_proxy_program_for_builders();
     let events = extract_cpi_events(
         stream::iter([Ok::<_, gmsol_sdk::Error>(signature)]),
@@ -69,12 +74,19 @@ async fn event(
         .next()
         .await
         .ok_or_eyre("no events in the proxy transaction")??;
-    let mut events = transaction
+    Ok(transaction
         .value()
         .events
         .iter()
         .map(EvmProxyCPIEvent::decode)
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
+async fn event(
+    client: &PolicyClient,
+    signature: WithSlot<Signature>,
+) -> eyre::Result<EvmProxyCPIEvent> {
+    let mut events = events(client, signature).await?;
     eyre::ensure!(
         events.len() == 1,
         "expected one proxy CPI event, got {}",
@@ -87,6 +99,21 @@ fn assert_anchor_error(error: gmsol_solana_utils::Error, expected: u32) {
     assert_eq!(
         gmsol_sdk::Error::from(error).anchor_error_code(),
         Some(expected)
+    );
+}
+
+fn assert_custom_error(error: gmsol_solana_utils::Error, expected: u32) {
+    assert!(
+        matches!(
+            error,
+            gmsol_solana_utils::Error::Client(ref error) if matches!(
+                error.get_transaction_error(),
+                Some(solana_sdk::transaction::TransactionError::InstructionError(
+                    _, solana_sdk::instruction::InstructionError::Custom(code)
+                )) if code == expected
+            )
+        ),
+        "expected custom error {expected}, got {error:?}"
     );
 }
 
@@ -712,7 +739,7 @@ fn owner_address(key: &SecretKey) -> [u8; evm_proxy::EVM_ADDRESS_LEN] {
     evm_address(public_key[1..].try_into().expect("64-byte public key"))
 }
 
-fn sign(domain: &Domain, intent: &Cancel, key: &SecretKey) -> ([u8; 64], u8) {
+fn sign(domain: &Domain, intent: &impl Intent, key: &SecretKey) -> ([u8; 64], u8) {
     let (signature, recovery_id) =
         libsecp256k1::sign(&Message::parse(&digest(domain, intent)), key);
     (signature.serialize(), recovery_id.serialize())
@@ -720,14 +747,14 @@ fn sign(domain: &Domain, intent: &Cancel, key: &SecretKey) -> ([u8; 64], u8) {
 
 /// A funded submitter and a proxy owned by a fresh EVM key, with the
 /// deployment's signing domain.
-struct CancelFixture {
+struct IntentFixture {
     submitter: PolicyClient,
     owner: SecretKey,
     proxy: Pubkey,
     domain: Domain,
 }
 
-impl CancelFixture {
+impl IntentFixture {
     async fn new(deployment: &Deployment) -> eyre::Result<Self> {
         let client = &deployment.client;
         let submitter = funded_nominee(client).await?;
@@ -747,12 +774,41 @@ impl CancelFixture {
         })
     }
 
-    async fn intent(&self, nonce: u64) -> eyre::Result<Cancel> {
+    async fn deadline(&self) -> eyre::Result<u64> {
         let now = u64::try_from(Deployment::clock_timestamp(&self.submitter).await?)?;
+        Ok(now + INTENT_VALIDITY_SECONDS)
+    }
+
+    fn sign(&self, intent: &impl Intent) -> ([u8; 64], u8) {
+        sign(&self.domain, intent, &self.owner)
+    }
+}
+
+/// An [`IntentFixture`] that submits Cancel intents.
+struct CancelFixture {
+    fixture: IntentFixture,
+}
+
+impl Deref for CancelFixture {
+    type Target = IntentFixture;
+
+    fn deref(&self) -> &IntentFixture {
+        &self.fixture
+    }
+}
+
+impl CancelFixture {
+    async fn new(deployment: &Deployment) -> eyre::Result<Self> {
+        Ok(Self {
+            fixture: IntentFixture::new(deployment).await?,
+        })
+    }
+
+    async fn intent(&self, nonce: u64) -> eyre::Result<Cancel> {
         Ok(Cancel {
             proxy_account: self.proxy,
             nonce,
-            deadline: now + INTENT_VALIDITY_SECONDS,
+            deadline: self.deadline().await?,
         })
     }
 
@@ -770,7 +826,7 @@ impl CancelFixture {
     }
 
     fn submit_signed(&self, intent: Cancel) -> eyre::Result<TransactionBuilder<'_, SignerRef>> {
-        self.submit(intent, sign(&self.domain, &intent, &self.owner))
+        self.submit(intent, self.sign(&intent))
     }
 
     /// Submit `intent`, check its event and that only the proxy's
@@ -974,6 +1030,361 @@ async fn cancel_consumes_only_the_next_nonce() -> eyre::Result<()> {
             }
 
             cancel.consume(cancel.intent(1).await?).await?;
+            Ok(())
+        })
+        .await
+}
+
+/// An [`IntentFixture`] whose proxy holds [`BALANCE`] of a fresh SPL Token
+/// mint, and a recipient with an empty token account for it.
+struct WithdrawFixture {
+    fixture: IntentFixture,
+    mint: Pubkey,
+    recipient: Pubkey,
+    source: Pubkey,
+    destination: Pubkey,
+}
+
+impl Deref for WithdrawFixture {
+    type Target = IntentFixture;
+
+    fn deref(&self) -> &IntentFixture {
+        &self.fixture
+    }
+}
+
+impl WithdrawFixture {
+    async fn new(deployment: &Deployment) -> eyre::Result<Self> {
+        let fixture = IntentFixture::new(deployment).await?;
+        let (mint, source) = deployment.create_unregistered_mint(&fixture.proxy).await?;
+        deployment
+            .mint_unregistered(&mint, &source, BALANCE)
+            .await?;
+        let recipient = Pubkey::new_unique();
+        let destination = deployment.create_ata(&recipient, &mint).await?;
+        Ok(Self {
+            fixture,
+            mint,
+            recipient,
+            source,
+            destination,
+        })
+    }
+
+    async fn intent(&self, nonce: u64, amount: u64) -> eyre::Result<Withdraw> {
+        Ok(Withdraw {
+            proxy_account: self.proxy,
+            mint: self.mint,
+            amount,
+            decimals: Deployment::UNREGISTERED_MINT_DECIMALS,
+            recipient: self.recipient,
+            nonce,
+            deadline: self.deadline().await?,
+        })
+    }
+
+    fn submit(
+        &self,
+        intent: Withdraw,
+        (signature, recovery_id): ([u8; 64], u8),
+    ) -> eyre::Result<TransactionBuilder<'_, SignerRef>> {
+        Ok(self.submitter.withdraw_from_proxy(
+            self.domain.chain_id,
+            intent,
+            signature,
+            recovery_id,
+        )?)
+    }
+
+    fn submit_signed(&self, intent: Withdraw) -> eyre::Result<TransactionBuilder<'_, SignerRef>> {
+        self.submit(intent, self.sign(&intent))
+    }
+
+    /// The proxy, source and destination accounts.
+    async fn snapshot(&self) -> eyre::Result<Vec<Option<Account>>> {
+        Ok(self
+            .submitter
+            .rpc()
+            .get_multiple_accounts(&[self.proxy, self.source, self.destination])
+            .await?)
+    }
+}
+
+#[tokio::test]
+async fn withdraw_transfers_the_signed_amount_to_the_recipient() -> eyre::Result<()> {
+    let deployment = current_deployment().await?;
+    let _accounts = deployment.use_accounts().await?;
+    let client = &deployment.client;
+    deployment
+        .with_evm_proxy_config(&[], async {
+            let withdraw = WithdrawFixture::new(deployment).await?;
+            client.set_proxy_paused(false).send().await?;
+            client
+                .set_proxy_chain_allowed(withdraw.domain.chain_id, true)
+                .send()
+                .await?;
+
+            let intent = withdraw.intent(0, AMOUNT).await?;
+            let signature = send(withdraw.submit_signed(intent)?).await?;
+            assert_eq!(
+                deployment
+                    .get_token_account_amount(&withdraw.source)
+                    .await?,
+                Some(BALANCE - AMOUNT)
+            );
+            assert_eq!(
+                deployment
+                    .get_token_account_amount(&withdraw.destination)
+                    .await?,
+                Some(AMOUNT)
+            );
+            let emitted = events(&withdraw.submitter, signature).await?;
+            let [EvmProxyCPIEvent::IntentConsumed(consumed), EvmProxyCPIEvent::Withdrawn(withdrawn)] =
+                emitted.as_slice()
+            else {
+                eyre::bail!("expected IntentConsumed and Withdrawn CPI events, got {emitted:?}");
+            };
+            assert_eq!(
+                (consumed.proxy, consumed.nonce),
+                (withdraw.proxy, intent.nonce)
+            );
+            assert!(matches!(consumed.kind, IntentKind::Withdraw));
+            assert_eq!(
+                (
+                    withdrawn.proxy,
+                    withdrawn.nonce,
+                    withdrawn.mint,
+                    withdrawn.amount,
+                    withdrawn.recipient
+                ),
+                (
+                    withdraw.proxy,
+                    intent.nonce,
+                    withdraw.mint,
+                    AMOUNT,
+                    withdraw.recipient
+                )
+            );
+            let proxy = client.rpc().get_account(&withdraw.proxy).await?;
+            assert_eq!(
+                evm_proxy::Proxy::try_deserialize(&mut proxy.data.as_slice())?.next_nonce,
+                intent.nonce + 1
+            );
+
+            let intent = withdraw.intent(1, AMOUNT).await?;
+            let signed = withdraw.sign(&intent);
+            let cancel = Cancel {
+                proxy_account: withdraw.proxy,
+                nonce: intent.nonce,
+                deadline: withdraw.deadline().await?,
+            };
+            let (signature, recovery_id) = withdraw.sign(&cancel);
+            withdraw
+                .submitter
+                .cancel_proxy_intent(withdraw.domain.chain_id, cancel, signature, recovery_id)?
+                .send()
+                .await?;
+            let before = withdraw.snapshot().await?;
+            assert_anchor_error(
+                withdraw
+                    .submit(intent, signed)?
+                    .send()
+                    .await
+                    .expect_err("a Cancel consumed the signed nonce"),
+                evm_proxy::ProxyError::InvalidIntentNonce.into(),
+            );
+            assert_eq!(withdraw.snapshot().await?, before);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn withdraw_binds_signed_fields_and_shared_checks() -> eyre::Result<()> {
+    let deployment = current_deployment().await?;
+    let _accounts = deployment.use_accounts().await?;
+    let client = &deployment.client;
+    deployment
+        .with_evm_proxy_config(&[], async {
+            let withdraw = WithdrawFixture::new(deployment).await?;
+            client.set_proxy_paused(false).send().await?;
+            client
+                .set_proxy_chain_allowed(withdraw.domain.chain_id, true)
+                .send()
+                .await?;
+            let submitter_destination = deployment
+                .create_ata(&withdraw.submitter.payer(), &withdraw.mint)
+                .await?;
+            let intent = withdraw.intent(0, AMOUNT).await?;
+            let before = withdraw.snapshot().await?;
+            let other = Pubkey::new_unique();
+            for (reason, signed) in [
+                (
+                    "signed for another mint",
+                    Withdraw {
+                        mint: other,
+                        ..intent
+                    },
+                ),
+                (
+                    "signed for another recipient",
+                    Withdraw {
+                        recipient: other,
+                        ..intent
+                    },
+                ),
+                (
+                    "signed for another amount",
+                    Withdraw {
+                        amount: AMOUNT + 1,
+                        ..intent
+                    },
+                ),
+                (
+                    "signed with other decimals",
+                    Withdraw {
+                        decimals: Deployment::UNREGISTERED_MINT_DECIMALS + 1,
+                        ..intent
+                    },
+                ),
+            ] {
+                assert_anchor_error(
+                    withdraw
+                        .submit(intent, withdraw.sign(&signed))?
+                        .send()
+                        .await
+                        .expect_err(reason),
+                    evm_proxy::ProxyError::InvalidSignature.into(),
+                );
+                assert_eq!(withdraw.snapshot().await?, before, "{reason}");
+            }
+
+            let mut instruction = withdraw
+                .submit_signed(intent)?
+                .instructions_with_options(true, None, None)
+                .into_iter()
+                .find(|instruction| instruction.program_id == evm_proxy::ID)
+                .ok_or_eyre("Withdraw instruction missing")?;
+            instruction
+                .accounts
+                .iter_mut()
+                .find(|account| account.pubkey == withdraw.destination)
+                .ok_or_eyre("destination account missing")?
+                .pubkey = submitter_destination;
+            assert_anchor_error(
+                withdraw
+                    .submitter
+                    .store_transaction()
+                    .pre_instruction(instruction, true)
+                    .send()
+                    .await
+                    .expect_err("destination owned by the submitter"),
+                ErrorCode::ConstraintTokenOwner.into(),
+            );
+            assert_eq!(withdraw.snapshot().await?, before);
+
+            client.set_proxy_paused(true).send().await?;
+            assert_anchor_error(
+                withdraw
+                    .submit_signed(intent)?
+                    .send()
+                    .await
+                    .expect_err("Config paused"),
+                evm_proxy::ProxyError::Paused.into(),
+            );
+            assert_eq!(withdraw.snapshot().await?, before);
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn withdraw_rejects_transfers_that_cannot_happen() -> eyre::Result<()> {
+    let deployment = current_deployment().await?;
+    let _accounts = deployment.use_accounts().await?;
+    let client = &deployment.client;
+    deployment
+        .with_evm_proxy_config(&[], async {
+            let withdraw = WithdrawFixture::new(deployment).await?;
+            client.set_proxy_paused(false).send().await?;
+            client
+                .set_proxy_chain_allowed(withdraw.domain.chain_id, true)
+                .send()
+                .await?;
+            let (token_2022_mint, _) = deployment
+                .create_unregistered_mint_with_program(&withdraw.proxy, &spl_token_2022::ID)
+                .await?;
+            let valid = withdraw.intent(0, AMOUNT).await?;
+            let before = withdraw.snapshot().await?;
+            for (reason, intent, expected) in [
+                (
+                    "amount above the balance",
+                    Withdraw {
+                        amount: BALANCE + 1,
+                        ..valid
+                    },
+                    TokenError::InsufficientFunds,
+                ),
+                (
+                    "decimals other than the mint's",
+                    Withdraw {
+                        decimals: Deployment::UNREGISTERED_MINT_DECIMALS + 1,
+                        ..valid
+                    },
+                    TokenError::MintDecimalsMismatch,
+                ),
+            ] {
+                assert_custom_error(
+                    withdraw
+                        .submit_signed(intent)?
+                        .send()
+                        .await
+                        .expect_err(reason),
+                    expected as u32,
+                );
+                assert_eq!(withdraw.snapshot().await?, before, "{reason}");
+            }
+            for (reason, intent, expected) in [
+                (
+                    "zero amount",
+                    Withdraw { amount: 0, ..valid },
+                    evm_proxy::ProxyError::EmptyWithdrawal.into(),
+                ),
+                (
+                    "recipient is the proxy",
+                    Withdraw {
+                        recipient: withdraw.proxy,
+                        ..valid
+                    },
+                    evm_proxy::ProxyError::EmptyWithdrawal.into(),
+                ),
+                (
+                    "recipient without a token account",
+                    Withdraw {
+                        recipient: Pubkey::new_unique(),
+                        ..valid
+                    },
+                    ErrorCode::AccountNotInitialized.into(),
+                ),
+                (
+                    "Token-2022 mint",
+                    Withdraw {
+                        mint: token_2022_mint,
+                        ..valid
+                    },
+                    ErrorCode::AccountOwnedByWrongProgram.into(),
+                ),
+            ] {
+                assert_anchor_error(
+                    withdraw
+                        .submit_signed(intent)?
+                        .send()
+                        .await
+                        .expect_err(reason),
+                    expected,
+                );
+                assert_eq!(withdraw.snapshot().await?, before, "{reason}");
+            }
             Ok(())
         })
         .await
