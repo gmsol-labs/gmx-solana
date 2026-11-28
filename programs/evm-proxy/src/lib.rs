@@ -1,4 +1,5 @@
 use anchor_lang::prelude::*;
+use anchor_spl::token::{transfer_checked, Mint, Token, TokenAccount, TransferChecked};
 use gmsol_programs::gmsol_store::accounts::Store;
 use gmsol_utils::InitSpace;
 
@@ -24,6 +25,8 @@ const PROXY_PADDING_1_LEN: usize = 4;
 pub enum IntentKind {
     /// Cancel.
     Cancel,
+    /// Withdraw.
+    Withdraw,
 }
 
 /// Nonce consumption by a successful intent.
@@ -35,6 +38,21 @@ pub struct IntentConsumed {
     pub nonce: u64,
     /// Kind of the successful intent.
     pub kind: IntentKind,
+}
+
+/// Token withdrawal by a successful Withdraw intent.
+#[event]
+pub struct Withdrawn {
+    /// Proxy whose token account was debited.
+    pub proxy: Pubkey,
+    /// Nonce consumed by this instruction.
+    pub nonce: u64,
+    /// SPL Token mint withdrawn.
+    pub mint: Pubkey,
+    /// Amount withdrawn, in base units of the mint.
+    pub amount: u64,
+    /// Owner of the credited token account.
+    pub recipient: Pubkey,
 }
 
 /// Permanent account for one EVM address.
@@ -471,6 +489,107 @@ pub mod gmsol_evm_proxy {
         });
         Ok(())
     }
+
+    /// Transfer a signed amount of an SPL Token mint from the proxy's associated
+    /// token account to the signed recipient's existing associated token account.
+    ///
+    /// # Accounts
+    /// *[See the documentation for the accounts.](Withdraw).*
+    ///
+    /// # Arguments
+    /// - `chain_id`: Signed full-width EVM chain ID.
+    /// - `amount`: Signed amount, in base units of the mint.
+    /// - `decimals`: Signed decimals of the mint.
+    /// - `nonce`: Signed next nonce.
+    /// - `deadline`: Signed execution deadline.
+    /// - `signature`: Compact ECDSA signature over the Withdraw digest.
+    /// - `recovery_id`: Canonical recovery ID, zero or one.
+    ///
+    /// # Errors
+    /// - Anchor account validation, account borrowing or Clock access fails.
+    /// - [`ProxyError::EmptyWithdrawal`] for a zero amount or a recipient equal
+    ///   to the proxy.
+    /// - [`ProxyError::InvalidProxy`] for an unsupported stored layout version.
+    /// - [`ProxyError::Paused`] while Config is paused.
+    /// - [`ProxyError::ChainNotAllowed`] when the chain ID is not allowed.
+    /// - [`ProxyError::InvalidDeadline`] for a negative Clock timestamp or a
+    ///   deadline outside the inclusive window from now through now plus
+    ///   [`EXECUTION_WINDOW_SECONDS`](gmsol_evm_proxy_intent::EXECUTION_WINDOW_SECONDS).
+    /// - [`ProxyError::InvalidSignature`] for an invalid recovery ID, zero or
+    ///   high `s`, failed recovery or a recovered address differing from the EVM owner.
+    /// - [`ProxyError::InvalidIntentNonce`] when a verified intent's nonce is not next.
+    /// - [`ProxyError::NonceExhausted`] when the verified matching nonce is u64::MAX.
+    /// - SPL Token rejects a decimals mismatch with `MintDecimalsMismatch` and a
+    ///   balance below the amount with `InsufficientFunds`. Either failure rolls
+    ///   back the consumed nonce.
+    /// - CPI event emission fails if its supplied accounts are invalid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn withdraw(
+        ctx: Context<Withdraw>,
+        chain_id: [u8; 32],
+        amount: u64,
+        decimals: u8,
+        nonce: u64,
+        deadline: u64,
+        signature: [u8; 64],
+        recovery_id: u8,
+    ) -> Result<()> {
+        let proxy_key = ctx.accounts.proxy.key();
+        let mint = ctx.accounts.mint.key();
+        let recipient = ctx.accounts.recipient.key();
+        require!(
+            amount != 0 && recipient != proxy_key,
+            ProxyError::EmptyWithdrawal
+        );
+        let intent = gmsol_evm_proxy_intent::Withdraw {
+            proxy_account: proxy_key,
+            mint,
+            amount,
+            decimals,
+            recipient,
+            nonce,
+            deadline,
+        };
+        intent_verifier::consume(
+            &ctx.accounts.config,
+            &ctx.accounts.proxy,
+            chain_id,
+            &intent,
+            signature,
+            recovery_id,
+        )?;
+        let (evm_address, bump) = {
+            let proxy = ctx.accounts.proxy.load()?;
+            (proxy.evm_address, proxy.bump)
+        };
+        transfer_checked(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                TransferChecked {
+                    from: ctx.accounts.source.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.destination.to_account_info(),
+                    authority: ctx.accounts.proxy.to_account_info(),
+                },
+                &[&[PROXY_SEED, evm_address.as_ref(), &[bump]]],
+            ),
+            amount,
+            decimals,
+        )?;
+        emit_cpi!(IntentConsumed {
+            proxy: proxy_key,
+            nonce,
+            kind: IntentKind::Withdraw,
+        });
+        emit_cpi!(Withdrawn {
+            proxy: proxy_key,
+            nonce,
+            mint,
+            amount,
+            recipient,
+        });
+        Ok(())
+    }
 }
 
 /// Accounts for one-time Config initialization.
@@ -576,6 +695,44 @@ pub struct Cancel<'info> {
     pub proxy: AccountLoader<'info, Proxy>,
 }
 
+/// Accounts for consuming a signed Withdraw intent.
+#[event_cpi]
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    /// Signer submitting the intent; no EVM owner authority is required.
+    pub submitter: Signer<'info>,
+    /// Singleton policy and immutable domain fields.
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// Permanent proxy identified by its own stored address and bump.
+    #[account(mut, seeds = [PROXY_SEED, proxy.load()?.evm_address.as_ref()], bump = proxy.load()?.bump)]
+    pub proxy: AccountLoader<'info, Proxy>,
+    /// SPL Token mint withdrawn.
+    pub mint: Account<'info, Mint>,
+    /// Owner of the destination token account.
+    /// CHECK: only the address is used, as the signed recipient and the
+    /// destination's associated token account authority.
+    pub recipient: UncheckedAccount<'info>,
+    /// Proxy's associated token account for the mint.
+    #[account(
+        mut,
+        associated_token::mint = mint,
+        associated_token::authority = proxy,
+        associated_token::token_program = token_program,
+    )]
+    pub source: Account<'info, TokenAccount>,
+    /// Recipient's existing associated token account for the mint.
+    #[account(
+        mut,
+        associated_token::mint = mint,
+        associated_token::authority = recipient,
+        associated_token::token_program = token_program,
+    )]
+    pub destination: Account<'info, TokenAccount>,
+    /// SPL Token program.
+    pub token_program: Program<'info, Token>,
+}
+
 /// EVM proxy account errors.
 #[error_code]
 pub enum ProxyError {
@@ -621,6 +778,9 @@ pub enum ProxyError {
     /// The matching next nonce has no representable successor.
     #[msg("Proxy nonce is exhausted")]
     NonceExhausted,
+    /// Withdrawal amount is zero or the recipient is the proxy itself.
+    #[msg("Withdrawal would move no tokens")]
+    EmptyWithdrawal,
 }
 
 #[cfg(not(feature = "no-entrypoint"))]
