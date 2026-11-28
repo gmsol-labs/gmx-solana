@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - sdk(decode): Added the `IntentConsumed` CPI event to `EvmProxyCPIEvent`.
 - programs(evm-proxy): Added signed Withdraw intents, which transfer a signed amount of an SPL Token mint from the proxy account's associated token account to the signed recipient's existing one.
 - sdk(evm-proxy-intent): Added the Withdraw intent; `u64_word` takes any unsigned integer of at most 64 bits.
+- sdk(sdk): Added the proxy Withdraw builder and the `withdraw_from_proxy` client operation.
+- sdk(decode): Added the `Withdrawn` CPI event to `EvmProxyCPIEvent`.
 - programs(evm-proxy): Added a singleton Config bound to one Store and a supplied genesis hash. Its administrator can update the full-width EVM chain allowlist and pause state, then hand over administration through proposal and acceptance or withdraw a pending proposal; effective changes emit CPI events.
 - sdk(sdk): Added Config instruction builders, account decoding, and an initialization API that checks the supplied genesis hash against its configured RPC before sending and verifies the immutable Store and hash after confirmation. `ClientOptions` selects the EVM proxy deployment with `evm_proxy_program_id`.
 - sdk(decode): Added `EvmProxyCPIEvent` for EVM proxy Config CPI events behind the `evm-proxy` feature.

@@ -1,3 +1,4 @@
+use anchor_spl::associated_token::get_associated_token_address_with_program_id;
 use gmsol_evm_proxy_intent::ChainId;
 use gmsol_programs::gmsol_evm_proxy::client::{accounts, args};
 use gmsol_solana_utils::{AtomicGroup, IntoAtomicGroup, Program, ProgramExt};
@@ -87,6 +88,72 @@ impl IntoAtomicGroup for Cancel {
                     submitter: payer,
                     config: crate::pda::find_proxy_config_address(&program_id).0,
                     proxy: self.intent.proxy_account,
+                    event_authority: self.program.find_event_authority_address(),
+                    program: program_id,
+                },
+                false,
+            )
+            .build();
+        Ok(AtomicGroup::with_instructions(&payer, Some(instruction)))
+    }
+}
+
+/// Builder for a signed Withdraw of an SPL Token mint.
+#[derive(Debug, Clone, TypedBuilder)]
+pub struct Withdraw {
+    /// Deployment selected for the signed domain.
+    #[builder(default)]
+    pub program: EvmProxyProgram,
+    /// Transaction fee payer and submitter.
+    #[builder(setter(into))]
+    pub payer: StringPubkey,
+    /// EVM chain the intent is signed for.
+    pub chain_id: ChainId,
+    /// Signed Withdraw fields.
+    pub intent: gmsol_evm_proxy_intent::Withdraw,
+    /// Compact ECDSA `r || s` signature.
+    pub signature: [u8; 64],
+    /// Recovery ID of the signature.
+    pub recovery_id: u8,
+}
+
+impl IntoAtomicGroup for Withdraw {
+    type Hint = ();
+
+    fn into_atomic_group(self, _hint: &Self::Hint) -> gmsol_solana_utils::Result<AtomicGroup> {
+        let payer = self.payer.0;
+        let program_id = *self.program.id;
+        let intent = self.intent;
+        let token_program = anchor_spl::token::ID;
+        let instruction = self
+            .program
+            .anchor_instruction(args::Withdraw {
+                chain_id: self.chain_id,
+                amount: intent.amount,
+                decimals: intent.decimals,
+                nonce: intent.nonce,
+                deadline: intent.deadline,
+                signature: self.signature,
+                recovery_id: self.recovery_id,
+            })
+            .anchor_accounts(
+                accounts::Withdraw {
+                    submitter: payer,
+                    config: crate::pda::find_proxy_config_address(&program_id).0,
+                    proxy: intent.proxy_account,
+                    mint: intent.mint,
+                    recipient: intent.recipient,
+                    source: get_associated_token_address_with_program_id(
+                        &intent.proxy_account,
+                        &intent.mint,
+                        &token_program,
+                    ),
+                    destination: get_associated_token_address_with_program_id(
+                        &intent.recipient,
+                        &intent.mint,
+                        &token_program,
+                    ),
+                    token_program,
                     event_authority: self.program.find_event_authority_address(),
                     program: program_id,
                 },
