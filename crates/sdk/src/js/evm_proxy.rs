@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::{builders::evm_proxy::EvmProxyProgram, pda::EvmAddressBytes, serde::StringPubkey};
 use gmsol_evm_proxy_intent::{
-    u64_word, Cancel, Domain, Intent, DOMAIN_NAME, DOMAIN_TYPE, DOMAIN_VERSION,
+    u64_word, Cancel, Domain, Intent, Withdraw, DOMAIN_NAME, DOMAIN_TYPE, DOMAIN_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use solana_sdk::pubkey::Pubkey;
@@ -113,10 +113,10 @@ fn hex_string(bytes: impl AsRef<[u8]>) -> String {
     format!("0x{}", hex::encode(bytes))
 }
 
-/// Signed Cancel fields and the proxy deployment.
+/// Signed fields shared by all intents and the proxy deployment.
 #[derive(Serialize, Deserialize, Tsify)]
 #[tsify(from_wasm_abi, large_number_types_as_bigints)]
-pub struct EvmProxyCancelArgs {
+pub struct EvmProxyIntentArgs {
     /// EVM owner address, 20 bytes in hex.
     evm_address: String,
     /// EVM chain the intent is signed for.
@@ -130,17 +130,52 @@ pub struct EvmProxyCancelArgs {
     program: Option<EvmProxyProgram>,
 }
 
-impl EvmProxyCancelArgs {
+impl EvmProxyIntentArgs {
     pub(super) fn program(&self) -> EvmProxyProgram {
         self.program.clone().unwrap_or_default()
     }
 
-    pub(super) fn intent(&self, program: &EvmProxyProgram) -> crate::Result<Cancel> {
+    fn proxy_account(&self, program: &EvmProxyProgram) -> crate::Result<Pubkey> {
         let evm_address = parse_evm_address(&self.evm_address)?;
+        Ok(crate::pda::find_proxy_address(&evm_address, &program.id).0)
+    }
+
+    pub(super) fn cancel(&self, program: &EvmProxyProgram) -> crate::Result<Cancel> {
         Ok(Cancel {
-            proxy_account: crate::pda::find_proxy_address(&evm_address, &program.id).0,
+            proxy_account: self.proxy_account(program)?,
             nonce: self.nonce,
             deadline: self.deadline,
+        })
+    }
+}
+
+/// Signed Withdraw fields and the proxy deployment.
+#[derive(Serialize, Deserialize, Tsify)]
+#[tsify(from_wasm_abi, large_number_types_as_bigints)]
+pub struct EvmProxyWithdrawArgs {
+    /// Fields shared by all intents.
+    #[serde(flatten)]
+    pub(super) intent: EvmProxyIntentArgs,
+    /// Mint of the withdrawn token.
+    mint: StringPubkey,
+    /// Amount withdrawn, in the token's smallest unit.
+    amount: u64,
+    /// Decimals of the mint.
+    decimals: u8,
+    /// Owner of the token account that receives the tokens.
+    recipient: StringPubkey,
+}
+
+impl EvmProxyWithdrawArgs {
+    pub(super) fn withdraw(&self, program: &EvmProxyProgram) -> crate::Result<Withdraw> {
+        Ok(Withdraw {
+            proxy_account: self.intent.proxy_account(program)?,
+            mint: self.mint.0,
+            amount: self.amount,
+            decimals: self.decimals,
+            recipient: self.recipient.0,
+            nonce: self.intent.nonce,
+            deadline: self.intent.deadline,
         })
     }
 }
@@ -151,7 +186,7 @@ impl EvmProxyCancelArgs {
 pub struct BuildEvmProxyCancelTypedDataArgs {
     /// Signed Cancel fields.
     #[serde(flatten)]
-    intent: EvmProxyCancelArgs,
+    intent: EvmProxyIntentArgs,
     /// Store bound to the deployment.
     store: StringPubkey,
     /// Genesis hash of the Solana cluster, 32 bytes in hex.
@@ -198,6 +233,10 @@ pub enum TypedDataValue {
     Bytes32(String),
     /// `uint64`.
     Uint64(u64),
+    /// `uint8`.
+    Uint8(u8),
+    /// `string`.
+    String(String),
 }
 
 impl EvmProxyTypedData {
@@ -255,7 +294,7 @@ pub fn build_evm_proxy_cancel_typed_data(
     args: BuildEvmProxyCancelTypedDataArgs,
 ) -> crate::Result<EvmProxyTypedData> {
     let program = args.intent.program();
-    let intent = args.intent.intent(&program)?;
+    let intent = args.intent.cancel(&program)?;
     EvmProxyTypedData::new::<Cancel>(
         &program.id,
         &args.store,
@@ -263,6 +302,43 @@ pub fn build_evm_proxy_cancel_typed_data(
         args.intent.chain_id,
         vec![
             TypedDataValue::Bytes32(hex_string(intent.proxy_account)),
+            TypedDataValue::Uint64(intent.nonce),
+            TypedDataValue::Uint64(intent.deadline),
+        ],
+    )
+}
+
+/// Arguments for the Withdraw typed data.
+#[derive(Serialize, Deserialize, Tsify)]
+#[tsify(from_wasm_abi)]
+pub struct BuildEvmProxyWithdrawTypedDataArgs {
+    /// Signed Withdraw fields.
+    #[serde(flatten)]
+    intent: EvmProxyWithdrawArgs,
+    /// Store bound to the deployment.
+    store: StringPubkey,
+    /// Genesis hash of the Solana cluster, 32 bytes in hex.
+    genesis_hash: String,
+}
+
+/// Build the EIP-712 typed data of a Withdraw for the EVM owner to sign.
+#[wasm_bindgen]
+pub fn build_evm_proxy_withdraw_typed_data(
+    args: BuildEvmProxyWithdrawTypedDataArgs,
+) -> crate::Result<EvmProxyTypedData> {
+    let program = args.intent.intent.program();
+    let intent = args.intent.withdraw(&program)?;
+    EvmProxyTypedData::new::<Withdraw>(
+        &program.id,
+        &args.store,
+        parse_hex(&args.genesis_hash, "genesis_hash")?,
+        args.intent.intent.chain_id,
+        vec![
+            TypedDataValue::Bytes32(hex_string(intent.proxy_account)),
+            TypedDataValue::String(intent.mint.to_string()),
+            TypedDataValue::Uint64(intent.amount),
+            TypedDataValue::Uint8(intent.decimals),
+            TypedDataValue::String(intent.recipient.to_string()),
             TypedDataValue::Uint64(intent.nonce),
             TypedDataValue::Uint64(intent.deadline),
         ],
@@ -369,5 +445,23 @@ mod tests {
                 "accepted {invalid:?}"
             );
         }
+    }
+
+    #[test]
+    fn withdraw_args_reject_decimals_above_u8() {
+        let args = |decimals: u16| {
+            serde_json::from_value::<EvmProxyWithdrawArgs>(serde_json::json!({
+                "evm_address": "0x0123456789abcdef0123456789abcdef01234567",
+                "chain_id": 1,
+                "nonce": 1,
+                "deadline": 1,
+                "mint": Pubkey::new_unique().to_string(),
+                "amount": 1,
+                "decimals": decimals,
+                "recipient": Pubkey::new_unique().to_string(),
+            }))
+        };
+        assert!(args(u16::from(u8::MAX)).is_ok());
+        assert!(args(u16::from(u8::MAX) + 1).is_err());
     }
 }

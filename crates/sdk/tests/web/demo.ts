@@ -2,6 +2,8 @@ import {
   find_proxy_address,
   build_evm_proxy_cancel_typed_data,
   build_evm_proxy_cancel_transaction,
+  build_evm_proxy_withdraw_typed_data,
+  build_evm_proxy_withdraw_transaction,
   find_proxy_config_address,
   apply_factor,
   close_orders,
@@ -826,3 +828,27 @@ const proxyCancelTransactions = build_evm_proxy_cancel_transaction({
 });
 console.log("Proxy Cancel transactions:", proxyCancelTransactions.serialize());
 proxyCancelTransactions.free();
+
+const proxyWithdraw = {
+  evm_address: "0x0123456789abcdef0123456789abcdef01234567",
+  chain_id: 42161n,
+  mint: "11111111111111111111111111111111",
+  amount: 1000000n,
+  decimals: 6,
+  recipient: "11111111111111111111111111111111",
+  nonce: 1n,
+  deadline: 18446744073709551615n,
+};
+console.log("Proxy Withdraw typed data:", build_evm_proxy_withdraw_typed_data({
+  ...proxyWithdraw,
+  store: "11111111111111111111111111111111",
+  genesis_hash: "0x" + "02".repeat(32),
+}));
+const proxyWithdrawTransactions = build_evm_proxy_withdraw_transaction({
+  ...proxyWithdraw,
+  signature: "0x" + "13".repeat(64) + "1b",
+  payer: "11111111111111111111111111111111",
+  recent_blockhash: recentBlockhash,
+});
+console.log("Proxy Withdraw transactions:", proxyWithdrawTransactions.serialize());
+proxyWithdrawTransactions.free();
