@@ -1,6 +1,6 @@
 use std::ops::Deref;
 
-use crate::anchor_test::setup::{current_deployment, Deployment};
+use crate::anchor_test::setup::{current_deployment, Deployment, GT_EXCHANGE_WINDOW_LOCK};
 use anchor_spl::{token::spl_token::error::TokenError, token_2022::spl_token_2022};
 use eyre::OptionExt;
 use futures_util::{stream, StreamExt};
@@ -8,17 +8,20 @@ use gmsol_evm_proxy as evm_proxy;
 use gmsol_programs::{
     anchor_lang::{error::ErrorCode, AccountDeserialize, Discriminator},
     gmsol_evm_proxy::types::{ConfigAddressKind, IntentKind},
-    gmsol_store::accounts::ReferralCodeV2,
+    gmsol_store::accounts::{GtExchange, GtExchangeVault, ReferralCodeV2},
 };
 use gmsol_sdk::{
     client::{
-        ops::{evm_proxy::create_config_instruction, EvmProxyOps, SystemProgramOps, UserOps},
+        ops::{
+            evm_proxy::create_config_instruction, gt::current_time_window_index, EvmProxyOps,
+            GtOps, SystemProgramOps, UserOps,
+        },
         transaction_history::extract_cpi_events,
     },
     decode::{gmsol::programs::evm_proxy::EvmProxyCPIEvent, Decode},
     evm_proxy_intent::{
-        digest, evm_address, Cancel, ChainId, Domain, EvmAddress, Intent, SetReferralCode,
-        Withdraw, REFERRAL_CODE_LEN,
+        digest, evm_address, Cancel, ChainId, Domain, EvmAddress, Intent, RequestGtBuyback,
+        SetReferralCode, Withdraw, REFERRAL_CODE_LEN,
     },
     utils::zero_copy::ZeroCopy,
     Client,
@@ -28,7 +31,7 @@ use gmsol_solana_utils::{
     transaction_builder::{default_before_sign, TransactionBuilder},
     utils::WithSlot,
 };
-use gmsol_store::CoreError;
+use gmsol_store::{constants::DEFAULT_GT_VAULT_TIME_WINDOW, CoreError};
 use gmsol_utils::InitSpace;
 use libsecp256k1::{Message, PublicKey, SecretKey};
 use solana_client::rpc_client::GetConfirmedSignaturesForAddress2Config;
@@ -54,6 +57,13 @@ const STORE_USER_CODE: [u8; REFERRAL_CODE_LEN] = *b"evmproxC";
 const SECOND_CODE: [u8; REFERRAL_CODE_LEN] = *b"evmproxD";
 const SIGNED_CODE: [u8; REFERRAL_CODE_LEN] = *b"evmproxE";
 const SUBMITTED_CODE: [u8; REFERRAL_CODE_LEN] = *b"evmproxF";
+const VAULT_GT: u64 = 1_000;
+const ALLOWANCE: u64 = 600;
+const FIRST_AMOUNT: u64 = 100;
+const SECOND_AMOUNT: u64 = 50;
+const SEASON_ID: &str = "season-3";
+const NON_ASCII_SEASON_ID: &str = "season-3-é";
+const OTHER_SEASON_ID: &str = "season-4";
 
 async fn read_config(
     client: &PolicyClient,
@@ -179,11 +189,13 @@ async fn proxy_account_creation_records_evm_address() -> eyre::Result<()> {
     assert_eq!(proxy.bump, bump);
     assert_eq!(proxy.evm_address, evm_address);
     assert_eq!(proxy.next_nonce, 0);
+    assert_eq!(proxy.gt_quota_spent, 0);
     assert!(proxy.reserved.iter().all(|byte| *byte == 0));
     let sdk_proxy = gmsol_programs::gmsol_evm_proxy::accounts::Proxy::try_deserialize(
         &mut account.data.as_slice(),
     )?;
     assert_eq!(sdk_proxy.next_nonce, 0);
+    assert_eq!(sdk_proxy.gt_quota_spent, 0);
     assert_eq!(sdk_proxy.evm_address, evm_address);
     Ok(())
 }
@@ -1820,6 +1832,681 @@ async fn set_referral_code_rejects_used_codes_and_bad_requests() -> eyre::Result
                 CoreError::ReferralCodeHasBeenSet.into(),
             );
             assert_eq!(registration.snapshot(SECOND_CODE).await?, before);
+            Ok(())
+        })
+        .await
+}
+
+/// An [`IntentFixture`] whose proxy spends the Vault's GT in the default GT
+/// exchange window. The GT Verifier is funded and pays by default, and the
+/// Vault holds [`VAULT_GT`] with the spender PDA as its GT delegate for
+/// [`ALLOWANCE`]. Config records both Verifiers and the Vault, is unpaused and
+/// allows the fixture chain.
+struct GtBuybackFixture {
+    fixture: IntentFixture,
+    gt_verifier: SignerRef,
+    gt_verifier_client: PolicyClient,
+    sr_verifier: Keypair,
+    vault: PolicyClient,
+    spender: Pubkey,
+    time_window_index: i64,
+}
+
+/// Signers, payer, Vault, window and Verifier-filled fields of one
+/// RequestGtBuyback submission.
+#[derive(Clone, Copy)]
+struct Submission<'a> {
+    gt_verifier: &'a dyn Signer,
+    sr_verifier: &'a dyn Signer,
+    vault: Pubkey,
+    payer: &'a PolicyClient,
+    sr_sequence: u64,
+    quota_reference_slot: u64,
+    time_window_index: i64,
+    prepare_exchange_vault: bool,
+}
+
+impl Deref for GtBuybackFixture {
+    type Target = IntentFixture;
+
+    fn deref(&self) -> &IntentFixture {
+        &self.fixture
+    }
+}
+
+impl GtBuybackFixture {
+    async fn new(deployment: &Deployment) -> eyre::Result<Self> {
+        let fixture = IntentFixture::new(deployment).await?;
+        let client = &deployment.client;
+        let store = &deployment.store;
+        let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
+        keeper
+            .gt_set_exchange_time_window(store, DEFAULT_GT_VAULT_TIME_WINDOW)
+            .send()
+            .await?;
+        let gt_verifier = shared_signer(Keypair::new());
+        client
+            .transfer(&gt_verifier.pubkey(), NOMINEE_FUNDING_LAMPORTS)?
+            .send()
+            .await?;
+        let gt_verifier_client = client.try_clone_with_payer(gt_verifier.clone())?;
+        let vault = deployment.funded_client().await?;
+        let spender = gmsol_sdk::pda::find_gt_spender_address(&evm_proxy::ID).0;
+        vault.prepare_user(store)?.send().await?;
+        keeper
+            .mint_gt_reward(store, &vault.payer(), VAULT_GT)?
+            .send()
+            .await?;
+        vault
+            .set_gt_delegate(store, &spender, ALLOWANCE)?
+            .send()
+            .await?;
+        let buyback = Self {
+            fixture,
+            gt_verifier,
+            gt_verifier_client,
+            sr_verifier: Keypair::new(),
+            vault,
+            spender,
+            time_window_index: current_time_window_index(DEFAULT_GT_VAULT_TIME_WINDOW)?,
+        };
+        for (kind, address) in CONFIG_ADDRESS_KINDS
+            .into_iter()
+            .zip(buyback.config_addresses())
+        {
+            client
+                .set_proxy_config_address(kind, address)
+                .send()
+                .await?;
+        }
+        client.set_proxy_paused(false).send().await?;
+        client
+            .set_proxy_chain_allowed(buyback.domain.chain_id, true)
+            .send()
+            .await?;
+        Ok(buyback)
+    }
+
+    /// The GT Verifier, SR Verifier and Vault, in [`CONFIG_ADDRESS_KINDS`] order.
+    fn config_addresses(&self) -> [Pubkey; CONFIG_ADDRESS_KINDS.len()] {
+        [
+            self.gt_verifier.pubkey(),
+            self.sr_verifier.pubkey(),
+            self.vault.payer(),
+        ]
+    }
+
+    async fn intent(
+        &self,
+        nonce: u64,
+        amount: u64,
+        season_id: &str,
+    ) -> eyre::Result<RequestGtBuyback> {
+        Ok(RequestGtBuyback {
+            proxy_account: self.proxy,
+            amount,
+            season_id: season_id.to_owned(),
+            nonce,
+            deadline: self.deadline().await?,
+        })
+    }
+
+    /// The fixture's Verifiers, Vault and window, with the GT Verifier paying.
+    fn submission(&self) -> Submission<'_> {
+        Submission {
+            gt_verifier: &*self.gt_verifier,
+            sr_verifier: &self.sr_verifier,
+            vault: self.vault.payer(),
+            payer: &self.gt_verifier_client,
+            sr_sequence: 0,
+            quota_reference_slot: 0,
+            time_window_index: self.time_window_index,
+            prepare_exchange_vault: false,
+        }
+    }
+
+    /// Submit `intent` as `submission` describes, signed by its payer and
+    /// each distinct Verifier.
+    fn submit<'a>(
+        &self,
+        intent: RequestGtBuyback,
+        (signature, recovery_id): ([u8; 64], u8),
+        submission: Submission<'a>,
+    ) -> eyre::Result<TransactionBuilder<'a, SignerRef>> {
+        let mut transaction = submission.payer.request_proxy_gt_buyback(
+            &self.domain.store,
+            &submission.gt_verifier.pubkey(),
+            &submission.sr_verifier.pubkey(),
+            &submission.vault,
+            self.domain.chain_id,
+            intent,
+            signature,
+            recovery_id,
+            submission.sr_sequence,
+            submission.quota_reference_slot,
+            submission.time_window_index,
+            DEFAULT_GT_VAULT_TIME_WINDOW,
+            submission.prepare_exchange_vault,
+        )?;
+        let mut signers = vec![submission.payer.payer()];
+        for signer in [submission.gt_verifier, submission.sr_verifier] {
+            if !signers.contains(&signer.pubkey()) {
+                signers.push(signer.pubkey());
+                transaction = transaction.signer(signer);
+            }
+        }
+        Ok(transaction)
+    }
+
+    fn submit_signed<'a>(
+        &self,
+        intent: RequestGtBuyback,
+        submission: Submission<'a>,
+    ) -> eyre::Result<TransactionBuilder<'a, SignerRef>> {
+        let signature = self.sign(&intent);
+        self.submit(intent, signature, submission)
+    }
+
+    fn vault_user(&self) -> Pubkey {
+        self.vault
+            .find_user_address(&self.domain.store, &self.vault.payer())
+    }
+
+    fn exchange_vault(&self) -> Pubkey {
+        self.vault.find_gt_exchange_vault_address(
+            &self.domain.store,
+            self.time_window_index,
+            DEFAULT_GT_VAULT_TIME_WINDOW,
+        )
+    }
+
+    fn exchange(&self) -> Pubkey {
+        self.vault
+            .find_gt_exchange_address(&self.exchange_vault(), &self.vault.payer())
+    }
+
+    /// The GT in the window's GtExchangeVault, zero before Store prepares it.
+    async fn exchange_vault_amount(&self) -> eyre::Result<u64> {
+        Ok(self
+            .vault
+            .account::<ZeroCopy<GtExchangeVault>>(&self.exchange_vault())
+            .await?
+            .map_or(0, |vault| vault.0.amount))
+    }
+
+    async fn read_exchange(&self) -> eyre::Result<GtExchange> {
+        Ok(self
+            .vault
+            .account::<ZeroCopy<GtExchange>>(&self.exchange())
+            .await?
+            .ok_or_eyre("GtExchange missing")?
+            .0)
+    }
+
+    /// The proxy, Vault User, GtExchangeVault and GtExchange accounts.
+    async fn snapshot(&self) -> eyre::Result<Vec<Option<Account>>> {
+        Ok(self
+            .submitter
+            .rpc()
+            .get_multiple_accounts(&[
+                self.proxy,
+                self.vault_user(),
+                self.exchange_vault(),
+                self.exchange(),
+            ])
+            .await?)
+    }
+
+    /// Check that `signature` emitted exactly the IntentConsumed and
+    /// GtBuybackRequested events of `intent` submitted as `submission`.
+    async fn assert_requested(
+        &self,
+        signature: WithSlot<Signature>,
+        intent: &RequestGtBuyback,
+        submission: Submission<'_>,
+    ) -> eyre::Result<()> {
+        let emitted = events(&self.submitter, signature).await?;
+        let [EvmProxyCPIEvent::IntentConsumed(consumed), EvmProxyCPIEvent::GtBuybackRequested(requested)] =
+            emitted.as_slice()
+        else {
+            eyre::bail!(
+                "expected IntentConsumed and GtBuybackRequested CPI events, got {emitted:?}"
+            );
+        };
+        assert_eq!((consumed.proxy, consumed.nonce), (self.proxy, intent.nonce));
+        assert!(matches!(consumed.kind, IntentKind::RequestGtBuyback));
+        assert_eq!(
+            (
+                requested.proxy,
+                requested.evm_address,
+                requested.nonce,
+                requested.amount,
+                requested.season_id.as_str(),
+                requested.sr_sequence,
+                requested.quota_reference_slot,
+            ),
+            (
+                self.proxy,
+                owner_address(&self.owner),
+                intent.nonce,
+                intent.amount,
+                intent.season_id.as_str(),
+                submission.sr_sequence,
+                submission.quota_reference_slot,
+            )
+        );
+        assert_eq!(
+            (
+                requested.exchange_vault,
+                requested.gt_verifier,
+                requested.sr_verifier
+            ),
+            (
+                self.exchange_vault(),
+                submission.gt_verifier.pubkey(),
+                submission.sr_verifier.pubkey()
+            )
+        );
+        Ok(())
+    }
+}
+
+/// `proxy` with its `next_nonce` and `gt_quota_spent` replaced.
+fn with_proxy_counters(mut proxy: Account, next_nonce: u64, gt_quota_spent: u64) -> Account {
+    for (offset, value) in [
+        (
+            std::mem::offset_of!(evm_proxy::Proxy, next_nonce),
+            next_nonce,
+        ),
+        (
+            std::mem::offset_of!(evm_proxy::Proxy, gt_quota_spent),
+            gt_quota_spent,
+        ),
+    ] {
+        let start = evm_proxy::Proxy::DISCRIMINATOR.len() + offset;
+        proxy.data[start..start + std::mem::size_of::<u64>()].copy_from_slice(&value.to_le_bytes());
+    }
+    proxy
+}
+
+#[tokio::test]
+async fn gt_buyback_spends_the_signed_amount_into_the_window_exchange() -> eyre::Result<()> {
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
+    let deployment = current_deployment().await?;
+    let _accounts = deployment.use_accounts().await?;
+    deployment
+        .with_evm_proxy_config(&[], async {
+            let buyback = GtBuybackFixture::new(deployment).await?;
+            let rpc = buyback.submitter.rpc();
+            let payer = &buyback.submitter;
+            let proxy = rpc.get_account(&buyback.proxy).await?;
+            let exchange_vault_amount = buyback.exchange_vault_amount().await?;
+            assert!(rpc
+                .get_account_with_commitment(&buyback.exchange(), CommitmentConfig::processed())
+                .await?
+                .value
+                .is_none());
+            let payer_lamports = rpc.get_balance(&payer.payer()).await?;
+
+            let first = buyback.intent(0, FIRST_AMOUNT, NON_ASCII_SEASON_ID).await?;
+            let submission = Submission {
+                payer,
+                sr_sequence: u64::MAX,
+                quota_reference_slot: 0,
+                prepare_exchange_vault: true,
+                ..buyback.submission()
+            };
+            let signature = send(buyback.submit_signed(first.clone(), submission)?).await?;
+            let user = buyback.vault.user(&buyback.vault_user()).await?;
+            assert_eq!(
+                (user.gt.amount, user.gt.allowance),
+                (VAULT_GT - FIRST_AMOUNT, ALLOWANCE - FIRST_AMOUNT)
+            );
+            let exchange = buyback.read_exchange().await?;
+            assert_eq!(exchange.amount, FIRST_AMOUNT);
+            assert_eq!(
+                buyback.exchange_vault_amount().await?,
+                exchange_vault_amount + FIRST_AMOUNT
+            );
+            assert_eq!(exchange.rent_receiver, payer.payer());
+            let exchange_lamports = rpc.get_balance(&buyback.exchange()).await?;
+            assert!(payer_lamports - rpc.get_balance(&payer.payer()).await? >= exchange_lamports);
+            let proxy = with_proxy_counters(proxy, first.nonce + 1, FIRST_AMOUNT);
+            assert_eq!(rpc.get_account(&buyback.proxy).await?, proxy);
+            buyback
+                .assert_requested(signature, &first, submission)
+                .await?;
+
+            let second = buyback.intent(1, SECOND_AMOUNT, "").await?;
+            let submission = Submission {
+                sr_sequence: 0,
+                quota_reference_slot: u64::MAX,
+                ..buyback.submission()
+            };
+            let signature = send(buyback.submit_signed(second.clone(), submission)?).await?;
+            let exchange = buyback.read_exchange().await?;
+            assert_eq!(
+                (exchange.amount, exchange.rent_receiver),
+                (FIRST_AMOUNT + SECOND_AMOUNT, payer.payer())
+            );
+            assert_eq!(
+                rpc.get_balance(&buyback.exchange()).await?,
+                exchange_lamports
+            );
+            assert_eq!(
+                rpc.get_account(&buyback.proxy).await?,
+                with_proxy_counters(proxy, second.nonce + 1, FIRST_AMOUNT + SECOND_AMOUNT)
+            );
+            buyback
+                .assert_requested(signature, &second, submission)
+                .await?;
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn gt_buyback_requires_the_recorded_verifiers_and_vault() -> eyre::Result<()> {
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
+    let deployment = current_deployment().await?;
+    let _accounts = deployment.use_accounts().await?;
+    deployment
+        .with_evm_proxy_config(&[], async {
+            let buyback = GtBuybackFixture::new(deployment).await?;
+            let store = &deployment.store;
+            let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
+            let other_owner = deployment.funded_client().await?;
+            other_owner.prepare_user(store)?.send().await?;
+            keeper
+                .mint_gt_reward(store, &other_owner.payer(), VAULT_GT)?
+                .send()
+                .await?;
+            other_owner
+                .set_gt_delegate(store, &buyback.spender, ALLOWANCE)?
+                .send()
+                .await?;
+            let fresh = Keypair::new();
+            let intent = buyback.intent(0, FIRST_AMOUNT, SEASON_ID).await?;
+            let before = buyback.snapshot().await?;
+            let recorded = buyback.submission();
+            for (reason, submission, expected) in [
+                (
+                    "fresh GT Verifier",
+                    Submission {
+                        gt_verifier: &fresh,
+                        ..recorded
+                    },
+                    evm_proxy::ProxyError::NotGtVerifier,
+                ),
+                (
+                    "fresh SR Verifier",
+                    Submission {
+                        sr_verifier: &fresh,
+                        ..recorded
+                    },
+                    evm_proxy::ProxyError::NotSrVerifier,
+                ),
+                (
+                    "swapped Verifiers",
+                    Submission {
+                        gt_verifier: recorded.sr_verifier,
+                        sr_verifier: recorded.gt_verifier,
+                        ..recorded
+                    },
+                    evm_proxy::ProxyError::NotGtVerifier,
+                ),
+                (
+                    "another owner as the Vault",
+                    Submission {
+                        vault: other_owner.payer(),
+                        ..recorded
+                    },
+                    evm_proxy::ProxyError::VaultMismatch,
+                ),
+            ] {
+                assert_anchor_error(
+                    buyback
+                        .submit_signed(intent.clone(), submission)?
+                        .send()
+                        .await
+                        .expect_err(reason),
+                    expected.into(),
+                );
+                assert_eq!(buyback.snapshot().await?, before, "{reason}");
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn gt_buyback_fails_until_config_records_all_three() -> eyre::Result<()> {
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
+    let deployment = current_deployment().await?;
+    let _accounts = deployment.use_accounts().await?;
+    let client = &deployment.client;
+    deployment
+        .with_evm_proxy_config(&[], async {
+            let buyback = GtBuybackFixture::new(deployment).await?;
+            let intent = buyback.intent(0, FIRST_AMOUNT, SEASON_ID).await?;
+            let before = buyback.snapshot().await?;
+            for (kind, address) in CONFIG_ADDRESS_KINDS
+                .into_iter()
+                .zip(buyback.config_addresses())
+            {
+                client.clear_proxy_config_address(kind).send().await?;
+                assert_anchor_error(
+                    buyback
+                        .submit_signed(intent.clone(), buyback.submission())?
+                        .send()
+                        .await
+                        .expect_err("Config lacks a GT buyback address"),
+                    evm_proxy::ProxyError::GtBuybackNotConfigured.into(),
+                );
+                assert_eq!(buyback.snapshot().await?, before, "{kind:?}");
+                client
+                    .set_proxy_config_address(kind, address)
+                    .send()
+                    .await?;
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn gt_buyback_rejects_zero_disallowed_and_unprepared_spends() -> eyre::Result<()> {
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
+    let deployment = current_deployment().await?;
+    let _accounts = deployment.use_accounts().await?;
+    deployment
+        .with_evm_proxy_config(&[], async {
+            let buyback = GtBuybackFixture::new(deployment).await?;
+            let store = &deployment.store;
+            deployment
+                .user_client(Deployment::DEFAULT_KEEPER)?
+                .prepare_gt_exchange_vault_with_time_window_index(
+                    store,
+                    buyback.time_window_index,
+                    DEFAULT_GT_VAULT_TIME_WINDOW,
+                )
+                .send()
+                .await?;
+            let before = buyback.snapshot().await?;
+            for (reason, amount, expected) in [
+                (
+                    "zero amount",
+                    0,
+                    evm_proxy::ProxyError::EmptyGtBuyback.into(),
+                ),
+                (
+                    "amount above the allowance",
+                    ALLOWANCE + 1,
+                    CoreError::InvalidArgument.into(),
+                ),
+            ] {
+                assert_anchor_error(
+                    buyback
+                        .submit_signed(
+                            buyback.intent(0, amount, SEASON_ID).await?,
+                            buyback.submission(),
+                        )?
+                        .send()
+                        .await
+                        .expect_err(reason),
+                    expected,
+                );
+                assert_eq!(buyback.snapshot().await?, before, "{reason}");
+            }
+
+            let intent = buyback.intent(0, FIRST_AMOUNT, SEASON_ID).await?;
+            let previous_index = buyback.time_window_index - 1;
+            let previous_exchange_vault = buyback.vault.find_gt_exchange_vault_address(
+                store,
+                previous_index,
+                DEFAULT_GT_VAULT_TIME_WINDOW,
+            );
+            assert!(buyback
+                .submitter
+                .rpc()
+                .get_account_with_commitment(
+                    &previous_exchange_vault,
+                    CommitmentConfig::processed()
+                )
+                .await?
+                .value
+                .is_none());
+            assert_anchor_error(
+                buyback
+                    .submit_signed(
+                        intent.clone(),
+                        Submission {
+                            time_window_index: previous_index,
+                            ..buyback.submission()
+                        },
+                    )?
+                    .send()
+                    .await
+                    .expect_err("window without a GtExchangeVault"),
+                ErrorCode::AccountOwnedByWrongProgram.into(),
+            );
+            assert_eq!(buyback.snapshot().await?, before);
+
+            for (reason, delegate, allowance) in [
+                ("delegate cleared", Pubkey::default(), 0),
+                ("another delegate", Pubkey::new_unique(), ALLOWANCE),
+            ] {
+                buyback
+                    .vault
+                    .set_gt_delegate(store, &delegate, allowance)?
+                    .send()
+                    .await?;
+                let before = buyback.snapshot().await?;
+                assert_anchor_error(
+                    buyback
+                        .submit_signed(intent.clone(), buyback.submission())?
+                        .send()
+                        .await
+                        .expect_err(reason),
+                    CoreError::PermissionDenied.into(),
+                );
+                assert_eq!(buyback.snapshot().await?, before, "{reason}");
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn gt_buyback_binds_signed_fields_and_shared_checks() -> eyre::Result<()> {
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
+    let deployment = current_deployment().await?;
+    let _accounts = deployment.use_accounts().await?;
+    let client = &deployment.client;
+    deployment
+        .with_evm_proxy_config(&[], async {
+            let buyback = GtBuybackFixture::new(deployment).await?;
+            let chain_id = buyback.domain.chain_id;
+            let intent = buyback.intent(0, FIRST_AMOUNT, SEASON_ID).await?;
+            let before = buyback.snapshot().await?;
+
+            client.set_proxy_paused(true).send().await?;
+            assert_anchor_error(
+                buyback
+                    .submit_signed(intent.clone(), buyback.submission())?
+                    .send()
+                    .await
+                    .expect_err("Config paused"),
+                evm_proxy::ProxyError::Paused.into(),
+            );
+            assert_eq!(buyback.snapshot().await?, before);
+            client.set_proxy_paused(false).send().await?;
+
+            client
+                .set_proxy_chain_allowed(chain_id, false)
+                .send()
+                .await?;
+            assert_anchor_error(
+                buyback
+                    .submit_signed(intent.clone(), buyback.submission())?
+                    .send()
+                    .await
+                    .expect_err("chain is not allowed"),
+                evm_proxy::ProxyError::ChainNotAllowed.into(),
+            );
+            assert_eq!(buyback.snapshot().await?, before);
+            client
+                .set_proxy_chain_allowed(chain_id, true)
+                .send()
+                .await?;
+
+            let expired = RequestGtBuyback {
+                deadline: intent.deadline - INTENT_VALIDITY_SECONDS - 1,
+                ..intent.clone()
+            };
+            let future = buyback.intent(1, FIRST_AMOUNT, SEASON_ID).await?;
+            for (reason, submitted, signed, expected) in [
+                (
+                    "expired deadline",
+                    expired.clone(),
+                    expired,
+                    evm_proxy::ProxyError::InvalidDeadline,
+                ),
+                (
+                    "submitted another amount",
+                    RequestGtBuyback {
+                        amount: SECOND_AMOUNT,
+                        ..intent.clone()
+                    },
+                    intent.clone(),
+                    evm_proxy::ProxyError::InvalidSignature,
+                ),
+                (
+                    "submitted another season id",
+                    RequestGtBuyback {
+                        season_id: OTHER_SEASON_ID.to_owned(),
+                        ..intent.clone()
+                    },
+                    intent.clone(),
+                    evm_proxy::ProxyError::InvalidSignature,
+                ),
+                (
+                    "future nonce",
+                    future.clone(),
+                    future,
+                    evm_proxy::ProxyError::InvalidIntentNonce,
+                ),
+            ] {
+                assert_anchor_error(
+                    buyback
+                        .submit(submitted, buyback.sign(&signed), buyback.submission())?
+                        .send()
+                        .await
+                        .expect_err(reason),
+                    expected.into(),
+                );
+                assert_eq!(buyback.snapshot().await?, before, "{reason}");
+            }
             Ok(())
         })
         .await
