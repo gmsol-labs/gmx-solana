@@ -1863,9 +1863,9 @@ impl Deployment {
             client.rpc().get_genesis_hash().await?.to_bytes()
         );
         assert_eq!(state.admin, client.payer());
-        assert_eq!(state.next_admin, None);
-        assert!(state.paused);
-        assert!(state.allowed_chain_ids.is_empty());
+        assert_eq!(state.next_admin(), None);
+        assert!(state.is_paused());
+        assert!(state.allowed_chains.is_empty());
         Ok(())
     }
 
@@ -1877,19 +1877,19 @@ impl Deployment {
                 .iter()
                 .find(|admin| admin.payer() == state.admin)
                 .ok_or_eyre("restore lacks the current EVM proxy admin signer")?;
-            if state.next_admin != Some(client.payer()) {
+            if state.next_admin() != Some(&client.payer()) {
                 admin.transfer_proxy_admin(client.payer()).send().await?;
             }
             client.accept_proxy_admin().send().await?;
-        } else if state.next_admin.is_some() {
+        } else if state.next_admin().is_some() {
             client.transfer_proxy_admin(client.payer()).send().await?;
         }
-        if !state.paused {
+        if !state.is_paused() {
             client.set_proxy_paused(true).send().await?;
         }
-        for chain_id in state.allowed_chain_ids {
+        for (chain_id, _) in state.allowed_chains.entries() {
             client
-                .set_proxy_chain_allowed(chain_id, false)
+                .set_proxy_chain_allowed(*chain_id, false)
                 .send()
                 .await?;
         }

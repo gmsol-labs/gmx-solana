@@ -3,7 +3,7 @@ use anchor_lang::{
     system_program::{transfer, Transfer},
 };
 use anchor_spl::token::{transfer_checked, Mint, Token, TokenAccount, TransferChecked};
-use gmsol_evm_proxy_intent::REFERRAL_CODE_LEN;
+use gmsol_evm_proxy_intent::{ChainId, EvmAddress, GenesisHash, REFERRAL_CODE_LEN};
 use gmsol_programs::{
     constants::{REFERRAL_CODE_SEED, USER_SEED},
     gmsol_store::{
@@ -15,7 +15,10 @@ use gmsol_programs::{
         program::GmsolStore,
     },
 };
-use gmsol_utils::InitSpace;
+use gmsol_utils::{
+    pubkey::{optional_address, DEFAULT_PUBKEY},
+    InitSpace,
+};
 
 mod intent_verifier;
 
@@ -25,11 +28,12 @@ declare_id!("Dodg22E8BxfCtYBzHVHmAzFqD5bZy6q9Tp4NdYSxkmp6");
 #[constant]
 pub const PROXY_SEED: &[u8] = b"proxy";
 /// Current proxy account layout version.
+#[constant]
 pub const PROXY_VERSION: u8 = 1;
 /// Length of an EVM address in bytes.
 pub const EVM_ADDRESS_LEN: usize = 20;
 /// Bytes reserved for future proxy account fields.
-pub const PROXY_RESERVED_LEN: usize = 248;
+const PROXY_RESERVED_LEN: usize = 248;
 const PROXY_PADDING_0_LEN: usize = 6;
 const PROXY_PADDING_1_LEN: usize = 4;
 
@@ -113,6 +117,24 @@ impl InitSpace for Proxy {
 }
 
 impl Proxy {
+    /// Initialize a newly created proxy with the current layout version.
+    pub(crate) fn init(&mut self, bump: u8, evm_address: EvmAddress) {
+        self.version = PROXY_VERSION;
+        self.bump = bump;
+        self.evm_address = evm_address;
+        self.next_nonce = 0;
+    }
+
+    /// Validate that this proxy can be used by the current program.
+    /// Returns `Ok(true)` when valid; every failure is an error.
+    ///
+    /// # Errors
+    /// Returns `InvalidProxy` for another layout version.
+    pub(crate) fn validate(&self) -> Result<bool> {
+        require_eq!(self.version, PROXY_VERSION, ProxyError::InvalidProxy);
+        Ok(true)
+    }
+
     /// Consume the expected nonce and store its checked successor.
     ///
     /// # Errors
@@ -128,16 +150,6 @@ impl Proxy {
     }
 }
 
-/// Load a proxy with the current layout version.
-///
-/// # Errors
-/// Returns `InvalidProxy` for another layout version.
-fn load_proxy<'a>(proxy: &'a AccountLoader<Proxy>) -> Result<std::cell::Ref<'a, Proxy>> {
-    let loaded = proxy.load()?;
-    require_eq!(loaded.version, PROXY_VERSION, ProxyError::InvalidProxy);
-    Ok(loaded)
-}
-
 /// Lamports an account holding `lamports` lacks to reach `minimum_balance`,
 /// saturating at zero.
 fn rent_shortfall(minimum_balance: u64, lamports: u64) -> u64 {
@@ -148,27 +160,154 @@ fn rent_shortfall(minimum_balance: u64, lamports: u64) -> u64 {
 #[constant]
 pub const CONFIG_SEED: &[u8] = b"config";
 /// Maximum number of allowed full-width EVM chain IDs.
-pub const MAX_ALLOWED_CHAINS: usize = 32;
+#[constant]
+pub const MAX_ALLOWED_CHAINS: u8 = 32;
+/// Current Config account layout version.
+#[constant]
+pub const CONFIG_VERSION: u8 = 1;
+/// Bytes reserved for future Config fields.
+const CONFIG_RESERVED_LEN: usize = 256;
+const CONFIG_PADDING_0_LEN: usize = 5;
+const ALLOWED_CHAINS_PADDING_LEN: usize = 4;
+const PAUSED: u8 = u8::MAX;
+const NOT_PAUSED: u8 = 0;
+
+fn chain_id_key(chain_id: &ChainId) -> ChainId {
+    *chain_id
+}
+
+gmsol_utils::fixed_map!(
+    AllowedChains,
+    ChainId,
+    chain_id_key,
+    u8,
+    MAX_ALLOWED_CHAINS as usize,
+    ALLOWED_CHAINS_PADDING_LEN
+);
 
 /// Program-wide policy, initialized once by the current upgrade authority.
-#[account]
-#[derive(InitSpace)]
+#[account(zero_copy)]
 pub struct Config {
+    /// Layout version, set when Config is created.
+    pub version: u8,
+    /// Canonical PDA bump for this Config.
+    pub bump: u8,
+    /// Whether every intent is disabled: zero when not paused, `u8::MAX`
+    /// when paused.
+    pub paused: u8,
+    /// Explicit padding before the Store.
+    pub padding_0: [u8; CONFIG_PADDING_0_LEN],
     /// Store bound to this deployment for its lifetime.
     pub store: Pubkey,
     /// Immutable cluster genesis hash supplied at initialization.
     pub genesis_hash: [u8; 32],
     /// Current administrator of the intent policy.
     pub admin: Pubkey,
-    /// Nominated address that must sign acceptance before taking control.
-    pub next_admin: Option<Pubkey>,
-    /// Whether every intent is disabled.
-    pub paused: bool,
+    /// Nominated address that must sign acceptance before taking control,
+    /// or the zero address when none is pending.
+    pub next_admin: Pubkey,
     /// Allowed EVM chain IDs, encoded as full-width big-endian bytes.
-    #[max_len(MAX_ALLOWED_CHAINS)]
-    pub allowed_chain_ids: Vec<[u8; 32]>,
-    /// Canonical PDA bump for this Config.
-    pub bump: u8,
+    pub allowed_chains: AllowedChains,
+    /// A new field takes bytes from this region, reads zero as unset on a
+    /// Config created before it, and keeps `version`.
+    pub reserved: [u8; CONFIG_RESERVED_LEN],
+}
+
+impl InitSpace for Config {
+    const INIT_SPACE: usize = std::mem::size_of::<Self>();
+}
+
+impl Config {
+    /// Initialize a newly created Config with the current layout version.
+    /// It starts paused, with no pending admin and no allowed chains.
+    pub(crate) fn init(
+        &mut self,
+        bump: u8,
+        store: Pubkey,
+        genesis_hash: GenesisHash,
+        admin: Pubkey,
+    ) {
+        self.version = CONFIG_VERSION;
+        self.bump = bump;
+        self.store = store;
+        self.genesis_hash = genesis_hash;
+        self.admin = admin;
+        self.set_next_admin(None);
+        self.set_is_paused(true);
+    }
+
+    /// Validate that this Config can be used by the current program.
+    /// Returns `Ok(true)` when valid; every failure is an error.
+    ///
+    /// # Errors
+    /// Returns `InvalidConfigVersion` for another layout version.
+    pub(crate) fn validate(&self) -> Result<bool> {
+        require_eq!(
+            self.version,
+            CONFIG_VERSION,
+            ProxyError::InvalidConfigVersion
+        );
+        Ok(true)
+    }
+
+    /// Nominated next admin, if any.
+    pub fn next_admin(&self) -> Option<&Pubkey> {
+        optional_address(&self.next_admin)
+    }
+
+    /// Set or clear the nominated next admin.
+    pub(crate) fn set_next_admin(&mut self, next_admin: Option<Pubkey>) {
+        self.next_admin = next_admin.unwrap_or(DEFAULT_PUBKEY);
+    }
+
+    /// Whether every intent is disabled.
+    pub fn is_paused(&self) -> bool {
+        self.paused != NOT_PAUSED
+    }
+
+    /// Set whether every intent is disabled.
+    pub fn set_is_paused(&mut self, paused: bool) {
+        self.paused = if paused { PAUSED } else { NOT_PAUSED };
+    }
+
+    /// Whether the full-width EVM chain ID is allowed.
+    pub fn is_chain_allowed(&self, chain_id: &ChainId) -> bool {
+        self.allowed_chains.get(chain_id).is_some()
+    }
+
+    /// Allowed EVM chain IDs, encoded as full-width big-endian bytes.
+    pub fn allowed_chain_ids(&self) -> Vec<ChainId> {
+        self.allowed_chains
+            .entries()
+            .map(|(chain_id, _)| *chain_id)
+            .collect()
+    }
+
+    /// Allow or disallow one full-width EVM chain ID.
+    ///
+    /// # Errors
+    /// Returns `NoConfigChange` when the requested status already holds and
+    /// `AllowedChainsFull` when the set cannot accept another chain. Failure
+    /// leaves Config unchanged.
+    pub(crate) fn set_chain_allowed(&mut self, chain_id: ChainId, allowed: bool) -> Result<()> {
+        if allowed {
+            require!(
+                !self.is_chain_allowed(&chain_id),
+                ProxyError::NoConfigChange
+            );
+            require!(
+                self.allowed_chains.len() < usize::from(MAX_ALLOWED_CHAINS),
+                ProxyError::AllowedChainsFull
+            );
+            self.allowed_chains.insert(&chain_id, Default::default());
+        } else {
+            require!(
+                self.allowed_chains.remove(&chain_id).is_some(),
+                ProxyError::NoConfigChange
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Config initialization event.
@@ -271,22 +410,20 @@ pub mod gmsol_evm_proxy {
     /// - CPI event emission fails if its supplied accounts are invalid.
     pub fn create_config(ctx: Context<CreateConfig>, genesis_hash: [u8; 32]) -> Result<()> {
         let first_admin = ctx.accounts.first_admin.key();
-        require_keys_neq!(first_admin, Pubkey::default(), ProxyError::InvalidAdmin);
-        let config = &mut ctx.accounts.config;
-        config.bump = ctx.bumps.config;
-        config.store = ctx.accounts.store.key();
-        config.genesis_hash = genesis_hash;
-        config.admin = first_admin;
-        config.next_admin = None;
-        config.paused = true;
-        config.allowed_chain_ids = Vec::new();
+        require_keys_neq!(first_admin, DEFAULT_PUBKEY, ProxyError::InvalidAdmin);
+        let store = ctx.accounts.store.key();
+        let (paused, allowed_chain_ids) = {
+            let mut config = ctx.accounts.config.load_init()?;
+            config.init(ctx.bumps.config, store, genesis_hash, first_admin);
+            (config.is_paused(), config.allowed_chain_ids())
+        };
         emit_cpi!(ConfigCreated {
-            config: config.key(),
-            store: config.store,
+            config: ctx.accounts.config.key(),
+            store,
             genesis_hash,
             admin: first_admin,
-            paused: config.paused,
-            allowed_chain_ids: config.allowed_chain_ids.clone(),
+            paused,
+            allowed_chain_ids,
         });
         Ok(())
     }
@@ -303,6 +440,7 @@ pub mod gmsol_evm_proxy {
     /// # Errors
     /// - Returns `NotConfigAdmin` for a signer other than the current admin.
     ///   Anchor rejects a missing signer or noncanonical Config.
+    ///   Returns `InvalidConfigVersion` for another Config layout version.
     ///   Returns `NoConfigChange` if the requested status already holds and
     ///   `AllowedChainsFull` if the bounded set cannot accept another chain.
     /// - CPI event emission fails if its supplied accounts are invalid.
@@ -311,26 +449,12 @@ pub mod gmsol_evm_proxy {
         chain_id: [u8; 32],
         allowed: bool,
     ) -> Result<()> {
-        let config = &mut ctx.accounts.config;
-        let position = config
-            .allowed_chain_ids
-            .iter()
-            .position(|id| *id == chain_id);
-        match (allowed, position) {
-            (true, None) => {
-                require!(
-                    config.allowed_chain_ids.len() < MAX_ALLOWED_CHAINS,
-                    ProxyError::AllowedChainsFull
-                );
-                config.allowed_chain_ids.push(chain_id);
-            }
-            (false, Some(index)) => {
-                config.allowed_chain_ids.remove(index);
-            }
-            _ => return err!(ProxyError::NoConfigChange),
-        }
+        ctx.accounts
+            .config
+            .load_mut()?
+            .set_chain_allowed(chain_id, allowed)?;
         emit_cpi!(ConfigChainAllowedChanged {
-            config: config.key(),
+            config: ctx.accounts.config.key(),
             chain_id,
             allowed,
         });
@@ -348,15 +472,19 @@ pub mod gmsol_evm_proxy {
     /// # Errors
     /// - Returns `NotConfigAdmin` for a signer other than the current admin.
     ///   Anchor rejects a missing signer or noncanonical Config.
+    ///   Returns `InvalidConfigVersion` for another Config layout version.
     ///   Returns `NoConfigChange` when the requested pause state already holds.
     /// - CPI event emission fails if its supplied accounts are invalid.
     pub fn set_paused(ctx: Context<CurrentConfigAdmin>, paused: bool) -> Result<()> {
-        let config = &mut ctx.accounts.config;
-        require!(config.paused != paused, ProxyError::NoConfigChange);
-        let previous_paused = config.paused;
-        config.paused = paused;
+        let previous_paused = {
+            let mut config = ctx.accounts.config.load_mut()?;
+            let previous_paused = config.is_paused();
+            require!(previous_paused != paused, ProxyError::NoConfigChange);
+            config.set_is_paused(paused);
+            previous_paused
+        };
         emit_cpi!(ConfigPauseChanged {
-            config: config.key(),
+            config: ctx.accounts.config.key(),
             previous_paused,
             paused,
         });
@@ -375,35 +503,38 @@ pub mod gmsol_evm_proxy {
     /// # Errors
     /// - Returns `NotConfigAdmin` for a signer other than the current admin.
     ///   Anchor rejects a missing signer or noncanonical Config.
+    ///   Returns `InvalidConfigVersion` for another Config layout version.
     ///   Returns `InvalidAdmin` for the zero address or `NoConfigChange` when
     ///   nominating the already pending admin, or the current admin with no
     ///   pending nomination.
     /// - CPI event emission fails if its supplied accounts are invalid.
     pub fn transfer_admin(ctx: Context<TransferAdmin>) -> Result<()> {
         let next_admin = ctx.accounts.next_admin.key();
-        let config = &mut ctx.accounts.config;
-        require_keys_neq!(next_admin, Pubkey::default(), ProxyError::InvalidAdmin);
-        if next_admin == config.admin {
-            let previous_next_admin = config
-                .next_admin
-                .take()
-                .ok_or_else(|| error!(ProxyError::NoConfigChange))?;
+        require_keys_neq!(next_admin, DEFAULT_PUBKEY, ProxyError::InvalidAdmin);
+        let mut config = ctx.accounts.config.load_mut()?;
+        let admin = config.admin;
+        let previous_next_admin = config.next_admin().copied();
+        if next_admin == admin {
+            let previous_next_admin =
+                previous_next_admin.ok_or_else(|| error!(ProxyError::NoConfigChange))?;
+            config.set_next_admin(None);
+            drop(config);
             emit_cpi!(ConfigAdminProposalCancelled {
-                config: config.key(),
-                admin: config.admin,
+                config: ctx.accounts.config.key(),
+                admin,
                 previous_next_admin,
             });
             return Ok(());
         }
         require!(
-            config.next_admin != Some(next_admin),
+            previous_next_admin != Some(next_admin),
             ProxyError::NoConfigChange
         );
-        let previous_next_admin = config.next_admin;
-        config.next_admin = Some(next_admin);
+        config.set_next_admin(Some(next_admin));
+        drop(config);
         emit_cpi!(ConfigAdminProposed {
-            config: config.key(),
-            admin: config.admin,
+            config: ctx.accounts.config.key(),
+            admin,
             previous_next_admin,
             next_admin,
         });
@@ -420,22 +551,27 @@ pub mod gmsol_evm_proxy {
     ///
     /// # Errors
     /// - Anchor rejects a missing signer or noncanonical Config. Returns
+    ///   `InvalidConfigVersion` for another Config layout version and
     ///   `NotPendingAdmin` when the signer is not the nominated admin.
     /// - CPI event emission fails if its supplied accounts are invalid.
     pub fn accept_admin(ctx: Context<AcceptAdmin>) -> Result<()> {
-        let config = &mut ctx.accounts.config;
-        require!(
-            config.next_admin == Some(ctx.accounts.next_admin.key()),
-            ProxyError::NotPendingAdmin
-        );
-        let previous_admin = config.admin;
-        config.admin = ctx.accounts.next_admin.key();
-        config.next_admin = None;
+        let next_admin = ctx.accounts.next_admin.key();
+        let previous_admin = {
+            let mut config = ctx.accounts.config.load_mut()?;
+            require!(
+                config.next_admin() == Some(&next_admin),
+                ProxyError::NotPendingAdmin
+            );
+            let previous_admin = config.admin;
+            config.admin = next_admin;
+            config.set_next_admin(None);
+            previous_admin
+        };
         emit_cpi!(ConfigAdminAccepted {
-            config: config.key(),
+            config: ctx.accounts.config.key(),
             previous_admin,
-            admin: config.admin,
-            next_admin: config.next_admin,
+            admin: next_admin,
+            next_admin: None,
         });
         Ok(())
     }
@@ -458,18 +594,14 @@ pub mod gmsol_evm_proxy {
         evm_address: [u8; EVM_ADDRESS_LEN],
     ) -> Result<()> {
         match ctx.accounts.proxy.load_init() {
-            Ok(mut proxy) => {
-                proxy.version = PROXY_VERSION;
-                proxy.bump = ctx.bumps.proxy;
-                proxy.evm_address = evm_address;
-                proxy.next_nonce = 0;
-            }
+            Ok(mut proxy) => proxy.init(ctx.bumps.proxy, evm_address),
             Err(Error::AnchorError(err))
                 if err.error_code_number == ErrorCode::AccountDiscriminatorAlreadySet as u32 => {}
             Err(err) => return Err(err),
         }
         ctx.accounts.proxy.exit(&crate::ID)?;
-        let proxy = load_proxy(&ctx.accounts.proxy)?;
+        let proxy = ctx.accounts.proxy.load()?;
+        proxy.validate()?;
         require_eq!(proxy.bump, ctx.bumps.proxy, ProxyError::InvalidProxy);
         require!(proxy.evm_address == evm_address, ProxyError::InvalidProxy);
         Ok(())
@@ -494,6 +626,7 @@ pub mod gmsol_evm_proxy {
     ///
     /// # Errors
     /// - Anchor account validation, account borrowing or Clock access fails.
+    /// - [`ProxyError::InvalidConfigVersion`] for an unsupported Config layout version.
     /// - [`ProxyError::InvalidProxy`] for an unsupported stored layout version.
     /// - [`ProxyError::Paused`] while Config is paused.
     /// - [`ProxyError::ChainNotAllowed`] when the chain ID is not allowed.
@@ -519,7 +652,7 @@ pub mod gmsol_evm_proxy {
             deadline,
         };
         intent_verifier::consume(
-            &ctx.accounts.config,
+            &*ctx.accounts.config.load()?,
             &ctx.accounts.proxy,
             chain_id,
             &intent,
@@ -556,9 +689,10 @@ pub mod gmsol_evm_proxy {
     ///
     /// # Errors
     /// - Anchor account validation, account borrowing or Clock access fails.
+    /// - [`ProxyError::InvalidConfigVersion`] for an unsupported Config layout version.
+    /// - [`ProxyError::InvalidProxy`] for an unsupported stored layout version.
     /// - [`ProxyError::EmptyWithdrawal`] for a zero amount or a recipient equal
     ///   to the proxy.
-    /// - [`ProxyError::InvalidProxy`] for an unsupported stored layout version.
     /// - [`ProxyError::Paused`] while Config is paused.
     /// - [`ProxyError::ChainNotAllowed`] when the chain ID is not allowed.
     /// - [`ProxyError::InvalidDeadline`] for a negative Clock timestamp or a
@@ -600,7 +734,7 @@ pub mod gmsol_evm_proxy {
             deadline,
         };
         intent_verifier::consume(
-            &ctx.accounts.config,
+            &*ctx.accounts.config.load()?,
             &ctx.accounts.proxy,
             chain_id,
             &intent,
@@ -664,6 +798,7 @@ pub mod gmsol_evm_proxy {
     ///
     /// # Errors
     /// - Anchor account validation, account borrowing, Clock or Rent access fails.
+    /// - [`ProxyError::InvalidConfigVersion`] for an unsupported Config layout version.
     /// - [`ProxyError::InvalidProxy`] for an unsupported stored layout version.
     /// - [`ProxyError::Paused`] while Config is paused.
     /// - [`ProxyError::ChainNotAllowed`] when the chain ID is not allowed.
@@ -697,7 +832,7 @@ pub mod gmsol_evm_proxy {
             deadline,
         };
         intent_verifier::consume(
-            &ctx.accounts.config,
+            &*ctx.accounts.config.load()?,
             &ctx.accounts.proxy,
             chain_id,
             &intent,
@@ -783,7 +918,7 @@ pub struct CreateConfig<'info> {
         seeds = [CONFIG_SEED],
         bump,
     )]
-    pub config: Account<'info, Config>,
+    pub config: AccountLoader<'info, Config>,
     /// This EVM proxy deployment.
     #[account(constraint = proxy_program.programdata_address()? == Some(program_data.key()) @ ProxyError::InvalidProgramData)]
     pub proxy_program: Program<'info, program::GmsolEvmProxy>,
@@ -806,8 +941,14 @@ pub struct CurrentConfigAdmin<'info> {
     /// Current administrator of the intent policy.
     pub admin: Signer<'info>,
     /// Singleton policy account.
-    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump, has_one = admin @ ProxyError::NotConfigAdmin)]
-    pub config: Account<'info, Config>,
+    #[account(
+        mut,
+        seeds = [CONFIG_SEED],
+        bump = config.load()?.bump,
+        has_one = admin @ ProxyError::NotConfigAdmin,
+        constraint = config.load()?.validate()?,
+    )]
+    pub config: AccountLoader<'info, Config>,
 }
 
 /// Accounts for accepting a nominated admin handover.
@@ -817,8 +958,13 @@ pub struct AcceptAdmin<'info> {
     /// Nominated address, required to sign acceptance.
     pub next_admin: Signer<'info>,
     /// Singleton policy account.
-    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
-    pub config: Account<'info, Config>,
+    #[account(
+        mut,
+        seeds = [CONFIG_SEED],
+        bump = config.load()?.bump,
+        constraint = config.load()?.validate()?,
+    )]
+    pub config: AccountLoader<'info, Config>,
 }
 
 /// Accounts for proposing a two-step admin handover.
@@ -828,8 +974,14 @@ pub struct TransferAdmin<'info> {
     /// Current admin authorizing the proposal.
     pub admin: Signer<'info>,
     /// Singleton policy account.
-    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump, has_one = admin @ ProxyError::NotConfigAdmin)]
-    pub config: Account<'info, Config>,
+    #[account(
+        mut,
+        seeds = [CONFIG_SEED],
+        bump = config.load()?.bump,
+        has_one = admin @ ProxyError::NotConfigAdmin,
+        constraint = config.load()?.validate()?,
+    )]
+    pub config: AccountLoader<'info, Config>,
     /// Nominated admin address, or the current admin to withdraw the nomination.
     /// CHECK: only the address is used; it gains authority only by accepting.
     pub next_admin: UncheckedAccount<'info>,
@@ -862,10 +1014,19 @@ pub struct Cancel<'info> {
     /// Signer submitting the intent; no EVM owner authority is required.
     pub submitter: Signer<'info>,
     /// Singleton policy and immutable domain fields.
-    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
-    pub config: Account<'info, Config>,
+    #[account(
+        seeds = [CONFIG_SEED],
+        bump = config.load()?.bump,
+        constraint = config.load()?.validate()?,
+    )]
+    pub config: AccountLoader<'info, Config>,
     /// Permanent proxy identified by its own stored address and bump.
-    #[account(mut, seeds = [PROXY_SEED, proxy.load()?.evm_address.as_ref()], bump = proxy.load()?.bump)]
+    #[account(
+        mut,
+        seeds = [PROXY_SEED, proxy.load()?.evm_address.as_ref()],
+        bump = proxy.load()?.bump,
+        constraint = proxy.load()?.validate()?,
+    )]
     pub proxy: AccountLoader<'info, Proxy>,
 }
 
@@ -876,10 +1037,19 @@ pub struct Withdraw<'info> {
     /// Signer submitting the intent; no EVM owner authority is required.
     pub submitter: Signer<'info>,
     /// Singleton policy and immutable domain fields.
-    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
-    pub config: Account<'info, Config>,
+    #[account(
+        seeds = [CONFIG_SEED],
+        bump = config.load()?.bump,
+        constraint = config.load()?.validate()?,
+    )]
+    pub config: AccountLoader<'info, Config>,
     /// Permanent proxy identified by its own stored address and bump.
-    #[account(mut, seeds = [PROXY_SEED, proxy.load()?.evm_address.as_ref()], bump = proxy.load()?.bump)]
+    #[account(
+        mut,
+        seeds = [PROXY_SEED, proxy.load()?.evm_address.as_ref()],
+        bump = proxy.load()?.bump,
+        constraint = proxy.load()?.validate()?,
+    )]
     pub proxy: AccountLoader<'info, Proxy>,
     /// SPL Token mint withdrawn.
     pub mint: Account<'info, Mint>,
@@ -916,10 +1086,20 @@ pub struct SetReferralCode<'info> {
     #[account(mut)]
     pub submitter: Signer<'info>,
     /// Singleton policy and immutable domain fields.
-    #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = store)]
-    pub config: Account<'info, Config>,
+    #[account(
+        seeds = [CONFIG_SEED],
+        bump = config.load()?.bump,
+        has_one = store,
+        constraint = config.load()?.validate()?,
+    )]
+    pub config: AccountLoader<'info, Config>,
     /// Permanent proxy identified by its own stored address and bump.
-    #[account(mut, seeds = [PROXY_SEED, proxy.load()?.evm_address.as_ref()], bump = proxy.load()?.bump)]
+    #[account(
+        mut,
+        seeds = [PROXY_SEED, proxy.load()?.evm_address.as_ref()],
+        bump = proxy.load()?.bump,
+        constraint = proxy.load()?.validate()?,
+    )]
     pub proxy: AccountLoader<'info, Proxy>,
     /// Store bound to this deployment for its lifetime.
     pub store: AccountLoader<'info, Store>,
@@ -995,6 +1175,9 @@ pub enum ProxyError {
     /// Withdrawal amount is zero or the recipient is the proxy itself.
     #[msg("Withdrawal would move no tokens")]
     EmptyWithdrawal,
+    /// Config layout version is not the current one.
+    #[msg("Config layout version is not supported")]
+    InvalidConfigVersion,
 }
 
 #[cfg(not(feature = "no-entrypoint"))]
@@ -1026,11 +1209,193 @@ mod tests {
         );
     }
 
+    #[test]
+    fn config_account_binary_layout() {
+        const EXPECTED_CONFIG_ACCOUNT_SIZE: usize = 1456;
+        const EXPECTED_ALLOWED_CHAINS_SIZE: usize = 1064;
+        const EXPECTED_STORE_OFFSET: usize = 8;
+        const EXPECTED_GENESIS_HASH_OFFSET: usize = 40;
+        const EXPECTED_ADMIN_OFFSET: usize = 72;
+        const EXPECTED_NEXT_ADMIN_OFFSET: usize = 104;
+        const EXPECTED_ALLOWED_CHAINS_OFFSET: usize = 136;
+        const EXPECTED_RESERVED_OFFSET: usize = 1200;
+        const MIN_RESERVED_LEN: usize = 256;
+        assert_eq!(std::mem::size_of::<Config>(), EXPECTED_CONFIG_ACCOUNT_SIZE);
+        assert_eq!(Config::INIT_SPACE, EXPECTED_CONFIG_ACCOUNT_SIZE);
+        assert_eq!(
+            std::mem::size_of::<AllowedChains>(),
+            EXPECTED_ALLOWED_CHAINS_SIZE
+        );
+        for (offset, expected) in [
+            (std::mem::offset_of!(Config, store), EXPECTED_STORE_OFFSET),
+            (
+                std::mem::offset_of!(Config, genesis_hash),
+                EXPECTED_GENESIS_HASH_OFFSET,
+            ),
+            (std::mem::offset_of!(Config, admin), EXPECTED_ADMIN_OFFSET),
+            (
+                std::mem::offset_of!(Config, next_admin),
+                EXPECTED_NEXT_ADMIN_OFFSET,
+            ),
+            (
+                std::mem::offset_of!(Config, allowed_chains),
+                EXPECTED_ALLOWED_CHAINS_OFFSET,
+            ),
+            (
+                std::mem::offset_of!(Config, reserved),
+                EXPECTED_RESERVED_OFFSET,
+            ),
+        ] {
+            assert_eq!(offset, expected);
+        }
+        assert!(CONFIG_RESERVED_LEN >= MIN_RESERVED_LEN);
+        assert_eq!(
+            EXPECTED_RESERVED_OFFSET + CONFIG_RESERVED_LEN,
+            EXPECTED_CONFIG_ACCOUNT_SIZE
+        );
+    }
+
+    #[test]
+    fn set_is_paused_stores_max_or_zero() {
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        for (paused, stored) in [(true, u8::MAX), (false, 0), (true, u8::MAX)] {
+            config.set_is_paused(paused);
+            assert_eq!(config.paused, stored);
+            assert_eq!(config.is_paused(), paused);
+        }
+    }
+
+    #[test]
+    fn any_nonzero_paused_byte_reads_as_paused() {
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        config.paused = 1;
+        assert!(config.is_paused());
+    }
+
+    fn error_code<T: std::fmt::Debug>(result: Result<T>) -> u32 {
+        let Error::AnchorError(error) = result.unwrap_err() else {
+            panic!("expected an Anchor error");
+        };
+        error.error_code_number
+    }
+
+    #[test]
+    fn config_validate_accepts_only_the_current_version() {
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        for version in [0, CONFIG_VERSION + 1] {
+            config.version = version;
+            assert_eq!(
+                error_code(config.validate()),
+                u32::from(ProxyError::InvalidConfigVersion)
+            );
+        }
+        config.version = CONFIG_VERSION;
+        assert!(config.validate().unwrap());
+    }
+
+    #[test]
+    fn proxy_validate_accepts_only_the_current_version() {
+        let mut proxy: Proxy = bytemuck::Zeroable::zeroed();
+        for version in [0, PROXY_VERSION + 1] {
+            proxy.version = version;
+            assert_eq!(
+                error_code(proxy.validate()),
+                u32::from(ProxyError::InvalidProxy)
+            );
+        }
+        proxy.version = PROXY_VERSION;
+        assert!(proxy.validate().unwrap());
+    }
+
+    #[test]
+    fn config_init_records_the_current_version_and_starts_paused() {
+        const BUMP: u8 = 254;
+        const GENESIS_HASH: GenesisHash = [0x11; 32];
+        let store = Pubkey::new_unique();
+        let admin = Pubkey::new_unique();
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        config.init(BUMP, store, GENESIS_HASH, admin);
+        assert!(config.validate().unwrap());
+        assert_eq!(config.version, CONFIG_VERSION);
+        assert_eq!(config.bump, BUMP);
+        assert_eq!(config.store, store);
+        assert_eq!(config.genesis_hash, GENESIS_HASH);
+        assert_eq!(config.admin, admin);
+        assert!(config.is_paused());
+        assert_eq!(config.next_admin(), None);
+        assert!(config.allowed_chain_ids().is_empty());
+        assert!(config.reserved.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn proxy_init_records_the_current_version_and_zero_nonce() {
+        const BUMP: u8 = 253;
+        const EVM_ADDRESS: EvmAddress = [0x42; EVM_ADDRESS_LEN];
+        let mut proxy: Proxy = bytemuck::Zeroable::zeroed();
+        proxy.next_nonce = u64::MAX;
+        proxy.init(BUMP, EVM_ADDRESS);
+        assert!(proxy.validate().unwrap());
+        assert_eq!(proxy.version, PROXY_VERSION);
+        assert_eq!(proxy.bump, BUMP);
+        assert_eq!(proxy.evm_address, EVM_ADDRESS);
+        assert_eq!(proxy.next_nonce, 0);
+    }
+
+    #[test]
+    fn set_next_admin_round_trips_through_next_admin() {
+        let nominee = Pubkey::new_unique();
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        config.set_next_admin(Some(nominee));
+        assert_eq!(config.next_admin(), Some(&nominee));
+        config.set_next_admin(None);
+        assert_eq!(config.next_admin(), None);
+    }
+
+    fn chain_id(low: u8) -> ChainId {
+        let mut chain_id = [0; 32];
+        chain_id[31] = low;
+        chain_id
+    }
+
+    #[test]
+    fn set_chain_allowed_adds_and_removes_chains() {
+        let first = chain_id(1);
+        let second = chain_id(2);
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        config.set_chain_allowed(first, true).unwrap();
+        config.set_chain_allowed(second, true).unwrap();
+        assert!(config.is_chain_allowed(&first));
+        assert_eq!(config.allowed_chain_ids(), vec![first, second]);
+        config.set_chain_allowed(first, false).unwrap();
+        assert!(!config.is_chain_allowed(&first));
+        assert_eq!(config.allowed_chain_ids(), vec![second]);
+    }
+
+    #[test]
+    fn set_chain_allowed_rejects_noops_and_a_full_set() {
+        let absent = chain_id(MAX_ALLOWED_CHAINS + 1);
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        for low in 1..=MAX_ALLOWED_CHAINS {
+            config.set_chain_allowed(chain_id(low), true).unwrap();
+        }
+        let before = config;
+        for (chain_id, allowed, expected) in [
+            (chain_id(1), true, ProxyError::NoConfigChange),
+            (absent, false, ProxyError::NoConfigChange),
+            (absent, true, ProxyError::AllowedChainsFull),
+        ] {
+            assert_eq!(
+                error_code(config.set_chain_allowed(chain_id, allowed)),
+                u32::from(expected)
+            );
+            assert_eq!(bytemuck::bytes_of(&config), bytemuck::bytes_of(&before));
+        }
+    }
+
     fn proxy_with_nonce(nonce: u64) -> Proxy {
         let mut proxy: Proxy = bytemuck::Zeroable::zeroed();
+        proxy.init(0, [0x42; EVM_ADDRESS_LEN]);
         proxy.next_nonce = nonce;
-        proxy.version = PROXY_VERSION;
-        proxy.evm_address = [0x42; EVM_ADDRESS_LEN];
         proxy.reserved.fill(0xa5);
         proxy
     }

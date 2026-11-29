@@ -2,10 +2,10 @@
 
 use std::{future::Future, ops::Deref};
 
-use gmsol_evm_proxy_intent::ChainId;
-use gmsol_programs::{
-    anchor_lang::AccountDeserialize,
-    gmsol_evm_proxy::client::{accounts, args},
+use gmsol_evm_proxy_intent::{ChainId, GenesisHash};
+use gmsol_programs::gmsol_evm_proxy::{
+    accounts::Config,
+    client::{accounts, args},
 };
 use gmsol_solana_utils::{transaction_builder::TransactionBuilder, IntoAtomicGroup, ProgramExt};
 use solana_sdk::{
@@ -25,7 +25,7 @@ pub fn create_config_instruction(
     payer: Pubkey,
     upgrade_authority: Pubkey,
     store: Pubkey,
-    genesis_hash: [u8; 32],
+    genesis_hash: GenesisHash,
     first_admin: Pubkey,
 ) -> Instruction {
     let program_id = *program.id;
@@ -53,7 +53,7 @@ pub fn create_config_instruction(
 pub fn set_chain_allowed_instruction(
     program: &EvmProxyProgram,
     admin: Pubkey,
-    chain_id: [u8; 32],
+    chain_id: ChainId,
     allowed: bool,
 ) -> Instruction {
     let program_id = *program.id;
@@ -138,7 +138,7 @@ pub struct ConfigReadback {
     /// Immutable bound Store.
     pub store: Pubkey,
     /// Immutable supplied genesis hash.
-    pub genesis_hash: [u8; 32],
+    pub genesis_hash: GenesisHash,
     /// Admin observed at readback time; no handover history is verified.
     pub current_admin: Pubkey,
 }
@@ -165,7 +165,7 @@ pub enum ConfigInitialization {
 fn verify_readback(
     signature: Signature,
     store: Pubkey,
-    genesis_hash: [u8; 32],
+    genesis_hash: GenesisHash,
     readback: crate::Result<ConfigReadback>,
 ) -> ConfigInitialization {
     let verified = readback.and_then(|account| {
@@ -222,7 +222,7 @@ pub trait EvmProxyOps<C> {
     /// Change allowlist membership as this client's payer.
     fn set_proxy_chain_allowed(
         &self,
-        chain_id: [u8; 32],
+        chain_id: ChainId,
         allowed: bool,
     ) -> TransactionBuilder<'_, C>;
 
@@ -249,7 +249,7 @@ pub trait EvmProxyOps<C> {
     fn initialize_proxy_config(
         &self,
         store: Pubkey,
-        genesis_hash: [u8; 32],
+        genesis_hash: GenesisHash,
         first_admin: Pubkey,
         upgrade_authority: &dyn Signer,
     ) -> impl Future<Output = crate::Result<ConfigInitialization>>;
@@ -269,7 +269,7 @@ fn evm_proxy_transaction<C: Deref<Target = impl Signer> + Clone>(
 fn create_config_transaction<'a, C: Deref<Target = impl Signer> + Clone>(
     client: &'a Client<C>,
     store: Pubkey,
-    genesis_hash: [u8; 32],
+    genesis_hash: GenesisHash,
     first_admin: Pubkey,
     upgrade_authority: &'a dyn Signer,
 ) -> TransactionBuilder<'a, C> {
@@ -351,7 +351,7 @@ impl<C: Deref<Target = impl Signer> + Clone> EvmProxyOps<C> for Client<C> {
 
     fn set_proxy_chain_allowed(
         &self,
-        chain_id: [u8; 32],
+        chain_id: ChainId,
         allowed: bool,
     ) -> TransactionBuilder<'_, C> {
         evm_proxy_transaction(
@@ -403,10 +403,7 @@ impl<C: Deref<Target = impl Signer> + Clone> EvmProxyOps<C> for Client<C> {
         if account.owner != program_id {
             return Err(crate::Error::custom("Config has the wrong owner"));
         }
-        gmsol_programs::gmsol_evm_proxy::accounts::Config::try_deserialize(
-            &mut account.data.as_slice(),
-        )
-        .map_err(Into::into)
+        crate::utils::zero_copy::try_deserialize::<Config>(&account.data).map_err(Into::into)
     }
 
     async fn proxy_config(&self) -> crate::Result<ConfigReadback> {
@@ -421,7 +418,7 @@ impl<C: Deref<Target = impl Signer> + Clone> EvmProxyOps<C> for Client<C> {
     async fn initialize_proxy_config(
         &self,
         store: Pubkey,
-        genesis_hash: [u8; 32],
+        genesis_hash: GenesisHash,
         first_admin: Pubkey,
         upgrade_authority: &dyn Signer,
     ) -> crate::Result<ConfigInitialization> {
@@ -464,9 +461,9 @@ mod tests {
         pda::{find_event_authority_address, find_proxy_config_address},
     };
 
-    const GENESIS_HASH: [u8; 32] = [5; 32];
-    const OTHER_GENESIS_HASH: [u8; 32] = [7; 32];
-    const CHAIN_ID: [u8; 32] = [1; 32];
+    const GENESIS_HASH: GenesisHash = [5; 32];
+    const OTHER_GENESIS_HASH: GenesisHash = [7; 32];
+    const CHAIN_ID: ChainId = [1; 32];
 
     #[test]
     fn immutable_verification_reports_observed_admin_without_a_handover_claim() {
