@@ -29,4 +29,19 @@ impl Config {
     pub fn is_paused(&self) -> bool {
         self.paused != 0
     }
+
+    /// GT Verifier, if set.
+    pub fn gt_verifier(&self) -> Option<&Pubkey> {
+        optional_address(&self.gt_verifier)
+    }
+
+    /// SR Verifier, if set.
+    pub fn sr_verifier(&self) -> Option<&Pubkey> {
+        optional_address(&self.sr_verifier)
+    }
+
+    /// GT owner of the GMX GT Vault, if set.
+    pub fn vault(&self) -> Option<&Pubkey> {
+        optional_address(&self.vault)
+    }
 }

@@ -15,7 +15,10 @@ use event_listener::Event;
 use eyre::{eyre, OptionExt};
 
 use futures_util::{FutureExt, StreamExt};
-use gmsol_programs::gmsol_store::client::{accounts as store_accounts, args as store_args};
+use gmsol_programs::{
+    gmsol_evm_proxy::types::ConfigAddressKind,
+    gmsol_store::client::{accounts as store_accounts, args as store_args},
+};
 use gmsol_sdk::{
     client::{
         chainlink::pull_oracle::ChainlinkPullOracleFactory,
@@ -1814,9 +1817,10 @@ impl Deployment {
     /// The Config is a singleton shared by every test in this binary, so a test
     /// that changes it, or asserts anything about its state, holds one lock for
     /// the whole window. The baseline is what the fixture creates: the
-    /// deployment client is admin with no pending nomination, intents are paused
-    /// and no chain is allowed. `admins` are the signers needed to hand
-    /// administration back after a handover.
+    /// deployment client is admin with no pending nomination, intents are paused,
+    /// no chain is allowed and no GT Verifier, SR Verifier or Vault is recorded.
+    /// `admins` are the signers needed to hand administration back after a
+    /// handover.
     ///
     /// The restore is reached however the body ends, including a failed
     /// assertion, which is why the panic is caught rather than just awaited: a
@@ -1866,6 +1870,9 @@ impl Deployment {
         assert_eq!(state.next_admin(), None);
         assert!(state.is_paused());
         assert!(state.allowed_chains.is_empty());
+        assert_eq!(state.gt_verifier(), None);
+        assert_eq!(state.sr_verifier(), None);
+        assert_eq!(state.vault(), None);
         Ok(())
     }
 
@@ -1892,6 +1899,15 @@ impl Deployment {
                 .set_proxy_chain_allowed(*chain_id, false)
                 .send()
                 .await?;
+        }
+        for (kind, address) in [
+            (ConfigAddressKind::GtVerifier, state.gt_verifier()),
+            (ConfigAddressKind::SrVerifier, state.sr_verifier()),
+            (ConfigAddressKind::Vault, state.vault()),
+        ] {
+            if address.is_some() {
+                client.clear_proxy_config_address(kind).send().await?;
+            }
         }
         self.assert_evm_proxy_config_baseline().await
     }

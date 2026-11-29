@@ -269,6 +269,111 @@
       ]
     },
     {
+      "name": "clear_config_address",
+      "docs": [
+        "Clear the GT Verifier, the SR Verifier or the Vault back to unset.",
+        "",
+        "# Accounts",
+        "*[See the documentation for the accounts.](CurrentConfigAdmin).*",
+        "",
+        "# Arguments",
+        "- `kind`: Address to clear.",
+        "",
+        "# Errors",
+        "- Returns `NotConfigAdmin` for a signer other than the current admin.",
+        "Anchor rejects a missing signer or noncanonical Config.",
+        "Returns `InvalidConfigVersion` for another Config layout version.",
+        "Returns `NoConfigChange` when the address is already unset.",
+        "- CPI event emission fails if its supplied accounts are invalid."
+      ],
+      "discriminator": [
+        23,
+        193,
+        62,
+        185,
+        16,
+        236,
+        27,
+        206
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "docs": [
+            "Current administrator of the intent policy."
+          ],
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "docs": [
+            "Singleton policy account."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "event_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "kind",
+          "type": {
+            "defined": {
+              "name": "ConfigAddressKind"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "create_config",
       "docs": [
         "Bind the singleton Config to one Store and a caller-supplied genesis hash.",
@@ -604,6 +709,121 @@
         {
           "name": "allowed",
           "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "set_config_address",
+      "docs": [
+        "Record or replace the GT Verifier, the SR Verifier or the Vault.",
+        "The address is passed as an account so the transaction shows it;",
+        "clearing goes through `clear_config_address`.",
+        "",
+        "# Accounts",
+        "*[See the documentation for the accounts.](SetConfigAddress).*",
+        "",
+        "# Arguments",
+        "- `kind`: Address to change.",
+        "",
+        "# Errors",
+        "- Returns `NotConfigAdmin` for a signer other than the current admin.",
+        "Anchor rejects a missing signer or noncanonical Config.",
+        "Returns `InvalidConfigVersion` for another Config layout version.",
+        "Returns `InvalidConfigAddress` for the zero address, `NoConfigChange`",
+        "when the address already holds, and `VerifiersNotDistinct` when the",
+        "GT Verifier and the SR Verifier would be the same address.",
+        "- CPI event emission fails if its supplied accounts are invalid."
+      ],
+      "discriminator": [
+        105,
+        2,
+        107,
+        161,
+        182,
+        248,
+        246,
+        182
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "docs": [
+            "Current administrator of the intent policy."
+          ],
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "docs": [
+            "Singleton policy account."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "address",
+          "docs": [
+            "Address to record."
+          ]
+        },
+        {
+          "name": "event_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "kind",
+          "type": {
+            "defined": {
+              "name": "ConfigAddressKind"
+            }
+          }
         }
       ]
     },
@@ -1459,6 +1679,19 @@
   ],
   "events": [
     {
+      "name": "ConfigAddressChanged",
+      "discriminator": [
+        137,
+        181,
+        107,
+        129,
+        217,
+        68,
+        174,
+        217
+      ]
+    },
+    {
       "name": "ConfigAdminAccepted",
       "discriminator": [
         129,
@@ -1656,6 +1889,16 @@
       "code": 6015,
       "name": "InvalidConfigVersion",
       "msg": "Config layout version is not supported"
+    },
+    {
+      "code": 6016,
+      "name": "InvalidConfigAddress",
+      "msg": "Config address cannot be zero"
+    },
+    {
+      "code": 6017,
+      "name": "VerifiersNotDistinct",
+      "msg": "GT Verifier and SR Verifier must differ"
     }
   ],
   "types": [
@@ -1908,6 +2151,30 @@
             }
           },
           {
+            "name": "gt_verifier",
+            "docs": [
+              "GT Verifier that co-signs GT buyback spends, or the zero address when",
+              "unset."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "sr_verifier",
+            "docs": [
+              "SR Verifier that co-signs GT buyback spends, or the zero address when",
+              "unset."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "vault",
+            "docs": [
+              "GT owner of the GMX GT Vault, whose GT the GT buyback spend uses, or",
+              "the zero address when unset."
+            ],
+            "type": "pubkey"
+          },
+          {
             "name": "reserved",
             "docs": [
               "A new field takes bytes from this region, reads zero as unset on a",
@@ -1916,9 +2183,76 @@
             "type": {
               "array": [
                 "u8",
-                256
+                160
               ]
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ConfigAddressChanged",
+      "docs": [
+        "GT Verifier, SR Verifier or Vault change event."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "config",
+            "docs": [
+              "Singleton policy account."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "kind",
+            "docs": [
+              "Address that changed."
+            ],
+            "type": {
+              "defined": {
+                "name": "ConfigAddressKind"
+              }
+            }
+          },
+          {
+            "name": "previous_address",
+            "docs": [
+              "Address before the change, if set."
+            ],
+            "type": {
+              "option": "pubkey"
+            }
+          },
+          {
+            "name": "address",
+            "docs": [
+              "Address after the change, if set."
+            ],
+            "type": {
+              "option": "pubkey"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ConfigAddressKind",
+      "docs": [
+        "Address recorded in Config for the GT buyback spend."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "GtVerifier"
+          },
+          {
+            "name": "SrVerifier"
+          },
+          {
+            "name": "Vault"
           }
         ]
       }

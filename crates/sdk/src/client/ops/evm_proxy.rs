@@ -6,6 +6,7 @@ use gmsol_evm_proxy_intent::{ChainId, GenesisHash};
 use gmsol_programs::gmsol_evm_proxy::{
     accounts::Config,
     client::{accounts, args},
+    types::ConfigAddressKind,
 };
 use gmsol_solana_utils::{transaction_builder::TransactionBuilder, IntoAtomicGroup, ProgramExt};
 use solana_sdk::{
@@ -132,6 +133,52 @@ pub fn accept_admin_instruction(program: &EvmProxyProgram, next_admin: Pubkey) -
         .build()
 }
 
+/// Build a current-admin record or replacement of the GT Verifier, the SR
+/// Verifier or the Vault.
+pub fn set_config_address_instruction(
+    program: &EvmProxyProgram,
+    admin: Pubkey,
+    kind: ConfigAddressKind,
+    address: Pubkey,
+) -> Instruction {
+    let program_id = *program.id;
+    program
+        .anchor_instruction(args::SetConfigAddress { kind })
+        .anchor_accounts(
+            accounts::SetConfigAddress {
+                admin,
+                config: find_proxy_config_address(&program_id).0,
+                address,
+                event_authority: program.find_event_authority_address(),
+                program: program_id,
+            },
+            false,
+        )
+        .build()
+}
+
+/// Build a current-admin clear of the GT Verifier, the SR Verifier or the
+/// Vault.
+pub fn clear_config_address_instruction(
+    program: &EvmProxyProgram,
+    admin: Pubkey,
+    kind: ConfigAddressKind,
+) -> Instruction {
+    let program_id = *program.id;
+    program
+        .anchor_instruction(args::ClearConfigAddress { kind })
+        .anchor_accounts(
+            accounts::ClearConfigAddress {
+                admin,
+                config: find_proxy_config_address(&program_id).0,
+                event_authority: program.find_event_authority_address(),
+                program: program_id,
+            },
+            false,
+        )
+        .build()
+}
+
 /// Config fields read after initialization confirmation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConfigReadback {
@@ -235,6 +282,18 @@ pub trait EvmProxyOps<C> {
 
     /// Accept a nomination with this client's payer as the nominee.
     fn accept_proxy_admin(&self) -> TransactionBuilder<'_, C>;
+
+    /// Record or replace the GT Verifier, the SR Verifier or the Vault as
+    /// this client's payer.
+    fn set_proxy_config_address(
+        &self,
+        kind: ConfigAddressKind,
+        address: Pubkey,
+    ) -> TransactionBuilder<'_, C>;
+
+    /// Clear the GT Verifier, the SR Verifier or the Vault as this client's
+    /// payer.
+    fn clear_proxy_config_address(&self, kind: ConfigAddressKind) -> TransactionBuilder<'_, C>;
 
     /// Decode the singleton Config.
     fn proxy_config_account(
@@ -390,6 +449,33 @@ impl<C: Deref<Target = impl Signer> + Clone> EvmProxyOps<C> for Client<C> {
         )
     }
 
+    fn set_proxy_config_address(
+        &self,
+        kind: ConfigAddressKind,
+        address: Pubkey,
+    ) -> TransactionBuilder<'_, C> {
+        evm_proxy_transaction(
+            self,
+            set_config_address_instruction(
+                self.evm_proxy_program_for_builders(),
+                self.payer(),
+                kind,
+                address,
+            ),
+        )
+    }
+
+    fn clear_proxy_config_address(&self, kind: ConfigAddressKind) -> TransactionBuilder<'_, C> {
+        evm_proxy_transaction(
+            self,
+            clear_config_address_instruction(
+                self.evm_proxy_program_for_builders(),
+                self.payer(),
+                kind,
+            ),
+        )
+    }
+
     async fn proxy_config_account(
         &self,
     ) -> crate::Result<gmsol_programs::gmsol_evm_proxy::accounts::Config> {
@@ -536,6 +622,8 @@ mod tests {
         const CREATE_CONFIG_EVENT_AUTHORITY_INDEX: usize = 8;
         const POLICY_EVENT_AUTHORITY_INDEX: usize = 2;
         const TRANSFER_ADMIN_EVENT_AUTHORITY_INDEX: usize = 3;
+        const SET_CONFIG_ADDRESS_EVENT_AUTHORITY_INDEX: usize = 3;
+        const SET_CONFIG_ADDRESS_ADDRESS_INDEX: usize = 2;
         const CANCEL_EVENT_AUTHORITY_INDEX: usize = 3;
         const WITHDRAW_EVENT_AUTHORITY_INDEX: usize = 8;
         const SET_REFERRAL_CODE_EVENT_AUTHORITY_INDEX: usize = 8;
@@ -649,6 +737,13 @@ mod tests {
             )
             .0
         );
+        let vault = Pubkey::new_unique();
+        let set_config_address =
+            set_config_address_instruction(&deployment, admin, ConfigAddressKind::Vault, vault);
+        assert_eq!(
+            set_config_address.accounts[SET_CONFIG_ADDRESS_ADDRESS_INDEX].pubkey,
+            vault
+        );
         let event_authority = find_event_authority_address(&program).0;
         for (instruction, event_index) in [
             (instruction, CREATE_CONFIG_EVENT_AUTHORITY_INDEX),
@@ -666,6 +761,11 @@ mod tests {
             ),
             (
                 accept_admin_instruction(&deployment, first_admin),
+                POLICY_EVENT_AUTHORITY_INDEX,
+            ),
+            (set_config_address, SET_CONFIG_ADDRESS_EVENT_AUTHORITY_INDEX),
+            (
+                clear_config_address_instruction(&deployment, admin, ConfigAddressKind::Vault),
                 POLICY_EVENT_AUTHORITY_INDEX,
             ),
             (cancel, CANCEL_EVENT_AUTHORITY_INDEX),
