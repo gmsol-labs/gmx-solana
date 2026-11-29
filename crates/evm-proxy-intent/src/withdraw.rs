@@ -22,6 +22,9 @@ pub struct Withdraw {
 }
 
 impl Intent for Withdraw {
+    /// A wallet shows a `string` member as written, so base58 `mint` and
+    /// `recipient` strings help the signer check the token withdrawn and the
+    /// wallet that receives it.
     const TYPE: &'static str = "Withdraw(bytes32 proxyAccount,string mint,uint64 amount,uint8 decimals,string recipient,uint64 nonce,uint64 deadline)";
 
     fn struct_hash(&self) -> [u8; 32] {

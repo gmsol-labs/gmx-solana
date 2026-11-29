@@ -65,6 +65,12 @@ impl Domain {
 }
 
 /// A signed EVM proxy intent.
+///
+/// # Note
+/// A Solana address that the signer checks, such as a mint or a recipient,
+/// is a base58 `string`, so the wallet shows it in the form the signer knows.
+/// `struct_hash` should take such an address as a `Pubkey` and hash its
+/// base58 encoding, so an address has exactly one signed form.
 pub trait Intent {
     /// EIP-712 type, the single source of the intent's field list.
     const TYPE: &'static str;
