@@ -117,6 +117,14 @@ impl InitSpace for Proxy {
 }
 
 impl Proxy {
+    /// Initialize a newly created proxy with the current layout version.
+    pub(crate) fn init(&mut self, bump: u8, evm_address: [u8; EVM_ADDRESS_LEN]) {
+        self.version = PROXY_VERSION;
+        self.bump = bump;
+        self.evm_address = evm_address;
+        self.next_nonce = 0;
+    }
+
     /// Validate that this proxy can be used by the current program.
     /// Returns `Ok(true)` when valid; every failure is an error.
     ///
@@ -210,6 +218,17 @@ impl InitSpace for Config {
 }
 
 impl Config {
+    /// Initialize a newly created Config with the current layout version.
+    /// It starts paused, with no pending admin and no allowed chains.
+    pub(crate) fn init(&mut self, bump: u8, store: Pubkey, genesis_hash: [u8; 32], admin: Pubkey) {
+        self.version = CONFIG_VERSION;
+        self.bump = bump;
+        self.store = store;
+        self.genesis_hash = genesis_hash;
+        self.admin = admin;
+        self.set_is_paused(true);
+    }
+
     /// Validate that this Config can be used by the current program.
     /// Returns `Ok(true)` when valid; every failure is an error.
     ///
@@ -344,12 +363,7 @@ pub mod gmsol_evm_proxy {
         let store = ctx.accounts.store.key();
         let (paused, allowed_chain_ids) = {
             let mut config = ctx.accounts.config.load_init()?;
-            config.version = CONFIG_VERSION;
-            config.bump = ctx.bumps.config;
-            config.store = store;
-            config.genesis_hash = genesis_hash;
-            config.admin = first_admin;
-            config.set_is_paused(true);
+            config.init(ctx.bumps.config, store, genesis_hash, first_admin);
             let allowed_chain_ids: Vec<[u8; 32]> = config
                 .allowed_chains
                 .entries()
@@ -547,12 +561,7 @@ pub mod gmsol_evm_proxy {
         evm_address: [u8; EVM_ADDRESS_LEN],
     ) -> Result<()> {
         match ctx.accounts.proxy.load_init() {
-            Ok(mut proxy) => {
-                proxy.version = PROXY_VERSION;
-                proxy.bump = ctx.bumps.proxy;
-                proxy.evm_address = evm_address;
-                proxy.next_nonce = 0;
-            }
+            Ok(mut proxy) => proxy.init(ctx.bumps.proxy, evm_address),
             Err(Error::AnchorError(err))
                 if err.error_code_number == ErrorCode::AccountDiscriminatorAlreadySet as u32 => {}
             Err(err) => return Err(err),
@@ -1265,11 +1274,44 @@ mod tests {
         assert!(proxy.validate().unwrap());
     }
 
+    #[test]
+    fn config_init_records_the_current_version_and_starts_paused() {
+        const BUMP: u8 = 254;
+        const GENESIS_HASH: [u8; 32] = [0x11; 32];
+        let store = Pubkey::new_unique();
+        let admin = Pubkey::new_unique();
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        config.init(BUMP, store, GENESIS_HASH, admin);
+        assert!(config.validate().unwrap());
+        assert_eq!(config.version, CONFIG_VERSION);
+        assert_eq!(config.bump, BUMP);
+        assert_eq!(config.store, store);
+        assert_eq!(config.genesis_hash, GENESIS_HASH);
+        assert_eq!(config.admin, admin);
+        assert!(config.is_paused());
+        assert_eq!(config.next_admin(), None);
+        assert!(config.allowed_chains.is_empty());
+        assert!(config.reserved.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn proxy_init_records_the_current_version_and_zero_nonce() {
+        const BUMP: u8 = 253;
+        const EVM_ADDRESS: [u8; EVM_ADDRESS_LEN] = [0x42; EVM_ADDRESS_LEN];
+        let mut proxy: Proxy = bytemuck::Zeroable::zeroed();
+        proxy.next_nonce = u64::MAX;
+        proxy.init(BUMP, EVM_ADDRESS);
+        assert!(proxy.validate().unwrap());
+        assert_eq!(proxy.version, PROXY_VERSION);
+        assert_eq!(proxy.bump, BUMP);
+        assert_eq!(proxy.evm_address, EVM_ADDRESS);
+        assert_eq!(proxy.next_nonce, 0);
+    }
+
     fn proxy_with_nonce(nonce: u64) -> Proxy {
         let mut proxy: Proxy = bytemuck::Zeroable::zeroed();
+        proxy.init(0, [0x42; EVM_ADDRESS_LEN]);
         proxy.next_nonce = nonce;
-        proxy.version = PROXY_VERSION;
-        proxy.evm_address = [0x42; EVM_ADDRESS_LEN];
         proxy.reserved.fill(0xa5);
         proxy
     }
