@@ -192,12 +192,10 @@ test("RequestGtBuyback transaction carries the signed and Verifier fields and th
   const QUOTA_REFERENCE_SLOT = 9007199254740997n;
   const SIGNATURE_COUNT = 3;
   const DISCRIMINATOR_LEN = 8;
-  const [payer, gtVerifier, srVerifier, vault] = [
-    withdrawVector.recipient,
-    withdrawVector.mint,
-    gtBuybackVector.proxyAccount,
-    gtBuybackVector.program,
-  ];
+  const payer = "7zaPzETvUVQrKoUG9ucwKq5fXYenbexJwFY8r1s8sUYc";
+  const gtVerifier = "2RNDhpsfi58EpcydT9UcfnBBYgV5oPerjQqBbYqQebf1";
+  const srVerifier = "3qgjgcE42WrEF7iPzMq5WxSVd8YqiD764dH8oUNFWmqo";
+  const vault = "AoeSMvEB9KtwbGCk2s7H5sotMdpH2F2BX2sVt5sK3gMT";
   assert.equal(new Set([payer, gtVerifier, srVerifier, vault]).size, 4);
   const signature = hexToBytes(
     await privateKeyToAccount(generatePrivateKey()).signTypedData(gtBuybackTypedData()),
