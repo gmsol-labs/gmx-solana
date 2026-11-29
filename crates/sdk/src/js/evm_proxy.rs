@@ -155,7 +155,7 @@ impl EvmProxyIntentArgs {
 pub struct EvmProxyWithdrawArgs {
     /// Fields shared by all intents.
     #[serde(flatten)]
-    pub(super) intent: EvmProxyIntentArgs,
+    pub(super) common: EvmProxyIntentArgs,
     /// Mint of the withdrawn token.
     mint: StringPubkey,
     /// Amount withdrawn, in the token's smallest unit.
@@ -169,13 +169,13 @@ pub struct EvmProxyWithdrawArgs {
 impl EvmProxyWithdrawArgs {
     pub(super) fn withdraw(&self, program: &EvmProxyProgram) -> crate::Result<Withdraw> {
         Ok(Withdraw {
-            proxy_account: self.intent.proxy_account(program)?,
+            proxy_account: self.common.proxy_account(program)?,
             mint: self.mint.0,
             amount: self.amount,
             decimals: self.decimals,
             recipient: self.recipient.0,
-            nonce: self.intent.nonce,
-            deadline: self.intent.deadline,
+            nonce: self.common.nonce,
+            deadline: self.common.deadline,
         })
     }
 }
@@ -326,13 +326,13 @@ pub struct BuildEvmProxyWithdrawTypedDataArgs {
 pub fn build_evm_proxy_withdraw_typed_data(
     args: BuildEvmProxyWithdrawTypedDataArgs,
 ) -> crate::Result<EvmProxyTypedData> {
-    let program = args.intent.intent.program();
+    let program = args.intent.common.program();
     let intent = args.intent.withdraw(&program)?;
     EvmProxyTypedData::new::<Withdraw>(
         &program.id,
         &args.store,
         parse_hex(&args.genesis_hash, "genesis_hash")?,
-        args.intent.intent.chain_id,
+        args.intent.common.chain_id,
         vec![
             TypedDataValue::Bytes32(hex_string(intent.proxy_account)),
             TypedDataValue::String(intent.mint.to_string()),

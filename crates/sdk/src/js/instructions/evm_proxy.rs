@@ -93,13 +93,13 @@ pub struct BuildEvmProxyWithdrawTransactionArgs {
 pub fn build_evm_proxy_withdraw_transaction(
     args: BuildEvmProxyWithdrawTransactionArgs,
 ) -> crate::Result<TransactionGroup> {
-    let program = args.intent.intent.program();
+    let program = args.intent.common.program();
     let intent = args.intent.withdraw(&program)?;
     let (signature, recovery_id) = split_evm_signature(&args.signature)?;
     let withdraw = Withdraw::builder()
         .program(program)
         .payer(args.payer)
-        .chain_id(u64_word(args.intent.intent.chain_id))
+        .chain_id(u64_word(args.intent.common.chain_id))
         .intent(intent)
         .signature(signature)
         .recovery_id(recovery_id)
