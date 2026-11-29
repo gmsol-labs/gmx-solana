@@ -542,6 +542,8 @@ mod tests {
         const CANCEL_EVENT_AUTHORITY_INDEX: usize = 3;
         const WITHDRAW_EVENT_AUTHORITY_INDEX: usize = 8;
         const SET_REFERRAL_CODE_EVENT_AUTHORITY_INDEX: usize = 8;
+        const SET_REFERRAL_CODE_USER_INDEX: usize = 4;
+        const SET_REFERRAL_CODE_REFERRAL_CODE_INDEX: usize = 5;
         const CREATE_CONFIG_PROXY_PROGRAM_INDEX: usize = 3;
         const EVENT_ACCOUNT_COUNT: usize = 2;
         let program = Pubkey::new_unique();
@@ -609,14 +611,17 @@ mod tests {
             .find(|instruction| instruction.program_id == program)
             .unwrap()
             .into_owned();
+        let store_program = StoreProgram::default();
+        let referral_proxy = Pubkey::new_unique();
+        let referral_code = [0; 8];
         let set_referral_code = SetReferralCode::builder()
             .program(deployment.clone())
-            .store_program(StoreProgram::default())
+            .store_program(store_program.clone())
             .payer(admin)
             .chain_id(CHAIN_ID)
             .intent(gmsol_evm_proxy_intent::SetReferralCode {
-                proxy_account: Pubkey::new_unique(),
-                code: [0; 8],
+                proxy_account: referral_proxy,
+                code: referral_code,
                 nonce: 0,
                 deadline: 0,
             })
@@ -629,6 +634,24 @@ mod tests {
             .find(|instruction| instruction.program_id == program)
             .unwrap()
             .into_owned();
+        assert_eq!(
+            set_referral_code.accounts[SET_REFERRAL_CODE_USER_INDEX].pubkey,
+            crate::pda::find_user_address(
+                &store_program.store.0,
+                &referral_proxy,
+                &store_program.id.0
+            )
+            .0
+        );
+        assert_eq!(
+            set_referral_code.accounts[SET_REFERRAL_CODE_REFERRAL_CODE_INDEX].pubkey,
+            crate::pda::find_referral_code_address(
+                &store_program.store.0,
+                referral_code,
+                &store_program.id.0
+            )
+            .0
+        );
         let event_authority = find_event_authority_address(&program).0;
         for (instruction, event_index) in [
             (instruction, CREATE_CONFIG_EVENT_AUTHORITY_INDEX),
