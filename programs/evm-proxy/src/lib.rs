@@ -9,8 +9,8 @@ use gmsol_programs::{
     gmsol_store::{
         accounts::{ReferralCodeV2, Store, UserHeader},
         cpi::{
-            accounts::{InitializeReferralCode, PrepareUser},
-            initialize_referral_code, prepare_user,
+            accounts::{InitializeReferralCode, PrepareUser, RequestGtExchangeV2},
+            initialize_referral_code, prepare_user, request_gt_exchange_v2,
         },
         program::GmsolStore,
     },
@@ -33,7 +33,7 @@ pub const PROXY_VERSION: u8 = 1;
 /// Length of an EVM address in bytes.
 pub const EVM_ADDRESS_LEN: usize = 20;
 /// Bytes reserved for future proxy account fields.
-const PROXY_RESERVED_LEN: usize = 248;
+const PROXY_RESERVED_LEN: usize = 240;
 const PROXY_PADDING_0_LEN: usize = 6;
 const PROXY_PADDING_1_LEN: usize = 4;
 
@@ -43,6 +43,10 @@ pub const STORE_USER_SPACE: usize =
 /// Space Store allocates for a referral code account.
 pub const STORE_REFERRAL_CODE_SPACE: usize =
     ReferralCodeV2::DISCRIMINATOR.len() + std::mem::size_of::<ReferralCodeV2>();
+
+/// Seed of the singleton PDA that spends the Vault's GT as its GT delegate.
+#[constant]
+pub const GT_SPENDER_SEED: &[u8] = b"gt_spender";
 
 /// Kind of a consumed intent.
 #[derive(AnchorSerialize, AnchorDeserialize)]
@@ -54,6 +58,8 @@ pub enum IntentKind {
     Withdraw,
     /// SetReferralCode.
     SetReferralCode,
+    /// RequestGtBuyback.
+    RequestGtBuyback,
 }
 
 /// Nonce consumption by a successful intent.
@@ -93,6 +99,31 @@ pub struct ReferralCodeSet {
     pub code: [u8; REFERRAL_CODE_LEN],
 }
 
+/// GT buyback spend by a successful RequestGtBuyback intent.
+#[event]
+pub struct GtBuybackRequested {
+    /// Proxy whose GT quota was spent.
+    pub proxy: Pubkey,
+    /// EVM address that owns the proxy.
+    pub evm_address: [u8; EVM_ADDRESS_LEN],
+    /// Nonce consumed by this instruction.
+    pub nonce: u64,
+    /// Vault GT spent.
+    pub amount: u64,
+    /// Season id, as signed.
+    pub season_id: String,
+    /// SR sequence, as the Verifiers filled it in.
+    pub sr_sequence: u64,
+    /// Quota reference slot, as the Verifiers filled it in.
+    pub quota_reference_slot: u64,
+    /// GtExchangeVault of the window.
+    pub exchange_vault: Pubkey,
+    /// GT Verifier that signed.
+    pub gt_verifier: Pubkey,
+    /// SR Verifier that signed.
+    pub sr_verifier: Pubkey,
+}
+
 /// Permanent account for one EVM address.
 #[account(zero_copy)]
 pub struct Proxy {
@@ -108,6 +139,8 @@ pub struct Proxy {
     pub padding_1: [u8; PROXY_PADDING_1_LEN],
     /// Next expected intent nonce, initially zero.
     pub next_nonce: u64,
+    /// Total Vault GT spent through this proxy by RequestGtBuyback, initially zero.
+    pub gt_quota_spent: u64,
     /// Future fields take bytes from this region without reallocating the account.
     pub reserved: [u8; PROXY_RESERVED_LEN],
 }
@@ -123,6 +156,7 @@ impl Proxy {
         self.bump = bump;
         self.evm_address = evm_address;
         self.next_nonce = 0;
+        self.gt_quota_spent = 0;
     }
 
     /// Validate that this proxy can be used by the current program.
@@ -146,6 +180,19 @@ impl Proxy {
             .checked_add(1)
             .ok_or_else(|| error!(ProxyError::NonceExhausted))?;
         self.next_nonce = next;
+        Ok(())
+    }
+
+    /// Add a RequestGtBuyback spend to the GT quota spent.
+    ///
+    /// # Errors
+    /// Returns `GtQuotaSpentOverflow` when the total overflows. Failure leaves
+    /// the account unchanged.
+    pub(crate) fn add_gt_quota_spent(&mut self, amount: u64) -> Result<()> {
+        self.gt_quota_spent = self
+            .gt_quota_spent
+            .checked_add(amount)
+            .ok_or_else(|| error!(ProxyError::GtQuotaSpentOverflow))?;
         Ok(())
     }
 }
@@ -352,6 +399,11 @@ impl Config {
     /// GT owner of the GMX GT Vault, if set.
     pub fn vault(&self) -> Option<&Pubkey> {
         self.address(ConfigAddressKind::Vault)
+    }
+
+    /// Whether the GT Verifier, the SR Verifier and the Vault are all set.
+    pub fn is_gt_buyback_configured(&self) -> bool {
+        self.gt_verifier().is_some() && self.sr_verifier().is_some() && self.vault().is_some()
     }
 
     /// Set or clear the address of the given kind and return its previous
@@ -1055,6 +1107,154 @@ pub mod gmsol_evm_proxy {
         });
         Ok(())
     }
+
+    /// Spend an amount of the Vault's GT from the proxy's GT quota into GT
+    /// Buyback, as the EVM owner signed it and the GT Verifier and the SR
+    /// Verifier co-signed it.
+    ///
+    /// # Accounts
+    /// *[See the documentation for the accounts.](RequestGtBuyback).*
+    ///
+    /// # Arguments
+    /// - `chain_id`: The full-width EVM chain ID the intent is signed for.
+    /// - `amount`: The Vault GT to spend, in GT's smallest unit.
+    /// - `season_id`: The season id the GT is spent for.
+    /// - `nonce`: The proxy's next nonce.
+    /// - `deadline`: The latest Unix timestamp at which the intent executes.
+    /// - `signature`: The compact ECDSA signature over the RequestGtBuyback digest.
+    /// - `recovery_id`: The recovery ID of the signature, zero or one.
+    /// - `sr_sequence`: The proxy account's next SR sequence.
+    /// - `quota_reference_slot`: The quota reference slot.
+    ///
+    /// # Note
+    /// The program rebuilds the digest from these arguments and the accounts,
+    /// so the signature binds each of them.
+    ///
+    /// `sr_sequence` and `quota_reference_slot` come from the Verifiers'
+    /// transaction and are not signed by the EVM owner. The payer pays the rent
+    /// of a GtExchange this request creates and becomes its rent receiver.
+    ///
+    /// The program assumes:
+    ///
+    /// - GT Verifier: no EVM address spends beyond its GT quota; where one
+    ///   does, it is the GT Verifier's responsibility and is resolved through
+    ///   governance. The GT Verifier takes GT quota from finalized GMX-EVM
+    ///   indexer data, which never decreases; co-signs only an amount within
+    ///   the EVM address's GT quota, less the proxy account's `gt_quota_spent`
+    ///   and the amounts of its signed transactions that are neither finalized
+    ///   nor past their deadline; and fills in the proxy account's next SR
+    ///   sequence and a quota reference slot.
+    /// - SR Verifier: every spend lands as an authoritative SR; where one does
+    ///   not, it is the SR Verifier's responsibility and is resolved through
+    ///   governance. The SR Verifier co-signs only after checking the sell
+    ///   quota, the SR sequence and the quota reference slot against the
+    ///   indexer, and keeps at most one pending SR per proxy account and season.
+    ///
+    /// Either way, the Vault GT spent stays within the Vault's allowance, and a
+    /// spend whose SR is non-authoritative still counts in `gt_quota_spent` and
+    /// earns no CR. By setting the spender PDA as its GT delegate, the Vault
+    /// accepts these risks.
+    ///
+    /// # Errors
+    /// - Anchor account validation, account borrowing or Clock access fails.
+    /// - [`ProxyError::InvalidConfigVersion`] for an unsupported Config layout version.
+    /// - [`ProxyError::GtBuybackNotConfigured`] when the GT Verifier, the SR
+    ///   Verifier or the Vault is unset in Config.
+    /// - [`ProxyError::NotGtVerifier`] or [`ProxyError::NotSrVerifier`] for a
+    ///   Verifier signer other than the one recorded in Config.
+    /// - [`ProxyError::VaultMismatch`] for a Vault account other than the one
+    ///   recorded in Config.
+    /// - [`ProxyError::InvalidProxy`] for an unsupported stored layout version.
+    /// - [`ProxyError::EmptyGtBuyback`] for a zero amount.
+    /// - [`ProxyError::Paused`] while Config is paused.
+    /// - [`ProxyError::ChainNotAllowed`] when the chain ID is not allowed.
+    /// - [`ProxyError::InvalidDeadline`] for a negative Clock timestamp or a
+    ///   deadline outside the inclusive window from now through now plus
+    ///   [`EXECUTION_WINDOW_SECONDS`](gmsol_evm_proxy_intent::EXECUTION_WINDOW_SECONDS).
+    /// - [`ProxyError::InvalidSignature`] for an invalid recovery ID, zero or
+    ///   high `s`, failed recovery or a recovered address differing from the EVM owner.
+    /// - [`ProxyError::InvalidIntentNonce`] when a verified intent's nonce is not next.
+    /// - [`ProxyError::NonceExhausted`] when the verified matching nonce is u64::MAX.
+    /// - [`ProxyError::GtQuotaSpentOverflow`] when the proxy's GT quota spent
+    ///   would overflow.
+    /// - Store rejects a cleared or replaced GT delegate with `PermissionDenied`,
+    ///   an allowance below the amount or a GtExchangeVault outside the current
+    ///   window with `InvalidArgument`, and a Vault balance below the amount
+    ///   with `NotEnoughTokenAmount`.
+    /// - CPI event emission fails if its supplied accounts are invalid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn request_gt_buyback(
+        ctx: Context<RequestGtBuyback>,
+        chain_id: [u8; 32],
+        amount: u64,
+        season_id: String,
+        nonce: u64,
+        deadline: u64,
+        signature: [u8; 64],
+        recovery_id: u8,
+        sr_sequence: u64,
+        quota_reference_slot: u64,
+    ) -> Result<()> {
+        require!(amount != 0, ProxyError::EmptyGtBuyback);
+        let proxy_key = ctx.accounts.proxy.key();
+        let intent = gmsol_evm_proxy_intent::RequestGtBuyback {
+            proxy_account: proxy_key,
+            amount,
+            season_id,
+            nonce,
+            deadline,
+        };
+        intent_verifier::consume(
+            &*ctx.accounts.config.load()?,
+            &ctx.accounts.proxy,
+            chain_id,
+            &intent,
+            signature,
+            recovery_id,
+        )?;
+        let evm_address = {
+            let mut proxy = ctx.accounts.proxy.load_mut()?;
+            proxy.add_gt_quota_spent(amount)?;
+            proxy.evm_address
+        };
+        request_gt_exchange_v2(
+            CpiContext::new_with_signer(
+                ctx.accounts.store_program.to_account_info(),
+                RequestGtExchangeV2 {
+                    owner: ctx.accounts.vault.to_account_info(),
+                    authority: ctx.accounts.gt_spender.to_account_info(),
+                    payer: ctx.accounts.payer.to_account_info(),
+                    store: ctx.accounts.store.to_account_info(),
+                    user: ctx.accounts.vault_user.to_account_info(),
+                    vault: ctx.accounts.exchange_vault.to_account_info(),
+                    exchange: ctx.accounts.exchange.to_account_info(),
+                    system_program: ctx.accounts.system_program.to_account_info(),
+                    event_authority: ctx.accounts.store_event_authority.to_account_info(),
+                    program: ctx.accounts.store_program.to_account_info(),
+                },
+                &[&[GT_SPENDER_SEED, &[ctx.bumps.gt_spender]]],
+            ),
+            amount,
+        )?;
+        emit_cpi!(IntentConsumed {
+            proxy: proxy_key,
+            nonce,
+            kind: IntentKind::RequestGtBuyback,
+        });
+        emit_cpi!(GtBuybackRequested {
+            proxy: proxy_key,
+            evm_address,
+            nonce,
+            amount,
+            season_id: intent.season_id,
+            sr_sequence,
+            quota_reference_slot,
+            exchange_vault: ctx.accounts.exchange_vault.key(),
+            gt_verifier: ctx.accounts.gt_verifier.key(),
+            sr_verifier: ctx.accounts.sr_verifier.key(),
+        });
+        Ok(())
+    }
 }
 
 /// Accounts for one-time Config initialization.
@@ -1303,6 +1503,76 @@ pub struct SetReferralCode<'info> {
     pub system_program: Program<'info, System>,
 }
 
+/// Accounts for consuming a signed RequestGtBuyback intent co-signed by the
+/// GT Verifier and the SR Verifier.
+#[event_cpi]
+#[derive(Accounts)]
+pub struct RequestGtBuyback<'info> {
+    /// GT Verifier recorded in Config, co-signing the spend.
+    pub gt_verifier: Signer<'info>,
+    /// SR Verifier recorded in Config, co-signing the spend.
+    pub sr_verifier: Signer<'info>,
+    /// Pays the rent of a GtExchange this request creates and becomes its rent
+    /// receiver.
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    /// Singleton policy, immutable domain fields and the GT buyback addresses.
+    #[account(
+        seeds = [CONFIG_SEED],
+        bump = config.load()?.bump,
+        has_one = store,
+        constraint = config.load()?.validate()?,
+        constraint = config.load()?.is_gt_buyback_configured() @ ProxyError::GtBuybackNotConfigured,
+        constraint = config.load()?.gt_verifier() == Some(&gt_verifier.key()) @ ProxyError::NotGtVerifier,
+        constraint = config.load()?.sr_verifier() == Some(&sr_verifier.key()) @ ProxyError::NotSrVerifier,
+        constraint = config.load()?.vault() == Some(&vault.key()) @ ProxyError::VaultMismatch,
+    )]
+    pub config: AccountLoader<'info, Config>,
+    /// Permanent proxy identified by its own stored address and bump.
+    #[account(
+        mut,
+        seeds = [PROXY_SEED, proxy.load()?.evm_address.as_ref()],
+        bump = proxy.load()?.bump,
+        constraint = proxy.load()?.validate()?,
+    )]
+    pub proxy: AccountLoader<'info, Proxy>,
+    /// Singleton PDA that spends the Vault's GT as its GT delegate.
+    /// CHECK: the seeds bind it; it only signs the Store CPI and holds no data.
+    #[account(seeds = [GT_SPENDER_SEED], bump)]
+    pub gt_spender: UncheckedAccount<'info>,
+    /// GT owner of the GMX GT Vault, whose GT is spent.
+    /// CHECK: the Config constraint binds it to the Vault.
+    pub vault: UncheckedAccount<'info>,
+    /// Store bound to this deployment for its lifetime.
+    #[account(mut)]
+    pub store: AccountLoader<'info, Store>,
+    /// Vault's Store User account.
+    /// CHECK: the seeds bind it to the Store and the Vault; Store validates it.
+    #[account(
+        mut,
+        seeds = [USER_SEED, store.key().as_ref(), vault.key().as_ref()],
+        bump,
+        seeds::program = store_program,
+    )]
+    pub vault_user: UncheckedAccount<'info>,
+    /// GtExchangeVault of the current window.
+    /// CHECK: Store validates it is the current window's.
+    #[account(mut)]
+    pub exchange_vault: UncheckedAccount<'info>,
+    /// Vault's GtExchange in the GtExchangeVault, created by Store if it is
+    /// missing.
+    /// CHECK: Store's seeds bind it to `exchange_vault` and `vault`.
+    #[account(mut)]
+    pub exchange: UncheckedAccount<'info>,
+    /// Store program.
+    pub store_program: Program<'info, GmsolStore>,
+    /// Store's event authority.
+    /// CHECK: Store's event CPI validates it.
+    pub store_event_authority: UncheckedAccount<'info>,
+    /// System program used to create the GtExchange.
+    pub system_program: Program<'info, System>,
+}
+
 /// EVM proxy account errors.
 #[error_code]
 pub enum ProxyError {
@@ -1360,6 +1630,24 @@ pub enum ProxyError {
     /// The GT Verifier and the SR Verifier would be the same address.
     #[msg("GT Verifier and SR Verifier must differ")]
     VerifiersNotDistinct,
+    /// The GT Verifier, the SR Verifier or the Vault is unset in Config.
+    #[msg("GT buyback is not configured")]
+    GtBuybackNotConfigured,
+    /// Signer is not the GT Verifier recorded in Config.
+    #[msg("Signer is not the GT Verifier")]
+    NotGtVerifier,
+    /// Signer is not the SR Verifier recorded in Config.
+    #[msg("Signer is not the SR Verifier")]
+    NotSrVerifier,
+    /// Account is not the Vault recorded in Config.
+    #[msg("Account is not the Vault")]
+    VaultMismatch,
+    /// GT buyback amount is zero.
+    #[msg("GT buyback amount is zero")]
+    EmptyGtBuyback,
+    /// The proxy's total GT quota spent has no representable sum.
+    #[msg("GT quota spent overflows")]
+    GtQuotaSpentOverflow,
 }
 
 #[cfg(not(feature = "no-entrypoint"))]
@@ -1374,7 +1662,8 @@ mod tests {
         const EXPECTED_PROXY_ACCOUNT_SIZE: usize = 288;
         const EXPECTED_EVM_ADDRESS_OFFSET: usize = 8;
         const EXPECTED_NEXT_NONCE_OFFSET: usize = 32;
-        const EXPECTED_RESERVED_OFFSET: usize = 40;
+        const EXPECTED_GT_QUOTA_SPENT_OFFSET: usize = 40;
+        const EXPECTED_RESERVED_OFFSET: usize = 48;
         assert_eq!(std::mem::size_of::<Proxy>(), EXPECTED_PROXY_ACCOUNT_SIZE);
         assert_eq!(Proxy::INIT_SPACE, EXPECTED_PROXY_ACCOUNT_SIZE);
         assert_eq!(
@@ -1384,6 +1673,10 @@ mod tests {
         assert_eq!(
             std::mem::offset_of!(Proxy, next_nonce),
             EXPECTED_NEXT_NONCE_OFFSET
+        );
+        assert_eq!(
+            std::mem::offset_of!(Proxy, gt_quota_spent),
+            EXPECTED_GT_QUOTA_SPENT_OFFSET
         );
         assert_eq!(
             std::mem::offset_of!(Proxy, reserved),
@@ -1536,6 +1829,16 @@ mod tests {
         assert_eq!(proxy.bump, BUMP);
         assert_eq!(proxy.evm_address, EVM_ADDRESS);
         assert_eq!(proxy.next_nonce, 0);
+    }
+
+    #[test]
+    fn proxy_init_starts_with_zero_gt_quota_spent() {
+        const BUMP: u8 = 253;
+        const EVM_ADDRESS: EvmAddress = [0x42; EVM_ADDRESS_LEN];
+        let mut proxy: Proxy = bytemuck::Zeroable::zeroed();
+        proxy.gt_quota_spent = u64::MAX;
+        proxy.init(BUMP, EVM_ADDRESS);
+        assert_eq!(proxy.gt_quota_spent, 0);
     }
 
     #[test]
@@ -1701,6 +2004,38 @@ mod tests {
         assert!(config.allowed_chain_ids().is_empty());
     }
 
+    #[test]
+    fn gt_buyback_is_configured_only_with_all_three_addresses() {
+        const BUMP: u8 = 254;
+        const GENESIS_HASH: GenesisHash = [0x11; 32];
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        config.init(
+            BUMP,
+            Pubkey::new_unique(),
+            GENESIS_HASH,
+            Pubkey::new_unique(),
+        );
+        assert!(!config.is_gt_buyback_configured());
+        for unset in CONFIG_ADDRESS_KINDS {
+            let mut partial = config;
+            for kind in CONFIG_ADDRESS_KINDS {
+                if kind != unset {
+                    partial
+                        .set_address(kind, Some(Pubkey::new_unique()))
+                        .unwrap();
+                }
+            }
+            assert_eq!(partial.address(unset), None);
+            assert!(!partial.is_gt_buyback_configured());
+        }
+        for kind in CONFIG_ADDRESS_KINDS {
+            config
+                .set_address(kind, Some(Pubkey::new_unique()))
+                .unwrap();
+        }
+        assert!(config.is_gt_buyback_configured());
+    }
+
     fn proxy_with_nonce(nonce: u64) -> Proxy {
         let mut proxy: Proxy = bytemuck::Zeroable::zeroed();
         proxy.init(0, [0x42; EVM_ADDRESS_LEN]);
@@ -1738,6 +2073,30 @@ mod tests {
         proxy.consume_next_nonce(u64::MAX - 1).unwrap();
         assert_eq!(proxy.next_nonce, u64::MAX);
         assert_rejected(&mut proxy, u64::MAX, ProxyError::NonceExhausted);
+    }
+
+    #[test]
+    fn add_gt_quota_spent_accumulates_and_rejects_overflow() {
+        const NEXT_NONCE: u64 = 7;
+        const FIRST: u64 = 1_000;
+        const SECOND: u64 = 2_500;
+        const HEADROOM: u64 = 1;
+        let mut proxy = proxy_with_nonce(NEXT_NONCE);
+        let mut expected = proxy;
+        proxy.add_gt_quota_spent(FIRST).unwrap();
+        proxy.add_gt_quota_spent(SECOND).unwrap();
+        expected.gt_quota_spent = FIRST + SECOND;
+        assert_eq!(bytemuck::bytes_of(&proxy), bytemuck::bytes_of(&expected));
+
+        proxy.gt_quota_spent = u64::MAX - HEADROOM;
+        let before = proxy;
+        assert_eq!(
+            error_code(proxy.add_gt_quota_spent(HEADROOM + 1)),
+            u32::from(ProxyError::GtQuotaSpentOverflow)
+        );
+        assert_eq!(bytemuck::bytes_of(&proxy), bytemuck::bytes_of(&before));
+        proxy.add_gt_quota_spent(HEADROOM).unwrap();
+        assert_eq!(proxy.gt_quota_spent, u64::MAX);
     }
 
     #[test]
