@@ -3,10 +3,9 @@ use gmsol_utils::{impl_fixed_map, pubkey::optional_address};
 
 use crate::gmsol_evm_proxy::{
     accounts::Config,
+    constants::MAX_ALLOWED_CHAINS,
     types::{AllowedChains, AllowedChainsEntry},
 };
-
-const MAX_ALLOWED_CHAINS: usize = 32;
 
 fn chain_id_key(chain_id: &[u8; 32]) -> [u8; 32] {
     *chain_id
@@ -17,7 +16,7 @@ impl_fixed_map!(
     [u8; 32],
     chain_id_key,
     u8,
-    MAX_ALLOWED_CHAINS
+    MAX_ALLOWED_CHAINS as usize
 );
 
 impl Config {

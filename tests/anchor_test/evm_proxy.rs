@@ -186,7 +186,7 @@ async fn proxy_account_creation_records_evm_address() -> eyre::Result<()> {
     assert_eq!(proxy.bump, bump);
     assert_eq!(proxy.evm_address, evm_address);
     assert_eq!(proxy.next_nonce, 0);
-    assert_eq!(proxy.reserved, [0; evm_proxy::PROXY_RESERVED_LEN]);
+    assert!(proxy.reserved.iter().all(|byte| *byte == 0));
     let sdk_proxy = gmsol_programs::gmsol_evm_proxy::accounts::Proxy::try_deserialize(
         &mut account.data.as_slice(),
     )?;
@@ -270,7 +270,7 @@ async fn config_creation_records_immutable_policy() -> eyre::Result<()> {
             let (account, state) = read_config(client, &config).await?;
             assert_eq!(account.data.len(), 8 + evm_proxy::Config::INIT_SPACE);
             assert_eq!(state.version, evm_proxy::CONFIG_VERSION);
-            assert_eq!(state.reserved, [0; evm_proxy::CONFIG_RESERVED_LEN]);
+            assert!(state.reserved.iter().all(|byte| *byte == 0));
             let history = client
                 .rpc()
                 .get_signatures_for_address_with_config(
@@ -387,7 +387,7 @@ async fn allowlist_enforces_authority_capacity_and_noops() -> eyre::Result<()> {
             );
             assert_eq!(read_config(client, &config).await?.0, before);
 
-            let capacity = u8::try_from(evm_proxy::MAX_ALLOWED_CHAINS)?;
+            let capacity = evm_proxy::MAX_ALLOWED_CHAINS;
             for low in 2..=capacity {
                 client
                     .set_proxy_chain_allowed(chain_id(0x80, low), true)
@@ -396,10 +396,10 @@ async fn allowlist_enforces_authority_capacity_and_noops() -> eyre::Result<()> {
             }
             let (before, state) = read_config(client, &config).await?;
             let chains = allowed_chain_ids(&state);
-            assert_eq!(chains.len(), evm_proxy::MAX_ALLOWED_CHAINS);
+            assert_eq!(chains.len(), usize::from(evm_proxy::MAX_ALLOWED_CHAINS));
             assert_eq!(chains[0], first);
             assert_eq!(
-                chains[evm_proxy::MAX_ALLOWED_CHAINS - 1],
+                chains[usize::from(evm_proxy::MAX_ALLOWED_CHAINS) - 1],
                 chain_id(0x80, capacity)
             );
             assert_anchor_error(
@@ -424,7 +424,7 @@ async fn allowlist_enforces_authority_capacity_and_noops() -> eyre::Result<()> {
             let (before, state) = read_config(client, &config).await?;
             assert_eq!(
                 allowed_chain_ids(&state).len(),
-                evm_proxy::MAX_ALLOWED_CHAINS - 1
+                usize::from(evm_proxy::MAX_ALLOWED_CHAINS) - 1
             );
             assert_anchor_error(
                 client

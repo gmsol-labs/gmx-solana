@@ -25,11 +25,12 @@ declare_id!("Dodg22E8BxfCtYBzHVHmAzFqD5bZy6q9Tp4NdYSxkmp6");
 #[constant]
 pub const PROXY_SEED: &[u8] = b"proxy";
 /// Current proxy account layout version.
+#[constant]
 pub const PROXY_VERSION: u8 = 1;
 /// Length of an EVM address in bytes.
 pub const EVM_ADDRESS_LEN: usize = 20;
 /// Bytes reserved for future proxy account fields.
-pub const PROXY_RESERVED_LEN: usize = 248;
+const PROXY_RESERVED_LEN: usize = 248;
 const PROXY_PADDING_0_LEN: usize = 6;
 const PROXY_PADDING_1_LEN: usize = 4;
 
@@ -138,11 +139,13 @@ fn rent_shortfall(minimum_balance: u64, lamports: u64) -> u64 {
 #[constant]
 pub const CONFIG_SEED: &[u8] = b"config";
 /// Maximum number of allowed full-width EVM chain IDs.
-pub const MAX_ALLOWED_CHAINS: usize = 32;
+#[constant]
+pub const MAX_ALLOWED_CHAINS: u8 = 32;
 /// Current Config account layout version.
+#[constant]
 pub const CONFIG_VERSION: u8 = 1;
 /// Bytes reserved for future Config fields.
-pub const CONFIG_RESERVED_LEN: usize = 256;
+const CONFIG_RESERVED_LEN: usize = 256;
 const CONFIG_PADDING_0_LEN: usize = 5;
 const ALLOWED_CHAINS_PADDING_LEN: usize = 4;
 
@@ -155,7 +158,7 @@ gmsol_utils::fixed_map!(
     [u8; 32],
     chain_id_key,
     u8,
-    MAX_ALLOWED_CHAINS,
+    MAX_ALLOWED_CHAINS as usize,
     ALLOWED_CHAINS_PADDING_LEN
 );
 
@@ -352,7 +355,7 @@ pub mod gmsol_evm_proxy {
             if allowed {
                 require!(chains.get(&chain_id).is_none(), ProxyError::NoConfigChange);
                 require!(
-                    chains.len() < MAX_ALLOWED_CHAINS,
+                    chains.len() < usize::from(MAX_ALLOWED_CHAINS),
                     ProxyError::AllowedChainsFull
                 );
                 chains.insert(&chain_id, Default::default());

@@ -3136,12 +3136,36 @@
       "value": "[99, 111, 110, 102, 105, 103]"
     },
     {
+      "name": "CONFIG_VERSION",
+      "docs": [
+        "Current Config account layout version."
+      ],
+      "type": "u8",
+      "value": "1"
+    },
+    {
+      "name": "MAX_ALLOWED_CHAINS",
+      "docs": [
+        "Maximum number of allowed full-width EVM chain IDs."
+      ],
+      "type": "u8",
+      "value": "32"
+    },
+    {
       "name": "PROXY_SEED",
       "docs": [
         "Seed prefix for a permanent EVM proxy account."
       ],
       "type": "bytes",
       "value": "[112, 114, 111, 120, 121]"
+    },
+    {
+      "name": "PROXY_VERSION",
+      "docs": [
+        "Current proxy account layout version."
+      ],
+      "type": "u8",
+      "value": "1"
     }
   ]
 }
