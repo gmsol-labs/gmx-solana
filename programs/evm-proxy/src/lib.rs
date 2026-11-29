@@ -226,6 +226,7 @@ impl Config {
         self.store = store;
         self.genesis_hash = genesis_hash;
         self.admin = admin;
+        self.set_next_admin(None);
         self.set_is_paused(true);
     }
 
@@ -246,6 +247,11 @@ impl Config {
     /// Nominated next admin, if any.
     pub fn next_admin(&self) -> Option<&Pubkey> {
         optional_address(&self.next_admin)
+    }
+
+    /// Set or clear the nominated next admin.
+    pub(crate) fn set_next_admin(&mut self, next_admin: Option<Pubkey>) {
+        self.next_admin = next_admin.unwrap_or(DEFAULT_PUBKEY);
     }
 
     /// Whether every intent is disabled.
@@ -484,7 +490,7 @@ pub mod gmsol_evm_proxy {
         if next_admin == admin {
             let previous_next_admin =
                 previous_next_admin.ok_or_else(|| error!(ProxyError::NoConfigChange))?;
-            config.next_admin = DEFAULT_PUBKEY;
+            config.set_next_admin(None);
             drop(config);
             emit_cpi!(ConfigAdminProposalCancelled {
                 config: ctx.accounts.config.key(),
@@ -497,7 +503,7 @@ pub mod gmsol_evm_proxy {
             previous_next_admin != Some(next_admin),
             ProxyError::NoConfigChange
         );
-        config.next_admin = next_admin;
+        config.set_next_admin(Some(next_admin));
         drop(config);
         emit_cpi!(ConfigAdminProposed {
             config: ctx.accounts.config.key(),
@@ -531,7 +537,7 @@ pub mod gmsol_evm_proxy {
             );
             let previous_admin = config.admin;
             config.admin = next_admin;
-            config.next_admin = DEFAULT_PUBKEY;
+            config.set_next_admin(None);
             previous_admin
         };
         emit_cpi!(ConfigAdminAccepted {
@@ -1306,6 +1312,16 @@ mod tests {
         assert_eq!(proxy.bump, BUMP);
         assert_eq!(proxy.evm_address, EVM_ADDRESS);
         assert_eq!(proxy.next_nonce, 0);
+    }
+
+    #[test]
+    fn set_next_admin_round_trips_through_next_admin() {
+        let nominee = Pubkey::new_unique();
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        config.set_next_admin(Some(nominee));
+        assert_eq!(config.next_admin(), Some(&nominee));
+        config.set_next_admin(None);
+        assert_eq!(config.next_admin(), None);
     }
 
     fn proxy_with_nonce(nonce: u64) -> Proxy {
