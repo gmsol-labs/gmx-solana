@@ -63,14 +63,6 @@ async fn read_config(
     Ok((account, state))
 }
 
-fn allowed_chain_ids(config: &evm_proxy::Config) -> Vec<[u8; 32]> {
-    config
-        .allowed_chains
-        .entries()
-        .map(|(chain_id, _)| *chain_id)
-        .collect()
-}
-
 async fn send(transaction: TransactionBuilder<'_, SignerRef>) -> eyre::Result<WithSlot<Signature>> {
     Ok(transaction
         .send_with_options(false, None, None, Default::default(), default_before_sign)
@@ -376,7 +368,7 @@ async fn allowlist_enforces_authority_capacity_and_noops() -> eyre::Result<()> {
                 (config, first, true)
             );
             let (before, state) = read_config(client, &config).await?;
-            assert_eq!(allowed_chain_ids(&state), vec![first]);
+            assert_eq!(state.allowed_chain_ids(), vec![first]);
             assert_anchor_error(
                 client
                     .set_proxy_chain_allowed(first, true)
@@ -395,7 +387,7 @@ async fn allowlist_enforces_authority_capacity_and_noops() -> eyre::Result<()> {
                     .await?;
             }
             let (before, state) = read_config(client, &config).await?;
-            let chains = allowed_chain_ids(&state);
+            let chains = state.allowed_chain_ids();
             assert_eq!(chains.len(), usize::from(evm_proxy::MAX_ALLOWED_CHAINS));
             assert_eq!(chains[0], first);
             assert_eq!(
@@ -423,7 +415,7 @@ async fn allowlist_enforces_authority_capacity_and_noops() -> eyre::Result<()> {
             );
             let (before, state) = read_config(client, &config).await?;
             assert_eq!(
-                allowed_chain_ids(&state).len(),
+                state.allowed_chain_ids().len(),
                 usize::from(evm_proxy::MAX_ALLOWED_CHAINS) - 1
             );
             assert_anchor_error(

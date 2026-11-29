@@ -263,6 +263,45 @@ impl Config {
     pub fn set_is_paused(&mut self, paused: bool) {
         self.paused = if paused { PAUSED } else { NOT_PAUSED };
     }
+
+    /// Whether the full-width EVM chain ID is allowed.
+    pub fn is_chain_allowed(&self, chain_id: &[u8; 32]) -> bool {
+        self.allowed_chains.get(chain_id).is_some()
+    }
+
+    /// Allowed EVM chain IDs, encoded as full-width big-endian bytes.
+    pub fn allowed_chain_ids(&self) -> Vec<[u8; 32]> {
+        self.allowed_chains
+            .entries()
+            .map(|(chain_id, _)| *chain_id)
+            .collect()
+    }
+
+    /// Allow or disallow one full-width EVM chain ID.
+    ///
+    /// # Errors
+    /// Returns `NoConfigChange` when the requested status already holds and
+    /// `AllowedChainsFull` when the set cannot accept another chain. Failure
+    /// leaves Config unchanged.
+    pub(crate) fn set_chain_allowed(&mut self, chain_id: [u8; 32], allowed: bool) -> Result<()> {
+        if allowed {
+            require!(
+                !self.is_chain_allowed(&chain_id),
+                ProxyError::NoConfigChange
+            );
+            require!(
+                self.allowed_chains.len() < usize::from(MAX_ALLOWED_CHAINS),
+                ProxyError::AllowedChainsFull
+            );
+            self.allowed_chains.insert(&chain_id, Default::default());
+        } else {
+            require!(
+                self.allowed_chains.remove(&chain_id).is_some(),
+                ProxyError::NoConfigChange
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Config initialization event.
@@ -370,12 +409,7 @@ pub mod gmsol_evm_proxy {
         let (paused, allowed_chain_ids) = {
             let mut config = ctx.accounts.config.load_init()?;
             config.init(ctx.bumps.config, store, genesis_hash, first_admin);
-            let allowed_chain_ids: Vec<[u8; 32]> = config
-                .allowed_chains
-                .entries()
-                .map(|(chain_id, _)| *chain_id)
-                .collect();
-            (config.is_paused(), allowed_chain_ids)
+            (config.is_paused(), config.allowed_chain_ids())
         };
         emit_cpi!(ConfigCreated {
             config: ctx.accounts.config.key(),
@@ -409,23 +443,10 @@ pub mod gmsol_evm_proxy {
         chain_id: [u8; 32],
         allowed: bool,
     ) -> Result<()> {
-        {
-            let mut config = ctx.accounts.config.load_mut()?;
-            let chains = &mut config.allowed_chains;
-            if allowed {
-                require!(chains.get(&chain_id).is_none(), ProxyError::NoConfigChange);
-                require!(
-                    chains.len() < usize::from(MAX_ALLOWED_CHAINS),
-                    ProxyError::AllowedChainsFull
-                );
-                chains.insert(&chain_id, Default::default());
-            } else {
-                require!(
-                    chains.remove(&chain_id).is_some(),
-                    ProxyError::NoConfigChange
-                );
-            }
-        }
+        ctx.accounts
+            .config
+            .load_mut()?
+            .set_chain_allowed(chain_id, allowed)?;
         emit_cpi!(ConfigChainAllowedChanged {
             config: ctx.accounts.config.key(),
             chain_id,
@@ -1245,7 +1266,7 @@ mod tests {
         assert!(config.is_paused());
     }
 
-    fn error_code(result: Result<bool>) -> u32 {
+    fn error_code<T: std::fmt::Debug>(result: Result<T>) -> u32 {
         let Error::AnchorError(error) = result.unwrap_err() else {
             panic!("expected an Anchor error");
         };
@@ -1296,7 +1317,7 @@ mod tests {
         assert_eq!(config.admin, admin);
         assert!(config.is_paused());
         assert_eq!(config.next_admin(), None);
-        assert!(config.allowed_chains.is_empty());
+        assert!(config.allowed_chain_ids().is_empty());
         assert!(config.reserved.iter().all(|byte| *byte == 0));
     }
 
@@ -1322,6 +1343,47 @@ mod tests {
         assert_eq!(config.next_admin(), Some(&nominee));
         config.set_next_admin(None);
         assert_eq!(config.next_admin(), None);
+    }
+
+    fn chain_id(low: u8) -> [u8; 32] {
+        let mut chain_id = [0; 32];
+        chain_id[31] = low;
+        chain_id
+    }
+
+    #[test]
+    fn set_chain_allowed_adds_and_removes_chains() {
+        let first = chain_id(1);
+        let second = chain_id(2);
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        config.set_chain_allowed(first, true).unwrap();
+        config.set_chain_allowed(second, true).unwrap();
+        assert!(config.is_chain_allowed(&first));
+        assert_eq!(config.allowed_chain_ids(), vec![first, second]);
+        config.set_chain_allowed(first, false).unwrap();
+        assert!(!config.is_chain_allowed(&first));
+        assert_eq!(config.allowed_chain_ids(), vec![second]);
+    }
+
+    #[test]
+    fn set_chain_allowed_rejects_noops_and_a_full_set() {
+        let absent = chain_id(MAX_ALLOWED_CHAINS + 1);
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        for low in 1..=MAX_ALLOWED_CHAINS {
+            config.set_chain_allowed(chain_id(low), true).unwrap();
+        }
+        let before = config;
+        for (chain_id, allowed, expected) in [
+            (chain_id(1), true, ProxyError::NoConfigChange),
+            (absent, false, ProxyError::NoConfigChange),
+            (absent, true, ProxyError::AllowedChainsFull),
+        ] {
+            assert_eq!(
+                error_code(config.set_chain_allowed(chain_id, allowed)),
+                u32::from(expected)
+            );
+            assert_eq!(bytemuck::bytes_of(&config), bytemuck::bytes_of(&before));
+        }
     }
 
     fn proxy_with_nonce(nonce: u64) -> Proxy {

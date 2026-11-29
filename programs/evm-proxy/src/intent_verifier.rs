@@ -18,7 +18,7 @@ pub(crate) fn consume(
     let owner = proxy.load()?.evm_address;
     require!(!config.is_paused(), ProxyError::Paused);
     require!(
-        config.allowed_chains.get(&chain_id).is_some(),
+        config.is_chain_allowed(&chain_id),
         ProxyError::ChainNotAllowed
     );
     require!(
