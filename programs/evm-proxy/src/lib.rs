@@ -151,6 +151,8 @@ pub const CONFIG_VERSION: u8 = 1;
 const CONFIG_RESERVED_LEN: usize = 256;
 const CONFIG_PADDING_0_LEN: usize = 5;
 const ALLOWED_CHAINS_PADDING_LEN: usize = 4;
+const PAUSED: u8 = u8::MAX;
+const NOT_PAUSED: u8 = 0;
 
 fn chain_id_key(chain_id: &[u8; 32]) -> [u8; 32] {
     *chain_id
@@ -172,7 +174,8 @@ pub struct Config {
     pub version: u8,
     /// Canonical PDA bump for this Config.
     pub bump: u8,
-    /// Whether every intent is disabled, as zero or one.
+    /// Whether every intent is disabled: zero when not paused, `u8::MAX`
+    /// when paused.
     pub paused: u8,
     /// Explicit padding before the Store.
     pub padding_0: [u8; CONFIG_PADDING_0_LEN],
@@ -204,12 +207,12 @@ impl Config {
 
     /// Whether every intent is disabled.
     pub fn is_paused(&self) -> bool {
-        self.paused != 0
+        self.paused != NOT_PAUSED
     }
 
     /// Set whether every intent is disabled.
     pub fn set_is_paused(&mut self, paused: bool) {
-        self.paused = u8::from(paused);
+        self.paused = if paused { PAUSED } else { NOT_PAUSED };
     }
 }
 
@@ -1187,12 +1190,20 @@ mod tests {
     }
 
     #[test]
-    fn set_is_paused_round_trips_through_is_paused() {
+    fn set_is_paused_stores_max_or_zero() {
         let mut config: Config = bytemuck::Zeroable::zeroed();
-        for paused in [true, false, true] {
+        for (paused, stored) in [(true, u8::MAX), (false, 0), (true, u8::MAX)] {
             config.set_is_paused(paused);
+            assert_eq!(config.paused, stored);
             assert_eq!(config.is_paused(), paused);
         }
+    }
+
+    #[test]
+    fn any_nonzero_paused_byte_reads_as_paused() {
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        config.paused = 1;
+        assert!(config.is_paused());
     }
 
     fn proxy_with_nonce(nonce: u64) -> Proxy {

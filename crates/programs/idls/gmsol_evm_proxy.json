@@ -1845,7 +1845,8 @@
           {
             "name": "paused",
             "docs": [
-              "Whether every intent is disabled, as zero or one."
+              "Whether every intent is disabled: zero when not paused, `u8::MAX`",
+              "when paused."
             ],
             "type": "u8"
           },
