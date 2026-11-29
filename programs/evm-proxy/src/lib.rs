@@ -442,11 +442,15 @@ pub mod gmsol_evm_proxy {
     /// *[See the documentation for the accounts.](Cancel).*
     ///
     /// # Arguments
-    /// - `chain_id`: Signed full-width EVM chain ID.
-    /// - `nonce`: Signed next nonce.
-    /// - `deadline`: Signed execution deadline.
-    /// - `signature`: Compact ECDSA signature over the Cancel digest.
-    /// - `recovery_id`: Canonical recovery ID, zero or one.
+    /// - `chain_id`: The full-width EVM chain ID the intent is signed for.
+    /// - `nonce`: The proxy's next nonce.
+    /// - `deadline`: The latest Unix timestamp at which the intent executes.
+    /// - `signature`: The compact ECDSA signature over the Cancel digest.
+    /// - `recovery_id`: The recovery ID of the signature, zero or one.
+    ///
+    /// # Note
+    /// The program rebuilds the digest from these arguments and the accounts,
+    /// so the signature binds each of them.
     ///
     /// # Errors
     /// - Anchor account validation, account borrowing or Clock access fails.
@@ -490,20 +494,25 @@ pub mod gmsol_evm_proxy {
         Ok(())
     }
 
-    /// Transfer a signed amount of an SPL Token mint from the proxy's associated
-    /// token account to the signed recipient's existing associated token account.
+    /// Transfer an amount of an SPL Token mint from the proxy's associated token
+    /// account to the recipient's existing associated token account, as the EVM
+    /// owner signed it.
     ///
     /// # Accounts
     /// *[See the documentation for the accounts.](Withdraw).*
     ///
     /// # Arguments
-    /// - `chain_id`: Signed full-width EVM chain ID.
-    /// - `amount`: Signed amount, in base units of the mint.
-    /// - `decimals`: Signed decimals of the mint.
-    /// - `nonce`: Signed next nonce.
-    /// - `deadline`: Signed execution deadline.
-    /// - `signature`: Compact ECDSA signature over the Withdraw digest.
-    /// - `recovery_id`: Canonical recovery ID, zero or one.
+    /// - `chain_id`: The full-width EVM chain ID the intent is signed for.
+    /// - `amount`: The amount to transfer, in base units of the mint.
+    /// - `decimals`: The decimals of the mint.
+    /// - `nonce`: The proxy's next nonce.
+    /// - `deadline`: The latest Unix timestamp at which the intent executes.
+    /// - `signature`: The compact ECDSA signature over the Withdraw digest.
+    /// - `recovery_id`: The recovery ID of the signature, zero or one.
+    ///
+    /// # Note
+    /// The program rebuilds the digest from these arguments and the accounts,
+    /// so the signature binds each of them.
     ///
     /// # Errors
     /// - Anchor account validation, account borrowing or Clock access fails.
@@ -759,13 +768,13 @@ pub enum ProxyError {
     /// Signer is not the current Config admin.
     #[msg("Signer is not the current Config admin")]
     NotConfigAdmin,
-    /// Signed nonce is not the next accepted counter value.
+    /// The intent's nonce is not the proxy's next nonce.
     #[msg("Intent nonce is not the proxy's next nonce")]
     InvalidIntentNonce,
     /// Intent verification is paused by Config.
     #[msg("Intent verification is paused")]
     Paused,
-    /// Signed EVM chain is absent from the allowlist.
+    /// The intent's EVM chain is not in the allowlist.
     #[msg("EVM chain is not allowed")]
     ChainNotAllowed,
     /// Deadline lies outside the current execution window.
