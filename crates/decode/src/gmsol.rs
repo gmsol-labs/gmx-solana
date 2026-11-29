@@ -131,9 +131,9 @@ pub mod programs {
         use crate::impl_decode_for_cpi_event;
         use crate::{untagged, value::UnknownOwnedData};
         use gmsol_programs::gmsol_evm_proxy::events::{
-            ConfigAdminAccepted, ConfigAdminProposalCancelled, ConfigAdminProposed,
-            ConfigChainAllowedChanged, ConfigCreated, ConfigPauseChanged, IntentConsumed,
-            ReferralCodeSet, Withdrawn,
+            ConfigAddressChanged, ConfigAdminAccepted, ConfigAdminProposalCancelled,
+            ConfigAdminProposed, ConfigChainAllowedChanged, ConfigCreated, ConfigPauseChanged,
+            IntentConsumed, ReferralCodeSet, Withdrawn,
         };
 
         impl_decode_for_cpi_event!(ConfigCreated);
@@ -142,6 +142,7 @@ pub mod programs {
         impl_decode_for_cpi_event!(ConfigAdminProposed);
         impl_decode_for_cpi_event!(ConfigAdminProposalCancelled);
         impl_decode_for_cpi_event!(ConfigAdminAccepted);
+        impl_decode_for_cpi_event!(ConfigAddressChanged);
         impl_decode_for_cpi_event!(IntentConsumed);
         impl_decode_for_cpi_event!(Withdrawn);
         impl_decode_for_cpi_event!(ReferralCodeSet);
@@ -155,6 +156,7 @@ pub mod programs {
                 ConfigAdminProposed,
                 ConfigAdminProposalCancelled,
                 ConfigAdminAccepted,
+                ConfigAddressChanged,
                 IntentConsumed,
                 Withdrawn,
                 ReferralCodeSet,

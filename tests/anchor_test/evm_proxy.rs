@@ -7,7 +7,7 @@ use futures_util::{stream, StreamExt};
 use gmsol_evm_proxy as evm_proxy;
 use gmsol_programs::{
     anchor_lang::{error::ErrorCode, AccountDeserialize, Discriminator},
-    gmsol_evm_proxy::types::IntentKind,
+    gmsol_evm_proxy::types::{ConfigAddressKind, IntentKind},
     gmsol_store::accounts::ReferralCodeV2,
 };
 use gmsol_sdk::{
@@ -263,6 +263,9 @@ async fn config_creation_records_immutable_policy() -> eyre::Result<()> {
             let (account, state) = read_config(client, &config).await?;
             assert_eq!(account.data.len(), 8 + evm_proxy::Config::INIT_SPACE);
             assert_eq!(state.version, evm_proxy::CONFIG_VERSION);
+            assert_eq!(state.gt_verifier(), None);
+            assert_eq!(state.sr_verifier(), None);
+            assert_eq!(state.vault(), None);
             assert!(state.reserved.iter().all(|byte| *byte == 0));
             let history = client
                 .rpc()
@@ -739,6 +742,185 @@ async fn admin_withdraws_pending_nomination() -> eyre::Result<()> {
                 evm_proxy::ProxyError::NoConfigChange.into(),
             );
             assert_eq!(read_config(client, &config).await?.0, before);
+            Ok(())
+        })
+        .await
+}
+
+const CONFIG_ADDRESS_KINDS: [ConfigAddressKind; 3] = [
+    ConfigAddressKind::GtVerifier,
+    ConfigAddressKind::SrVerifier,
+    ConfigAddressKind::Vault,
+];
+
+fn same_kind(left: ConfigAddressKind, right: ConfigAddressKind) -> bool {
+    matches!(
+        (left, right),
+        (ConfigAddressKind::GtVerifier, ConfigAddressKind::GtVerifier)
+            | (ConfigAddressKind::SrVerifier, ConfigAddressKind::SrVerifier)
+            | (ConfigAddressKind::Vault, ConfigAddressKind::Vault)
+    )
+}
+
+fn recorded_address(state: &evm_proxy::Config, kind: ConfigAddressKind) -> Option<Pubkey> {
+    match kind {
+        ConfigAddressKind::GtVerifier => state.gt_verifier(),
+        ConfigAddressKind::SrVerifier => state.sr_verifier(),
+        ConfigAddressKind::Vault => state.vault(),
+    }
+    .copied()
+}
+
+/// Set `kind` to `address`, or clear it when `address` is `None`.
+fn change_config_address(
+    client: &PolicyClient,
+    kind: ConfigAddressKind,
+    address: Option<Pubkey>,
+) -> TransactionBuilder<'_, SignerRef> {
+    match address {
+        Some(address) => client.set_proxy_config_address(kind, address),
+        None => client.clear_proxy_config_address(kind),
+    }
+}
+
+/// Change the address at `index` of [`CONFIG_ADDRESS_KINDS`], check its event,
+/// and check that Config holds `recorded` with only that address changed.
+async fn assert_config_address_change(
+    client: &PolicyClient,
+    config: &Pubkey,
+    recorded: &mut [Option<Pubkey>; CONFIG_ADDRESS_KINDS.len()],
+    index: usize,
+    address: Option<Pubkey>,
+) -> eyre::Result<()> {
+    let kind = CONFIG_ADDRESS_KINDS[index];
+    let signature = send(change_config_address(client, kind, address)).await?;
+    let EvmProxyCPIEvent::ConfigAddressChanged(changed) = event(client, signature).await? else {
+        eyre::bail!("expected ConfigAddressChanged CPI event");
+    };
+    assert!(same_kind(changed.kind, kind));
+    assert_eq!(
+        (changed.config, changed.previous_address, changed.address),
+        (*config, recorded[index], address)
+    );
+    recorded[index] = address;
+    let (_, state) = read_config(client, config).await?;
+    for (kind, address) in CONFIG_ADDRESS_KINDS.into_iter().zip(*recorded) {
+        assert_eq!(recorded_address(&state, kind), address);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn config_addresses_change_one_at_a_time_and_emit_events() -> eyre::Result<()> {
+    let deployment = current_deployment().await?;
+    let _accounts = deployment.use_accounts().await?;
+    let client = &deployment.client;
+    let config = gmsol_sdk::pda::find_proxy_config_address(&evm_proxy::ID).0;
+    deployment
+        .with_evm_proxy_config(&[], async {
+            let firsts: [Pubkey; CONFIG_ADDRESS_KINDS.len()] =
+                std::array::from_fn(|_| Pubkey::new_unique());
+            let seconds: [Pubkey; CONFIG_ADDRESS_KINDS.len()] =
+                std::array::from_fn(|_| Pubkey::new_unique());
+            let mut recorded = [None; CONFIG_ADDRESS_KINDS.len()];
+            for (index, first) in firsts.into_iter().enumerate() {
+                assert_config_address_change(client, &config, &mut recorded, index, Some(first))
+                    .await?;
+            }
+            send(client.set_proxy_paused(false)).await?;
+            for (index, second) in seconds.into_iter().enumerate() {
+                assert_config_address_change(client, &config, &mut recorded, index, Some(second))
+                    .await?;
+            }
+            for index in 0..CONFIG_ADDRESS_KINDS.len() {
+                assert_config_address_change(client, &config, &mut recorded, index, None).await?;
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn config_address_changes_require_the_admin() -> eyre::Result<()> {
+    let deployment = current_deployment().await?;
+    let _accounts = deployment.use_accounts().await?;
+    let client = &deployment.client;
+    let other_client = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
+    let config = gmsol_sdk::pda::find_proxy_config_address(&evm_proxy::ID).0;
+    deployment
+        .with_evm_proxy_config(&[], async {
+            for kind in CONFIG_ADDRESS_KINDS {
+                send(client.set_proxy_config_address(kind, Pubkey::new_unique())).await?;
+            }
+            for kind in CONFIG_ADDRESS_KINDS {
+                for address in [Some(Pubkey::new_unique()), None] {
+                    let (before, _) = read_config(client, &config).await?;
+                    assert_anchor_error(
+                        change_config_address(&other_client, kind, address)
+                            .send()
+                            .await
+                            .expect_err("non-admin config address change"),
+                        evm_proxy::ProxyError::NotConfigAdmin.into(),
+                    );
+                    assert_eq!(read_config(client, &config).await?.0, before);
+                }
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn config_address_changes_reject_zero_noops_and_shared_verifiers() -> eyre::Result<()> {
+    let deployment = current_deployment().await?;
+    let _accounts = deployment.use_accounts().await?;
+    let client = &deployment.client;
+    let config = gmsol_sdk::pda::find_proxy_config_address(&evm_proxy::ID).0;
+    deployment
+        .with_evm_proxy_config(&[], async {
+            let gt_verifier = Pubkey::new_unique();
+            let sr_verifier = Pubkey::new_unique();
+            send(client.set_proxy_config_address(ConfigAddressKind::GtVerifier, gt_verifier))
+                .await?;
+            send(client.set_proxy_config_address(ConfigAddressKind::SrVerifier, sr_verifier))
+                .await?;
+            let (before, _) = read_config(client, &config).await?;
+            for (kind, address, expected) in [
+                (
+                    ConfigAddressKind::GtVerifier,
+                    Some(Pubkey::default()),
+                    evm_proxy::ProxyError::InvalidConfigAddress,
+                ),
+                (
+                    ConfigAddressKind::GtVerifier,
+                    Some(gt_verifier),
+                    evm_proxy::ProxyError::NoConfigChange,
+                ),
+                (
+                    ConfigAddressKind::Vault,
+                    None,
+                    evm_proxy::ProxyError::NoConfigChange,
+                ),
+                (
+                    ConfigAddressKind::SrVerifier,
+                    Some(gt_verifier),
+                    evm_proxy::ProxyError::VerifiersNotDistinct,
+                ),
+                (
+                    ConfigAddressKind::GtVerifier,
+                    Some(sr_verifier),
+                    evm_proxy::ProxyError::VerifiersNotDistinct,
+                ),
+            ] {
+                assert_anchor_error(
+                    change_config_address(client, kind, address)
+                        .send()
+                        .await
+                        .expect_err("rejected config address change"),
+                    expected.into(),
+                );
+                assert_eq!(read_config(client, &config).await?.0, before);
+            }
             Ok(())
         })
         .await
