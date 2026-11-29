@@ -117,6 +117,16 @@ impl InitSpace for Proxy {
 }
 
 impl Proxy {
+    /// Validate that this proxy can be used by the current program.
+    /// Returns `Ok(true)` when valid; every failure is an error.
+    ///
+    /// # Errors
+    /// Returns `InvalidProxy` for another layout version.
+    pub(crate) fn validate(&self) -> Result<bool> {
+        require_eq!(self.version, PROXY_VERSION, ProxyError::InvalidProxy);
+        Ok(true)
+    }
+
     /// Consume the expected nonce and store its checked successor.
     ///
     /// # Errors
@@ -200,6 +210,20 @@ impl InitSpace for Config {
 }
 
 impl Config {
+    /// Validate that this Config can be used by the current program.
+    /// Returns `Ok(true)` when valid; every failure is an error.
+    ///
+    /// # Errors
+    /// Returns `InvalidConfigVersion` for another layout version.
+    pub(crate) fn validate(&self) -> Result<bool> {
+        require_eq!(
+            self.version,
+            CONFIG_VERSION,
+            ProxyError::InvalidConfigVersion
+        );
+        Ok(true)
+    }
+
     /// Nominated next admin, if any.
     pub fn next_admin(&self) -> Option<&Pubkey> {
         optional_address(&self.next_admin)
@@ -535,7 +559,7 @@ pub mod gmsol_evm_proxy {
         }
         ctx.accounts.proxy.exit(&crate::ID)?;
         let proxy = ctx.accounts.proxy.load()?;
-        require_eq!(proxy.version, PROXY_VERSION, ProxyError::InvalidProxy);
+        proxy.validate()?;
         require_eq!(proxy.bump, ctx.bumps.proxy, ProxyError::InvalidProxy);
         require!(proxy.evm_address == evm_address, ProxyError::InvalidProxy);
         Ok(())
@@ -880,7 +904,7 @@ pub struct CurrentConfigAdmin<'info> {
         seeds = [CONFIG_SEED],
         bump = config.load()?.bump,
         has_one = admin @ ProxyError::NotConfigAdmin,
-        constraint = config.load()?.version == CONFIG_VERSION @ ProxyError::InvalidConfigVersion,
+        constraint = config.load()?.validate()?,
     )]
     pub config: AccountLoader<'info, Config>,
 }
@@ -896,7 +920,7 @@ pub struct AcceptAdmin<'info> {
         mut,
         seeds = [CONFIG_SEED],
         bump = config.load()?.bump,
-        constraint = config.load()?.version == CONFIG_VERSION @ ProxyError::InvalidConfigVersion,
+        constraint = config.load()?.validate()?,
     )]
     pub config: AccountLoader<'info, Config>,
 }
@@ -913,7 +937,7 @@ pub struct TransferAdmin<'info> {
         seeds = [CONFIG_SEED],
         bump = config.load()?.bump,
         has_one = admin @ ProxyError::NotConfigAdmin,
-        constraint = config.load()?.version == CONFIG_VERSION @ ProxyError::InvalidConfigVersion,
+        constraint = config.load()?.validate()?,
     )]
     pub config: AccountLoader<'info, Config>,
     /// Nominated admin address, or the current admin to withdraw the nomination.
@@ -951,7 +975,7 @@ pub struct Cancel<'info> {
     #[account(
         seeds = [CONFIG_SEED],
         bump = config.load()?.bump,
-        constraint = config.load()?.version == CONFIG_VERSION @ ProxyError::InvalidConfigVersion,
+        constraint = config.load()?.validate()?,
     )]
     pub config: AccountLoader<'info, Config>,
     /// Permanent proxy identified by its own stored address and bump.
@@ -959,7 +983,7 @@ pub struct Cancel<'info> {
         mut,
         seeds = [PROXY_SEED, proxy.load()?.evm_address.as_ref()],
         bump = proxy.load()?.bump,
-        constraint = proxy.load()?.version == PROXY_VERSION @ ProxyError::InvalidProxy,
+        constraint = proxy.load()?.validate()?,
     )]
     pub proxy: AccountLoader<'info, Proxy>,
 }
@@ -974,7 +998,7 @@ pub struct Withdraw<'info> {
     #[account(
         seeds = [CONFIG_SEED],
         bump = config.load()?.bump,
-        constraint = config.load()?.version == CONFIG_VERSION @ ProxyError::InvalidConfigVersion,
+        constraint = config.load()?.validate()?,
     )]
     pub config: AccountLoader<'info, Config>,
     /// Permanent proxy identified by its own stored address and bump.
@@ -982,7 +1006,7 @@ pub struct Withdraw<'info> {
         mut,
         seeds = [PROXY_SEED, proxy.load()?.evm_address.as_ref()],
         bump = proxy.load()?.bump,
-        constraint = proxy.load()?.version == PROXY_VERSION @ ProxyError::InvalidProxy,
+        constraint = proxy.load()?.validate()?,
     )]
     pub proxy: AccountLoader<'info, Proxy>,
     /// SPL Token mint withdrawn.
@@ -1024,7 +1048,7 @@ pub struct SetReferralCode<'info> {
         seeds = [CONFIG_SEED],
         bump = config.load()?.bump,
         has_one = store,
-        constraint = config.load()?.version == CONFIG_VERSION @ ProxyError::InvalidConfigVersion,
+        constraint = config.load()?.validate()?,
     )]
     pub config: AccountLoader<'info, Config>,
     /// Permanent proxy identified by its own stored address and bump.
@@ -1032,7 +1056,7 @@ pub struct SetReferralCode<'info> {
         mut,
         seeds = [PROXY_SEED, proxy.load()?.evm_address.as_ref()],
         bump = proxy.load()?.bump,
-        constraint = proxy.load()?.version == PROXY_VERSION @ ProxyError::InvalidProxy,
+        constraint = proxy.load()?.validate()?,
     )]
     pub proxy: AccountLoader<'info, Proxy>,
     /// Store bound to this deployment for its lifetime.
@@ -1204,6 +1228,41 @@ mod tests {
         let mut config: Config = bytemuck::Zeroable::zeroed();
         config.paused = 1;
         assert!(config.is_paused());
+    }
+
+    fn error_code(result: Result<bool>) -> u32 {
+        let Error::AnchorError(error) = result.unwrap_err() else {
+            panic!("expected an Anchor error");
+        };
+        error.error_code_number
+    }
+
+    #[test]
+    fn config_validate_accepts_only_the_current_version() {
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        for version in [0, CONFIG_VERSION + 1] {
+            config.version = version;
+            assert_eq!(
+                error_code(config.validate()),
+                u32::from(ProxyError::InvalidConfigVersion)
+            );
+        }
+        config.version = CONFIG_VERSION;
+        assert!(config.validate().unwrap());
+    }
+
+    #[test]
+    fn proxy_validate_accepts_only_the_current_version() {
+        let mut proxy: Proxy = bytemuck::Zeroable::zeroed();
+        for version in [0, PROXY_VERSION + 1] {
+            proxy.version = version;
+            assert_eq!(
+                error_code(proxy.validate()),
+                u32::from(ProxyError::InvalidProxy)
+            );
+        }
+        proxy.version = PROXY_VERSION;
+        assert!(proxy.validate().unwrap());
     }
 
     fn proxy_with_nonce(nonce: u64) -> Proxy {
