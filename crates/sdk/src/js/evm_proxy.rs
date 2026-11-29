@@ -447,7 +447,7 @@ pub struct BuildEvmProxyRequestGtBuybackTypedDataArgs {
     genesis_hash: String,
 }
 
-/// Build the EIP-712 typed data of a RequestGtBuyback for the Verifiers to sign.
+/// Build the EIP-712 typed data of a RequestGtBuyback for the EVM owner to sign.
 #[wasm_bindgen]
 pub fn build_evm_proxy_request_gt_buyback_typed_data(
     args: BuildEvmProxyRequestGtBuybackTypedDataArgs,

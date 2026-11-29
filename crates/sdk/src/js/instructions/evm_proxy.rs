@@ -182,7 +182,7 @@ pub struct BuildEvmProxyRequestGtBuybackTransactionArgs {
     store_program: Option<StoreProgram>,
     /// 65-byte `r || s || v` signature in hex, as viem `signTypedData` returns it.
     signature: String,
-    /// Transaction fee payer and submitter.
+    /// Transaction fee payer and rent payer of a GtExchange the request creates.
     payer: StringPubkey,
     /// GT Verifier recorded in Config.
     gt_verifier: StringPubkey,
