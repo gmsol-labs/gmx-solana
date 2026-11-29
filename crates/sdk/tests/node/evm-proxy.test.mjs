@@ -8,6 +8,8 @@ import sdk from "../../pkg-node/gmsol_sdk.js";
 const {
   build_evm_proxy_cancel_transaction,
   build_evm_proxy_cancel_typed_data,
+  build_evm_proxy_set_referral_code_transaction,
+  build_evm_proxy_set_referral_code_typed_data,
   build_evm_proxy_withdraw_transaction,
   build_evm_proxy_withdraw_typed_data,
 } = sdk;
@@ -102,6 +104,53 @@ test("Withdraw transaction carries the signed fields and a viem signature", asyn
     Uint8Array.of(withdraw.decimals),
     u64(withdraw.nonce),
     u64(withdraw.deadline),
+    signature.subarray(0, 64),
+    Uint8Array.of(signature[64] - EVM_RECOVERY_ID_OFFSET),
+  ]);
+  assert.ok(Buffer.from(transaction).includes(args));
+});
+
+const referralCodeVector = JSON.parse(
+  readFileSync(
+    new URL("../../../evm-proxy-intent/fixtures/set_referral_code.json", import.meta.url),
+  ),
+);
+const referralCode = {
+  program: { id: referralCodeVector.program },
+  evm_address: referralCodeVector.evmAddress,
+  chain_id: BigInt(referralCodeVector.chainId),
+  code: referralCodeVector.codeString,
+  nonce: BigInt(referralCodeVector.nonce),
+  deadline: BigInt(referralCodeVector.deadline),
+};
+const referralCodeTypedData = () =>
+  build_evm_proxy_set_referral_code_typed_data({
+    ...referralCode,
+    store: referralCodeVector.store,
+    genesis_hash: referralCodeVector.genesisHash,
+  });
+
+test("SetReferralCode typed data hashes to the digest the program verifies", () => {
+  assert.equal(hashTypedData(referralCodeTypedData()), referralCodeVector.digest);
+});
+
+test("SetReferralCode transaction carries the signed fields and a viem signature", async () => {
+  const signature = hexToBytes(
+    await privateKeyToAccount(generatePrivateKey()).signTypedData(referralCodeTypedData()),
+  );
+  const group = build_evm_proxy_set_referral_code_transaction({
+    ...referralCode,
+    signature: bytesToHex(signature),
+    payer: SYSTEM_PROGRAM,
+    recent_blockhash: SYSTEM_PROGRAM,
+  });
+  const [[transaction]] = group.serialize();
+  group.free();
+  const args = Buffer.concat([
+    numberToBytes(referralCode.chain_id, { size: 32 }),
+    hexToBytes(referralCodeVector.code),
+    u64(referralCode.nonce),
+    u64(referralCode.deadline),
     signature.subarray(0, 64),
     Uint8Array.of(signature[64] - EVM_RECOVERY_ID_OFFSET),
   ]);

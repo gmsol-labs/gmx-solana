@@ -8,14 +8,18 @@ use gmsol_evm_proxy as evm_proxy;
 use gmsol_programs::{
     anchor_lang::{error::ErrorCode, AccountDeserialize, Discriminator},
     gmsol_evm_proxy::types::IntentKind,
+    gmsol_store::accounts::ReferralCodeV2,
 };
 use gmsol_sdk::{
     client::{
-        ops::{evm_proxy::create_config_instruction, EvmProxyOps, SystemProgramOps},
+        ops::{evm_proxy::create_config_instruction, EvmProxyOps, SystemProgramOps, UserOps},
         transaction_history::extract_cpi_events,
     },
     decode::{gmsol::programs::evm_proxy::EvmProxyCPIEvent, Decode},
-    evm_proxy_intent::{digest, evm_address, Cancel, Domain, Intent, Withdraw},
+    evm_proxy_intent::{
+        digest, evm_address, Cancel, Domain, Intent, SetReferralCode, Withdraw, REFERRAL_CODE_LEN,
+    },
+    utils::zero_copy::ZeroCopy,
     Client,
 };
 use gmsol_solana_utils::{
@@ -23,6 +27,7 @@ use gmsol_solana_utils::{
     transaction_builder::{default_before_sign, TransactionBuilder},
     utils::WithSlot,
 };
+use gmsol_store::CoreError;
 use gmsol_utils::InitSpace;
 use libsecp256k1::{Message, PublicKey, SecretKey};
 use solana_client::rpc_client::GetConfirmedSignaturesForAddress2Config;
@@ -40,6 +45,14 @@ const NOMINEE_FUNDING_LAMPORTS: u64 = 10_000_000;
 const INTENT_VALIDITY_SECONDS: u64 = 120;
 const BALANCE: u64 = 1_000_000;
 const AMOUNT: u64 = 400_000;
+const REFERRAL_FUNDING_LAMPORTS: u64 = 15_000_000;
+const PARTIAL_PREFUND_LAMPORTS: u64 = 1_000_000;
+const REGISTERED_CODE: [u8; REFERRAL_CODE_LEN] = *b"evmproxA";
+const PREFUNDED_CODE: [u8; REFERRAL_CODE_LEN] = *b"evmproxB";
+const STORE_USER_CODE: [u8; REFERRAL_CODE_LEN] = *b"evmproxC";
+const SECOND_CODE: [u8; REFERRAL_CODE_LEN] = *b"evmproxD";
+const SIGNED_CODE: [u8; REFERRAL_CODE_LEN] = *b"evmproxE";
+const SUBMITTED_CODE: [u8; REFERRAL_CODE_LEN] = *b"evmproxF";
 
 async fn read_config(
     client: &PolicyClient,
@@ -1385,6 +1398,241 @@ async fn withdraw_rejects_transfers_that_cannot_happen() -> eyre::Result<()> {
                 );
                 assert_eq!(withdraw.snapshot().await?, before, "{reason}");
             }
+            Ok(())
+        })
+        .await
+}
+
+/// An [`IntentFixture`] whose submitter also holds
+/// [`REFERRAL_FUNDING_LAMPORTS`] for the Store accounts of two
+/// registrations.
+struct SetReferralCodeFixture {
+    fixture: IntentFixture,
+}
+
+impl Deref for SetReferralCodeFixture {
+    type Target = IntentFixture;
+
+    fn deref(&self) -> &IntentFixture {
+        &self.fixture
+    }
+}
+
+impl SetReferralCodeFixture {
+    async fn new(deployment: &Deployment) -> eyre::Result<Self> {
+        let fixture = IntentFixture::new(deployment).await?;
+        deployment
+            .client
+            .transfer(&fixture.submitter.payer(), REFERRAL_FUNDING_LAMPORTS)?
+            .send()
+            .await?;
+        Ok(Self { fixture })
+    }
+
+    async fn intent(
+        &self,
+        nonce: u64,
+        code: [u8; REFERRAL_CODE_LEN],
+    ) -> eyre::Result<SetReferralCode> {
+        Ok(SetReferralCode {
+            proxy_account: self.proxy,
+            code,
+            nonce,
+            deadline: self.deadline().await?,
+        })
+    }
+
+    fn submit(
+        &self,
+        intent: SetReferralCode,
+        (signature, recovery_id): ([u8; 64], u8),
+    ) -> eyre::Result<TransactionBuilder<'_, SignerRef>> {
+        Ok(self.submitter.set_proxy_referral_code(
+            &self.domain.store,
+            self.domain.chain_id,
+            intent,
+            signature,
+            recovery_id,
+        )?)
+    }
+
+    fn submit_signed(
+        &self,
+        intent: SetReferralCode,
+    ) -> eyre::Result<TransactionBuilder<'_, SignerRef>> {
+        self.submit(intent, self.sign(&intent))
+    }
+
+    fn user(&self) -> Pubkey {
+        self.submitter
+            .find_user_address(&self.domain.store, &self.proxy)
+    }
+
+    fn referral_code(&self, code: [u8; REFERRAL_CODE_LEN]) -> Pubkey {
+        self.submitter
+            .find_referral_code_address(&self.domain.store, code)
+    }
+
+    /// The proxy, User and `code` accounts.
+    async fn snapshot(&self, code: [u8; REFERRAL_CODE_LEN]) -> eyre::Result<Vec<Option<Account>>> {
+        Ok(self
+            .submitter
+            .rpc()
+            .get_multiple_accounts(&[self.proxy, self.user(), self.referral_code(code)])
+            .await?)
+    }
+}
+
+#[tokio::test]
+async fn set_referral_code_registers_the_signed_code() -> eyre::Result<()> {
+    let deployment = current_deployment().await?;
+    let _accounts = deployment.use_accounts().await?;
+    let client = &deployment.client;
+    deployment
+        .with_evm_proxy_config(&[], async {
+            let registration = SetReferralCodeFixture::new(deployment).await?;
+            client.set_proxy_paused(false).send().await?;
+            client
+                .set_proxy_chain_allowed(registration.domain.chain_id, true)
+                .send()
+                .await?;
+
+            let proxy_lamports = client.rpc().get_balance(&registration.proxy).await?;
+            let intent = registration.intent(0, REGISTERED_CODE).await?;
+            let signature = send(registration.submit_signed(intent)?).await?;
+            let code_address = registration.referral_code(REGISTERED_CODE);
+            let user = client.user(&registration.user()).await?;
+            assert_eq!(user.referral.code, code_address);
+            let code = client
+                .account::<ZeroCopy<ReferralCodeV2>>(&code_address)
+                .await?
+                .ok_or_eyre("referral code account missing")?
+                .0;
+            assert_eq!((code.owner, code.code), (registration.proxy, REGISTERED_CODE));
+            let emitted = events(&registration.submitter, signature).await?;
+            let [EvmProxyCPIEvent::IntentConsumed(consumed), EvmProxyCPIEvent::ReferralCodeSet(set)] =
+                emitted.as_slice()
+            else {
+                eyre::bail!(
+                    "expected IntentConsumed and ReferralCodeSet CPI events, got {emitted:?}"
+                );
+            };
+            assert_eq!(
+                (consumed.proxy, consumed.nonce),
+                (registration.proxy, intent.nonce)
+            );
+            assert!(matches!(consumed.kind, IntentKind::SetReferralCode));
+            assert_eq!(
+                (set.proxy, set.nonce, set.code),
+                (registration.proxy, intent.nonce, REGISTERED_CODE)
+            );
+            let proxy = client.rpc().get_account(&registration.proxy).await?;
+            assert_eq!(
+                evm_proxy::Proxy::try_deserialize(&mut proxy.data.as_slice())?.next_nonce,
+                intent.nonce + 1
+            );
+            assert_eq!(proxy.lamports, proxy_lamports);
+
+            let prefunded = SetReferralCodeFixture::new(deployment).await?;
+            let code_address = prefunded.referral_code(PREFUNDED_CODE);
+            let minimum = client
+                .rpc()
+                .get_minimum_balance_for_rent_exemption(evm_proxy::STORE_REFERRAL_CODE_SPACE)
+                .await?;
+            assert!(PARTIAL_PREFUND_LAMPORTS < minimum);
+            client
+                .transfer(&code_address, PARTIAL_PREFUND_LAMPORTS)?
+                .send()
+                .await?;
+            let proxy_lamports = client.rpc().get_balance(&prefunded.proxy).await?;
+            prefunded
+                .submit_signed(prefunded.intent(0, PREFUNDED_CODE).await?)?
+                .send()
+                .await?;
+            assert_eq!(client.rpc().get_balance(&code_address).await?, minimum);
+            assert_eq!(
+                client.rpc().get_balance(&prefunded.proxy).await?,
+                proxy_lamports
+            );
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn set_referral_code_rejects_used_codes_and_bad_requests() -> eyre::Result<()> {
+    use solana_sdk::system_instruction::SystemError;
+
+    let deployment = current_deployment().await?;
+    let _accounts = deployment.use_accounts().await?;
+    let client = &deployment.client;
+    deployment
+        .with_evm_proxy_config(&[], async {
+            let registration = SetReferralCodeFixture::new(deployment).await?;
+            client.set_proxy_paused(false).send().await?;
+            client
+                .set_proxy_chain_allowed(registration.domain.chain_id, true)
+                .send()
+                .await?;
+
+            let store_user = deployment.funded_client().await?;
+            store_user.prepare_user(&deployment.store)?.send().await?;
+            store_user
+                .initialize_referral_code(&deployment.store, STORE_USER_CODE)?
+                .send()
+                .await?;
+            let before = registration.snapshot(STORE_USER_CODE).await?;
+            assert_custom_error(
+                registration
+                    .submit_signed(registration.intent(0, STORE_USER_CODE).await?)?
+                    .send()
+                    .await
+                    .expect_err("code registered by a Store user"),
+                SystemError::AccountAlreadyInUse as u32,
+            );
+            assert_eq!(registration.snapshot(STORE_USER_CODE).await?, before);
+
+            let intent = registration.intent(0, SUBMITTED_CODE).await?;
+            let before = registration.snapshot(SUBMITTED_CODE).await?;
+            assert_anchor_error(
+                registration
+                    .submit(
+                        intent,
+                        registration.sign(&SetReferralCode {
+                            code: SIGNED_CODE,
+                            ..intent
+                        }),
+                    )?
+                    .send()
+                    .await
+                    .expect_err("signed for another code"),
+                evm_proxy::ProxyError::InvalidSignature.into(),
+            );
+            assert_eq!(registration.snapshot(SUBMITTED_CODE).await?, before);
+
+            client.set_proxy_paused(true).send().await?;
+            assert_anchor_error(
+                registration
+                    .submit_signed(intent)?
+                    .send()
+                    .await
+                    .expect_err("Config paused"),
+                evm_proxy::ProxyError::Paused.into(),
+            );
+            assert_eq!(registration.snapshot(SUBMITTED_CODE).await?, before);
+
+            client.set_proxy_paused(false).send().await?;
+            registration.submit_signed(intent)?.send().await?;
+            let before = registration.snapshot(SECOND_CODE).await?;
+            assert_anchor_error(
+                registration
+                    .submit_signed(registration.intent(1, SECOND_CODE).await?)?
+                    .send()
+                    .await
+                    .expect_err("proxy already has a code"),
+                CoreError::ReferralCodeHasBeenSet.into(),
+            );
+            assert_eq!(registration.snapshot(SECOND_CODE).await?, before);
             Ok(())
         })
         .await

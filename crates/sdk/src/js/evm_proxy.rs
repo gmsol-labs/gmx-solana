@@ -2,8 +2,10 @@ use std::collections::BTreeMap;
 
 use crate::{builders::evm_proxy::EvmProxyProgram, pda::EvmAddressBytes, serde::StringPubkey};
 use gmsol_evm_proxy_intent::{
-    u64_word, Cancel, Domain, Intent, Withdraw, DOMAIN_NAME, DOMAIN_TYPE, DOMAIN_VERSION,
+    referral_code_string, u64_word, Cancel, Domain, Intent, SetReferralCode, Withdraw, DOMAIN_NAME,
+    DOMAIN_TYPE, DOMAIN_VERSION,
 };
+use gmsol_programs::gmsol_store::accounts::ReferralCodeV2;
 use serde::{Deserialize, Serialize};
 use solana_sdk::pubkey::Pubkey;
 use tsify_next::Tsify;
@@ -180,6 +182,31 @@ impl EvmProxyWithdrawArgs {
     }
 }
 
+/// Signed SetReferralCode fields and the proxy deployment.
+#[derive(Serialize, Deserialize, Tsify)]
+#[tsify(from_wasm_abi, large_number_types_as_bigints)]
+pub struct EvmProxySetReferralCodeArgs {
+    /// Fields shared by all intents.
+    #[serde(flatten)]
+    pub(super) common: EvmProxyIntentArgs,
+    /// Referral code to register, as a base58 string.
+    code: String,
+}
+
+impl EvmProxySetReferralCodeArgs {
+    pub(super) fn set_referral_code(
+        &self,
+        program: &EvmProxyProgram,
+    ) -> crate::Result<SetReferralCode> {
+        Ok(SetReferralCode {
+            proxy_account: self.common.proxy_account(program)?,
+            code: ReferralCodeV2::decode(&self.code)?,
+            nonce: self.common.nonce,
+            deadline: self.common.deadline,
+        })
+    }
+}
+
 /// Arguments for the Cancel typed data.
 #[derive(Serialize, Deserialize, Tsify)]
 #[tsify(from_wasm_abi)]
@@ -345,6 +372,40 @@ pub fn build_evm_proxy_withdraw_typed_data(
     )
 }
 
+/// Arguments for the SetReferralCode typed data.
+#[derive(Serialize, Deserialize, Tsify)]
+#[tsify(from_wasm_abi)]
+pub struct BuildEvmProxySetReferralCodeTypedDataArgs {
+    /// Signed SetReferralCode fields.
+    #[serde(flatten)]
+    intent: EvmProxySetReferralCodeArgs,
+    /// Store bound to the deployment.
+    store: StringPubkey,
+    /// Genesis hash of the Solana cluster, 32 bytes in hex.
+    genesis_hash: String,
+}
+
+/// Build the EIP-712 typed data of a SetReferralCode for the EVM owner to sign.
+#[wasm_bindgen]
+pub fn build_evm_proxy_set_referral_code_typed_data(
+    args: BuildEvmProxySetReferralCodeTypedDataArgs,
+) -> crate::Result<EvmProxyTypedData> {
+    let program = args.intent.common.program();
+    let intent = args.intent.set_referral_code(&program)?;
+    EvmProxyTypedData::new::<SetReferralCode>(
+        &program.id,
+        &args.store,
+        parse_hex(&args.genesis_hash, "genesis_hash")?,
+        args.intent.common.chain_id,
+        vec![
+            TypedDataValue::Bytes32(hex_string(intent.proxy_account)),
+            TypedDataValue::String(referral_code_string(&intent.code)),
+            TypedDataValue::Uint64(intent.nonce),
+            TypedDataValue::Uint64(intent.deadline),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,5 +524,44 @@ mod tests {
         };
         assert!(args(u16::from(u8::MAX)).is_ok());
         assert!(args(u16::from(u8::MAX) + 1).is_err());
+    }
+
+    #[test]
+    fn set_referral_code_args_normalize_aliases() {
+        const CANONICAL_CODE: &str = "2PXDkR2wf";
+        let args = |code: &str| {
+            serde_json::from_value::<EvmProxySetReferralCodeArgs>(serde_json::json!({
+                "evm_address": "0x0123456789abcdef0123456789abcdef01234567",
+                "chain_id": 1,
+                "nonce": 1,
+                "deadline": 1,
+                "code": code,
+            }))
+            .unwrap()
+            .set_referral_code(&EvmProxyProgram::default())
+        };
+        let canonical = args(CANONICAL_CODE).unwrap();
+        assert_eq!(args(&format!("1{CANONICAL_CODE}")).unwrap(), canonical);
+        assert_eq!(args(&format!("11{CANONICAL_CODE}")).unwrap(), canonical);
+    }
+
+    #[test]
+    fn set_referral_code_args_reject_bad_codes() {
+        const NOT_BASE58: &str = "0OIl";
+        const TOO_LONG: &str = "zzzzzzzzzzzzzzzz";
+        for code in [NOT_BASE58, TOO_LONG] {
+            let args = serde_json::from_value::<EvmProxySetReferralCodeArgs>(serde_json::json!({
+                "evm_address": "0x0123456789abcdef0123456789abcdef01234567",
+                "chain_id": 1,
+                "nonce": 1,
+                "deadline": 1,
+                "code": code,
+            }))
+            .unwrap();
+            assert!(
+                args.set_referral_code(&EvmProxyProgram::default()).is_err(),
+                "accepted {code:?}"
+            );
+        }
     }
 }

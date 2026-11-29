@@ -1,7 +1,12 @@
 use super::{TransactionGroup, TransactionGroupOptions};
 use crate::{
-    builders::evm_proxy::{Cancel, Withdraw},
-    js::evm_proxy::{parse_hex, EvmProxyIntentArgs, EvmProxyWithdrawArgs},
+    builders::{
+        evm_proxy::{Cancel, SetReferralCode, Withdraw},
+        StoreProgram,
+    },
+    js::evm_proxy::{
+        parse_hex, EvmProxyIntentArgs, EvmProxySetReferralCodeArgs, EvmProxyWithdrawArgs,
+    },
     serde::StringPubkey,
 };
 use gmsol_evm_proxy_intent::u64_word;
@@ -108,6 +113,56 @@ pub fn build_evm_proxy_withdraw_transaction(
     let mut group = args.transaction_group.build();
     TransactionGroup::new(
         group.add(withdraw)?.optimize(false),
+        &args.recent_blockhash,
+        args.compute_unit_price_micro_lamports,
+        args.compute_unit_min_priority_lamports,
+    )
+}
+
+/// Arguments for a signed SetReferralCode transaction.
+#[derive(Serialize, Deserialize, Tsify)]
+#[tsify(from_wasm_abi)]
+pub struct BuildEvmProxySetReferralCodeTransactionArgs {
+    /// Signed SetReferralCode fields.
+    #[serde(flatten)]
+    intent: EvmProxySetReferralCodeArgs,
+    /// Store program and Store the code is registered in; defaults to the declared deployment.
+    #[serde(default)]
+    store_program: Option<StoreProgram>,
+    /// 65-byte `r || s || v` signature in hex, as viem `signTypedData` returns it.
+    signature: String,
+    /// Transaction fee payer and submitter.
+    payer: StringPubkey,
+    recent_blockhash: String,
+    #[serde(default)]
+    compute_unit_price_micro_lamports: Option<u64>,
+    #[serde(default)]
+    compute_unit_min_priority_lamports: Option<u64>,
+    #[serde(default)]
+    transaction_group: TransactionGroupOptions,
+}
+
+/// Build transactions for a signed SetReferralCode.
+#[wasm_bindgen]
+pub fn build_evm_proxy_set_referral_code_transaction(
+    args: BuildEvmProxySetReferralCodeTransactionArgs,
+) -> crate::Result<TransactionGroup> {
+    let program = args.intent.common.program();
+    let intent = args.intent.set_referral_code(&program)?;
+    let (signature, recovery_id) = split_evm_signature(&args.signature)?;
+    let set_referral_code = SetReferralCode::builder()
+        .program(program)
+        .store_program(args.store_program.unwrap_or_default())
+        .payer(args.payer)
+        .chain_id(u64_word(args.intent.common.chain_id))
+        .intent(intent)
+        .signature(signature)
+        .recovery_id(recovery_id)
+        .build()
+        .into_atomic_group(&())?;
+    let mut group = args.transaction_group.build();
+    TransactionGroup::new(
+        group.add(set_referral_code)?.optimize(false),
         &args.recent_blockhash,
         args.compute_unit_price_micro_lamports,
         args.compute_unit_min_priority_lamports,

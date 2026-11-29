@@ -77,10 +77,10 @@ pub const CLAIMABLE_ACCOUNT_SEED: &[u8] = b"claimable_account";
 pub const TRADE_DATA_SEED: &[u8] = b"trade_event_data";
 
 /// Seed for [`User`](store_accounts::UserHeader).
-pub const USER_SEED: &[u8] = b"user";
+pub use gmsol_programs::constants::USER_SEED;
 
 /// Seed for [`ReferralCodeV2`](store_accounts::ReferralCodeV2).
-pub const REFERRAL_CODE_SEED: &[u8] = b"referral_code";
+pub use gmsol_programs::constants::REFERRAL_CODE_SEED;
 
 /// Seed for GLV token mint.
 pub const GLV_TOKEN_SEED: &[u8] = b"glv_token";

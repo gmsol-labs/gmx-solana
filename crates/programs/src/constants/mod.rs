@@ -25,3 +25,9 @@ pub const NUM_MARKET_FLAGS: usize = 8;
 
 /// Max length of the role anme.
 pub const MAX_ROLE_NAME_LEN: usize = 32;
+
+/// Seed of Store's User account.
+pub const USER_SEED: &[u8] = b"user";
+
+/// Seed of Store's referral code account.
+pub const REFERRAL_CODE_SEED: &[u8] = b"referral_code";

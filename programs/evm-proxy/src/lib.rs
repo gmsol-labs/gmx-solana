@@ -1,6 +1,20 @@
-use anchor_lang::prelude::*;
+use anchor_lang::{
+    prelude::*,
+    system_program::{transfer, Transfer},
+};
 use anchor_spl::token::{transfer_checked, Mint, Token, TokenAccount, TransferChecked};
-use gmsol_programs::gmsol_store::accounts::Store;
+use gmsol_evm_proxy_intent::REFERRAL_CODE_LEN;
+use gmsol_programs::{
+    constants::{REFERRAL_CODE_SEED, USER_SEED},
+    gmsol_store::{
+        accounts::{ReferralCodeV2, Store, UserHeader},
+        cpi::{
+            accounts::{InitializeReferralCode, PrepareUser},
+            initialize_referral_code, prepare_user,
+        },
+        program::GmsolStore,
+    },
+};
 use gmsol_utils::InitSpace;
 
 mod intent_verifier;
@@ -19,6 +33,13 @@ pub const PROXY_RESERVED_LEN: usize = 248;
 const PROXY_PADDING_0_LEN: usize = 6;
 const PROXY_PADDING_1_LEN: usize = 4;
 
+/// Space Store allocates for a User account.
+pub const STORE_USER_SPACE: usize =
+    UserHeader::DISCRIMINATOR.len() + std::mem::size_of::<UserHeader>();
+/// Space Store allocates for a referral code account.
+pub const STORE_REFERRAL_CODE_SPACE: usize =
+    ReferralCodeV2::DISCRIMINATOR.len() + std::mem::size_of::<ReferralCodeV2>();
+
 /// Kind of a consumed intent.
 #[derive(AnchorSerialize, AnchorDeserialize)]
 #[non_exhaustive]
@@ -27,6 +48,8 @@ pub enum IntentKind {
     Cancel,
     /// Withdraw.
     Withdraw,
+    /// SetReferralCode.
+    SetReferralCode,
 }
 
 /// Nonce consumption by a successful intent.
@@ -53,6 +76,17 @@ pub struct Withdrawn {
     pub amount: u64,
     /// Owner of the credited token account.
     pub recipient: Pubkey,
+}
+
+/// Referral code registration by a successful SetReferralCode intent.
+#[event]
+pub struct ReferralCodeSet {
+    /// Proxy whose Store User account holds the referral code.
+    pub proxy: Pubkey,
+    /// Nonce consumed by this instruction.
+    pub nonce: u64,
+    /// Referral code bytes registered.
+    pub code: [u8; REFERRAL_CODE_LEN],
 }
 
 /// Permanent account for one EVM address.
@@ -102,6 +136,12 @@ fn load_proxy<'a>(proxy: &'a AccountLoader<Proxy>) -> Result<std::cell::Ref<'a, 
     let loaded = proxy.load()?;
     require_eq!(loaded.version, PROXY_VERSION, ProxyError::InvalidProxy);
     Ok(loaded)
+}
+
+/// Lamports an account holding `lamports` lacks to reach `minimum_balance`,
+/// saturating at zero.
+fn rent_shortfall(minimum_balance: u64, lamports: u64) -> u64 {
+    minimum_balance.saturating_sub(lamports)
 }
 
 /// Seed prefix for the singleton policy account.
@@ -599,6 +639,131 @@ pub mod gmsol_evm_proxy {
         });
         Ok(())
     }
+
+    /// Register a referral code for the proxy's Store User account, creating the
+    /// account first if it is missing, as the EVM owner signed it.
+    ///
+    /// # Accounts
+    /// *[See the documentation for the accounts.](SetReferralCode).*
+    ///
+    /// # Arguments
+    /// - `chain_id`: The full-width EVM chain ID the intent is signed for.
+    /// - `code`: The referral code to register.
+    /// - `nonce`: The proxy's next nonce.
+    /// - `deadline`: The latest Unix timestamp at which the intent executes.
+    /// - `signature`: The compact ECDSA signature over the SetReferralCode digest.
+    /// - `recovery_id`: The recovery ID of the signature, zero or one.
+    ///
+    /// # Note
+    /// The program rebuilds the digest from these arguments and the accounts,
+    /// so the signature binds each of them.
+    ///
+    /// The submitter funds the rent shortfall of both Store accounts for the
+    /// spaces Store allocates. A Store change to either space needs this program
+    /// upgraded first or together.
+    ///
+    /// # Errors
+    /// - Anchor account validation, account borrowing, Clock or Rent access fails.
+    /// - [`ProxyError::InvalidProxy`] for an unsupported stored layout version.
+    /// - [`ProxyError::Paused`] while Config is paused.
+    /// - [`ProxyError::ChainNotAllowed`] when the chain ID is not allowed.
+    /// - [`ProxyError::InvalidDeadline`] for a negative Clock timestamp or a
+    ///   deadline outside the inclusive window from now through now plus
+    ///   [`EXECUTION_WINDOW_SECONDS`](gmsol_evm_proxy_intent::EXECUTION_WINDOW_SECONDS).
+    /// - [`ProxyError::InvalidSignature`] for an invalid recovery ID, zero or
+    ///   high `s`, failed recovery or a recovered address differing from the EVM owner.
+    /// - [`ProxyError::InvalidIntentNonce`] when a verified intent's nonce is not next.
+    /// - [`ProxyError::NonceExhausted`] when the verified matching nonce is u64::MAX.
+    /// - The System program fails the rent transfer when the submitter cannot pay.
+    /// - Store rejects a zero code with `InvalidArgument` and a proxy User that
+    ///   already has a code with `ReferralCodeHasBeenSet`. Its `init` of the
+    ///   referral code account fails for a code already in use, with the System
+    ///   program's `AccountAlreadyInUse`.
+    /// - CPI event emission fails if its supplied accounts are invalid.
+    pub fn set_referral_code(
+        ctx: Context<SetReferralCode>,
+        chain_id: [u8; 32],
+        code: [u8; REFERRAL_CODE_LEN],
+        nonce: u64,
+        deadline: u64,
+        signature: [u8; 64],
+        recovery_id: u8,
+    ) -> Result<()> {
+        let proxy_key = ctx.accounts.proxy.key();
+        let intent = gmsol_evm_proxy_intent::SetReferralCode {
+            proxy_account: proxy_key,
+            code,
+            nonce,
+            deadline,
+        };
+        intent_verifier::consume(
+            &ctx.accounts.config,
+            &ctx.accounts.proxy,
+            chain_id,
+            &intent,
+            signature,
+            recovery_id,
+        )?;
+        let rent = Rent::get()?;
+        for (target, space) in [
+            (&ctx.accounts.user, STORE_USER_SPACE),
+            (&ctx.accounts.referral_code, STORE_REFERRAL_CODE_SPACE),
+        ] {
+            let shortfall = rent_shortfall(rent.minimum_balance(space), target.lamports());
+            if shortfall > 0 {
+                transfer(
+                    CpiContext::new(
+                        ctx.accounts.system_program.to_account_info(),
+                        Transfer {
+                            from: ctx.accounts.submitter.to_account_info(),
+                            to: target.to_account_info(),
+                        },
+                    ),
+                    shortfall,
+                )?;
+            }
+        }
+        let (evm_address, bump) = {
+            let proxy = ctx.accounts.proxy.load()?;
+            (proxy.evm_address, proxy.bump)
+        };
+        let signer_seeds: &[&[&[u8]]] = &[&[PROXY_SEED, evm_address.as_ref(), &[bump]]];
+        prepare_user(CpiContext::new_with_signer(
+            ctx.accounts.store_program.to_account_info(),
+            PrepareUser {
+                owner: ctx.accounts.proxy.to_account_info(),
+                store: ctx.accounts.store.to_account_info(),
+                user: ctx.accounts.user.to_account_info(),
+                system_program: ctx.accounts.system_program.to_account_info(),
+            },
+            signer_seeds,
+        ))?;
+        initialize_referral_code(
+            CpiContext::new_with_signer(
+                ctx.accounts.store_program.to_account_info(),
+                InitializeReferralCode {
+                    owner: ctx.accounts.proxy.to_account_info(),
+                    store: ctx.accounts.store.to_account_info(),
+                    referral_code: ctx.accounts.referral_code.to_account_info(),
+                    user: ctx.accounts.user.to_account_info(),
+                    system_program: ctx.accounts.system_program.to_account_info(),
+                },
+                signer_seeds,
+            ),
+            code,
+        )?;
+        emit_cpi!(IntentConsumed {
+            proxy: proxy_key,
+            nonce,
+            kind: IntentKind::SetReferralCode,
+        });
+        emit_cpi!(ReferralCodeSet {
+            proxy: proxy_key,
+            nonce,
+            code,
+        });
+        Ok(())
+    }
 }
 
 /// Accounts for one-time Config initialization.
@@ -741,6 +906,47 @@ pub struct Withdraw<'info> {
     pub token_program: Program<'info, Token>,
 }
 
+/// Accounts for consuming a signed SetReferralCode intent.
+#[event_cpi]
+#[derive(Accounts)]
+#[instruction(chain_id: [u8; 32], code: [u8; REFERRAL_CODE_LEN])]
+pub struct SetReferralCode<'info> {
+    /// Signer submitting the intent and paying the rent shortfall of both Store
+    /// accounts; no EVM owner authority is required.
+    #[account(mut)]
+    pub submitter: Signer<'info>,
+    /// Singleton policy and immutable domain fields.
+    #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = store)]
+    pub config: Account<'info, Config>,
+    /// Permanent proxy identified by its own stored address and bump.
+    #[account(mut, seeds = [PROXY_SEED, proxy.load()?.evm_address.as_ref()], bump = proxy.load()?.bump)]
+    pub proxy: AccountLoader<'info, Proxy>,
+    /// Store bound to this deployment for its lifetime.
+    pub store: AccountLoader<'info, Store>,
+    /// Proxy's Store User account, created by Store if it is missing.
+    /// CHECK: the seeds bind it to the Store and the proxy; Store initializes or validates it.
+    #[account(
+        mut,
+        seeds = [USER_SEED, store.key().as_ref(), proxy.key().as_ref()],
+        bump,
+        seeds::program = store_program,
+    )]
+    pub user: UncheckedAccount<'info>,
+    /// Store referral code account for the code.
+    /// CHECK: the seeds bind it to the Store and the code; Store initializes it.
+    #[account(
+        mut,
+        seeds = [REFERRAL_CODE_SEED, store.key().as_ref(), code.as_ref()],
+        bump,
+        seeds::program = store_program,
+    )]
+    pub referral_code: UncheckedAccount<'info>,
+    /// Store program.
+    pub store_program: Program<'info, GmsolStore>,
+    /// System program used to fund and create the Store accounts.
+    pub system_program: Program<'info, System>,
+}
+
 /// EVM proxy account errors.
 #[error_code]
 pub enum ProxyError {
@@ -858,5 +1064,13 @@ mod tests {
         proxy.consume_next_nonce(u64::MAX - 1).unwrap();
         assert_eq!(proxy.next_nonce, u64::MAX);
         assert_rejected(&mut proxy, u64::MAX, ProxyError::NonceExhausted);
+    }
+
+    #[test]
+    fn rent_shortfall_is_the_missing_rent_only() {
+        const MINIMUM: u64 = 1_000;
+        assert_eq!(rent_shortfall(MINIMUM, 0), MINIMUM);
+        assert_eq!(rent_shortfall(MINIMUM, MINIMUM), 0);
+        assert_eq!(rent_shortfall(MINIMUM, MINIMUM + 1), 0);
     }
 }
