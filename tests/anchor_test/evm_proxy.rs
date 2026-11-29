@@ -17,7 +17,8 @@ use gmsol_sdk::{
     },
     decode::{gmsol::programs::evm_proxy::EvmProxyCPIEvent, Decode},
     evm_proxy_intent::{
-        digest, evm_address, Cancel, Domain, Intent, SetReferralCode, Withdraw, REFERRAL_CODE_LEN,
+        digest, evm_address, Cancel, ChainId, Domain, EvmAddress, Intent, SetReferralCode,
+        Withdraw, REFERRAL_CODE_LEN,
     },
     utils::zero_copy::ZeroCopy,
     Client,
@@ -130,7 +131,7 @@ fn assert_custom_error(error: gmsol_solana_utils::Error, expected: u32) {
     );
 }
 
-fn chain_id(high: u8, low: u8) -> [u8; 32] {
+fn chain_id(high: u8, low: u8) -> ChainId {
     let mut id = [0; 32];
     id[0] = high;
     id[id.len() - 1] = low;
@@ -751,7 +752,7 @@ fn signing_key() -> SecretKey {
     }
 }
 
-fn owner_address(key: &SecretKey) -> [u8; evm_proxy::EVM_ADDRESS_LEN] {
+fn owner_address(key: &SecretKey) -> EvmAddress {
     let public_key = PublicKey::from_secret_key(key).serialize();
     evm_address(public_key[1..].try_into().expect("64-byte public key"))
 }

@@ -3,7 +3,7 @@ use anchor_lang::{
     system_program::{transfer, Transfer},
 };
 use anchor_spl::token::{transfer_checked, Mint, Token, TokenAccount, TransferChecked};
-use gmsol_evm_proxy_intent::REFERRAL_CODE_LEN;
+use gmsol_evm_proxy_intent::{ChainId, EvmAddress, GenesisHash, REFERRAL_CODE_LEN};
 use gmsol_programs::{
     constants::{REFERRAL_CODE_SEED, USER_SEED},
     gmsol_store::{
@@ -118,7 +118,7 @@ impl InitSpace for Proxy {
 
 impl Proxy {
     /// Initialize a newly created proxy with the current layout version.
-    pub(crate) fn init(&mut self, bump: u8, evm_address: [u8; EVM_ADDRESS_LEN]) {
+    pub(crate) fn init(&mut self, bump: u8, evm_address: EvmAddress) {
         self.version = PROXY_VERSION;
         self.bump = bump;
         self.evm_address = evm_address;
@@ -172,13 +172,13 @@ const ALLOWED_CHAINS_PADDING_LEN: usize = 4;
 const PAUSED: u8 = u8::MAX;
 const NOT_PAUSED: u8 = 0;
 
-fn chain_id_key(chain_id: &[u8; 32]) -> [u8; 32] {
+fn chain_id_key(chain_id: &ChainId) -> ChainId {
     *chain_id
 }
 
 gmsol_utils::fixed_map!(
     AllowedChains,
-    [u8; 32],
+    ChainId,
     chain_id_key,
     u8,
     MAX_ALLOWED_CHAINS as usize,
@@ -220,7 +220,13 @@ impl InitSpace for Config {
 impl Config {
     /// Initialize a newly created Config with the current layout version.
     /// It starts paused, with no pending admin and no allowed chains.
-    pub(crate) fn init(&mut self, bump: u8, store: Pubkey, genesis_hash: [u8; 32], admin: Pubkey) {
+    pub(crate) fn init(
+        &mut self,
+        bump: u8,
+        store: Pubkey,
+        genesis_hash: GenesisHash,
+        admin: Pubkey,
+    ) {
         self.version = CONFIG_VERSION;
         self.bump = bump;
         self.store = store;
@@ -265,12 +271,12 @@ impl Config {
     }
 
     /// Whether the full-width EVM chain ID is allowed.
-    pub fn is_chain_allowed(&self, chain_id: &[u8; 32]) -> bool {
+    pub fn is_chain_allowed(&self, chain_id: &ChainId) -> bool {
         self.allowed_chains.get(chain_id).is_some()
     }
 
     /// Allowed EVM chain IDs, encoded as full-width big-endian bytes.
-    pub fn allowed_chain_ids(&self) -> Vec<[u8; 32]> {
+    pub fn allowed_chain_ids(&self) -> Vec<ChainId> {
         self.allowed_chains
             .entries()
             .map(|(chain_id, _)| *chain_id)
@@ -283,7 +289,7 @@ impl Config {
     /// Returns `NoConfigChange` when the requested status already holds and
     /// `AllowedChainsFull` when the set cannot accept another chain. Failure
     /// leaves Config unchanged.
-    pub(crate) fn set_chain_allowed(&mut self, chain_id: [u8; 32], allowed: bool) -> Result<()> {
+    pub(crate) fn set_chain_allowed(&mut self, chain_id: ChainId, allowed: bool) -> Result<()> {
         if allowed {
             require!(
                 !self.is_chain_allowed(&chain_id),
@@ -1304,7 +1310,7 @@ mod tests {
     #[test]
     fn config_init_records_the_current_version_and_starts_paused() {
         const BUMP: u8 = 254;
-        const GENESIS_HASH: [u8; 32] = [0x11; 32];
+        const GENESIS_HASH: GenesisHash = [0x11; 32];
         let store = Pubkey::new_unique();
         let admin = Pubkey::new_unique();
         let mut config: Config = bytemuck::Zeroable::zeroed();
@@ -1324,7 +1330,7 @@ mod tests {
     #[test]
     fn proxy_init_records_the_current_version_and_zero_nonce() {
         const BUMP: u8 = 253;
-        const EVM_ADDRESS: [u8; EVM_ADDRESS_LEN] = [0x42; EVM_ADDRESS_LEN];
+        const EVM_ADDRESS: EvmAddress = [0x42; EVM_ADDRESS_LEN];
         let mut proxy: Proxy = bytemuck::Zeroable::zeroed();
         proxy.next_nonce = u64::MAX;
         proxy.init(BUMP, EVM_ADDRESS);
@@ -1345,7 +1351,7 @@ mod tests {
         assert_eq!(config.next_admin(), None);
     }
 
-    fn chain_id(low: u8) -> [u8; 32] {
+    fn chain_id(low: u8) -> ChainId {
         let mut chain_id = [0; 32];
         chain_id[31] = low;
         chain_id
