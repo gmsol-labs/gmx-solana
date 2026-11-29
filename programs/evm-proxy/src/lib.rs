@@ -22,7 +22,7 @@ use gmsol_utils::{
 
 mod intent_verifier;
 
-declare_id!("Dodg22E8BxfCtYBzHVHmAzFqD5bZy6q9Tp4NdYSxkmp6");
+declare_id!("4774dqHDHnUqscXaHCUqDbuTFbMX7PFQL3Nsbi9ndih4");
 
 /// Seed prefix for a permanent EVM proxy account.
 #[constant]
