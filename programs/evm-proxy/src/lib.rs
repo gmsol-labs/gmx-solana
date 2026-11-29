@@ -166,7 +166,7 @@ pub const MAX_ALLOWED_CHAINS: u8 = 32;
 #[constant]
 pub const CONFIG_VERSION: u8 = 1;
 /// Bytes reserved for future Config fields.
-const CONFIG_RESERVED_LEN: usize = 256;
+const CONFIG_RESERVED_LEN: usize = 160;
 const CONFIG_PADDING_0_LEN: usize = 5;
 const ALLOWED_CHAINS_PADDING_LEN: usize = 4;
 const PAUSED: u8 = u8::MAX;
@@ -184,6 +184,18 @@ gmsol_utils::fixed_map!(
     MAX_ALLOWED_CHAINS as usize,
     ALLOWED_CHAINS_PADDING_LEN
 );
+
+/// Address recorded in Config for the GT buyback spend.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConfigAddressKind {
+    /// GT Verifier.
+    GtVerifier,
+    /// SR Verifier.
+    SrVerifier,
+    /// GT owner of the GMX GT Vault.
+    Vault,
+}
 
 /// Program-wide policy, initialized once by the current upgrade authority.
 #[account(zero_copy)]
@@ -208,6 +220,15 @@ pub struct Config {
     pub next_admin: Pubkey,
     /// Allowed EVM chain IDs, encoded as full-width big-endian bytes.
     pub allowed_chains: AllowedChains,
+    /// GT Verifier that co-signs GT buyback spends, or the zero address when
+    /// unset.
+    pub gt_verifier: Pubkey,
+    /// SR Verifier that co-signs GT buyback spends, or the zero address when
+    /// unset.
+    pub sr_verifier: Pubkey,
+    /// GT owner of the GMX GT Vault, whose GT the GT buyback spend uses, or
+    /// the zero address when unset.
+    pub vault: Pubkey,
     /// A new field takes bytes from this region, reads zero as unset on a
     /// Config created before it, and keeps `version`.
     pub reserved: [u8; CONFIG_RESERVED_LEN],
@@ -308,6 +329,67 @@ impl Config {
         }
         Ok(())
     }
+
+    /// Recorded address of the given kind, if set.
+    pub fn address(&self, kind: ConfigAddressKind) -> Option<&Pubkey> {
+        optional_address(match kind {
+            ConfigAddressKind::GtVerifier => &self.gt_verifier,
+            ConfigAddressKind::SrVerifier => &self.sr_verifier,
+            ConfigAddressKind::Vault => &self.vault,
+        })
+    }
+
+    /// GT Verifier, if set.
+    pub fn gt_verifier(&self) -> Option<&Pubkey> {
+        self.address(ConfigAddressKind::GtVerifier)
+    }
+
+    /// SR Verifier, if set.
+    pub fn sr_verifier(&self) -> Option<&Pubkey> {
+        self.address(ConfigAddressKind::SrVerifier)
+    }
+
+    /// GT owner of the GMX GT Vault, if set.
+    pub fn vault(&self) -> Option<&Pubkey> {
+        self.address(ConfigAddressKind::Vault)
+    }
+
+    /// Set or clear the address of the given kind and return its previous
+    /// value.
+    ///
+    /// # Errors
+    /// Returns `InvalidConfigAddress` for the zero address, `NoConfigChange`
+    /// when the address already holds, and `VerifiersNotDistinct` when the
+    /// GT Verifier and the SR Verifier would be the same address. Failure
+    /// leaves Config unchanged.
+    pub(crate) fn set_address(
+        &mut self,
+        kind: ConfigAddressKind,
+        address: Option<Pubkey>,
+    ) -> Result<Option<Pubkey>> {
+        require!(
+            address != Some(DEFAULT_PUBKEY),
+            ProxyError::InvalidConfigAddress
+        );
+        let previous = self.address(kind).copied();
+        require!(previous != address, ProxyError::NoConfigChange);
+        let other_verifier = match kind {
+            ConfigAddressKind::GtVerifier => self.sr_verifier(),
+            ConfigAddressKind::SrVerifier => self.gt_verifier(),
+            ConfigAddressKind::Vault => None,
+        };
+        require!(
+            address.is_none() || other_verifier.copied() != address,
+            ProxyError::VerifiersNotDistinct
+        );
+        let slot = match kind {
+            ConfigAddressKind::GtVerifier => &mut self.gt_verifier,
+            ConfigAddressKind::SrVerifier => &mut self.sr_verifier,
+            ConfigAddressKind::Vault => &mut self.vault,
+        };
+        *slot = address.unwrap_or(DEFAULT_PUBKEY);
+        Ok(previous)
+    }
 }
 
 /// Config initialization event.
@@ -384,6 +466,19 @@ pub struct ConfigAdminAccepted {
     pub admin: Pubkey,
     /// Pending nomination after acceptance; always `None`.
     pub next_admin: Option<Pubkey>,
+}
+
+/// GT Verifier, SR Verifier or Vault change event.
+#[event]
+pub struct ConfigAddressChanged {
+    /// Singleton policy account.
+    pub config: Pubkey,
+    /// Address that changed.
+    pub kind: ConfigAddressKind,
+    /// Address before the change, if set.
+    pub previous_address: Option<Pubkey>,
+    /// Address after the change, if set.
+    pub address: Option<Pubkey>,
 }
 
 /// EVM proxy instructions.
@@ -572,6 +667,67 @@ pub mod gmsol_evm_proxy {
             previous_admin,
             admin: next_admin,
             next_admin: None,
+        });
+        Ok(())
+    }
+
+    /// Record or replace the GT Verifier, the SR Verifier or the Vault.
+    /// The address is passed as an account so the transaction shows it;
+    /// clearing goes through `clear_config_address`.
+    ///
+    /// # Accounts
+    /// *[See the documentation for the accounts.](SetConfigAddress).*
+    ///
+    /// # Arguments
+    /// - `kind`: Address to change.
+    ///
+    /// # Errors
+    /// - Returns `NotConfigAdmin` for a signer other than the current admin.
+    ///   Anchor rejects a missing signer or noncanonical Config.
+    ///   Returns `InvalidConfigVersion` for another Config layout version.
+    ///   Returns `InvalidConfigAddress` for the zero address, `NoConfigChange`
+    ///   when the address already holds, and `VerifiersNotDistinct` when the
+    ///   GT Verifier and the SR Verifier would be the same address.
+    /// - CPI event emission fails if its supplied accounts are invalid.
+    pub fn set_config_address(
+        ctx: Context<SetConfigAddress>,
+        kind: ConfigAddressKind,
+    ) -> Result<()> {
+        let address = Some(ctx.accounts.address.key());
+        let previous_address = ctx.accounts.config.load_mut()?.set_address(kind, address)?;
+        emit_cpi!(ConfigAddressChanged {
+            config: ctx.accounts.config.key(),
+            kind,
+            previous_address,
+            address,
+        });
+        Ok(())
+    }
+
+    /// Clear the GT Verifier, the SR Verifier or the Vault back to unset.
+    ///
+    /// # Accounts
+    /// *[See the documentation for the accounts.](CurrentConfigAdmin).*
+    ///
+    /// # Arguments
+    /// - `kind`: Address to clear.
+    ///
+    /// # Errors
+    /// - Returns `NotConfigAdmin` for a signer other than the current admin.
+    ///   Anchor rejects a missing signer or noncanonical Config.
+    ///   Returns `InvalidConfigVersion` for another Config layout version.
+    ///   Returns `NoConfigChange` when the address is already unset.
+    /// - CPI event emission fails if its supplied accounts are invalid.
+    pub fn clear_config_address(
+        ctx: Context<CurrentConfigAdmin>,
+        kind: ConfigAddressKind,
+    ) -> Result<()> {
+        let previous_address = ctx.accounts.config.load_mut()?.set_address(kind, None)?;
+        emit_cpi!(ConfigAddressChanged {
+            config: ctx.accounts.config.key(),
+            kind,
+            previous_address,
+            address: None,
         });
         Ok(())
     }
@@ -987,6 +1143,26 @@ pub struct TransferAdmin<'info> {
     pub next_admin: UncheckedAccount<'info>,
 }
 
+/// Accounts for recording the GT Verifier, the SR Verifier or the Vault.
+#[event_cpi]
+#[derive(Accounts)]
+pub struct SetConfigAddress<'info> {
+    /// Current administrator of the intent policy.
+    pub admin: Signer<'info>,
+    /// Singleton policy account.
+    #[account(
+        mut,
+        seeds = [CONFIG_SEED],
+        bump = config.load()?.bump,
+        has_one = admin @ ProxyError::NotConfigAdmin,
+        constraint = config.load()?.validate()?,
+    )]
+    pub config: AccountLoader<'info, Config>,
+    /// Address to record.
+    /// CHECK: only the address is recorded.
+    pub address: UncheckedAccount<'info>,
+}
+
 /// Accounts for permissionless, idempotent proxy creation.
 #[derive(Accounts)]
 #[instruction(evm_address: [u8; EVM_ADDRESS_LEN])]
@@ -1178,6 +1354,12 @@ pub enum ProxyError {
     /// Config layout version is not the current one.
     #[msg("Config layout version is not supported")]
     InvalidConfigVersion,
+    /// Address to record in Config is zero.
+    #[msg("Config address cannot be zero")]
+    InvalidConfigAddress,
+    /// The GT Verifier and the SR Verifier would be the same address.
+    #[msg("GT Verifier and SR Verifier must differ")]
+    VerifiersNotDistinct,
 }
 
 #[cfg(not(feature = "no-entrypoint"))]
@@ -1218,8 +1400,11 @@ mod tests {
         const EXPECTED_ADMIN_OFFSET: usize = 72;
         const EXPECTED_NEXT_ADMIN_OFFSET: usize = 104;
         const EXPECTED_ALLOWED_CHAINS_OFFSET: usize = 136;
-        const EXPECTED_RESERVED_OFFSET: usize = 1200;
-        const MIN_RESERVED_LEN: usize = 256;
+        const EXPECTED_GT_VERIFIER_OFFSET: usize = 1200;
+        const EXPECTED_SR_VERIFIER_OFFSET: usize = 1232;
+        const EXPECTED_VAULT_OFFSET: usize = 1264;
+        const EXPECTED_RESERVED_OFFSET: usize = 1296;
+        const EXPECTED_RESERVED_LEN: usize = 160;
         assert_eq!(std::mem::size_of::<Config>(), EXPECTED_CONFIG_ACCOUNT_SIZE);
         assert_eq!(Config::INIT_SPACE, EXPECTED_CONFIG_ACCOUNT_SIZE);
         assert_eq!(
@@ -1242,13 +1427,22 @@ mod tests {
                 EXPECTED_ALLOWED_CHAINS_OFFSET,
             ),
             (
+                std::mem::offset_of!(Config, gt_verifier),
+                EXPECTED_GT_VERIFIER_OFFSET,
+            ),
+            (
+                std::mem::offset_of!(Config, sr_verifier),
+                EXPECTED_SR_VERIFIER_OFFSET,
+            ),
+            (std::mem::offset_of!(Config, vault), EXPECTED_VAULT_OFFSET),
+            (
                 std::mem::offset_of!(Config, reserved),
                 EXPECTED_RESERVED_OFFSET,
             ),
         ] {
             assert_eq!(offset, expected);
         }
-        assert!(CONFIG_RESERVED_LEN >= MIN_RESERVED_LEN);
+        assert_eq!(CONFIG_RESERVED_LEN, EXPECTED_RESERVED_LEN);
         assert_eq!(
             EXPECTED_RESERVED_OFFSET + CONFIG_RESERVED_LEN,
             EXPECTED_CONFIG_ACCOUNT_SIZE
@@ -1324,6 +1518,9 @@ mod tests {
         assert!(config.is_paused());
         assert_eq!(config.next_admin(), None);
         assert!(config.allowed_chain_ids().is_empty());
+        assert_eq!(config.gt_verifier(), None);
+        assert_eq!(config.sr_verifier(), None);
+        assert_eq!(config.vault(), None);
         assert!(config.reserved.iter().all(|byte| *byte == 0));
     }
 
@@ -1390,6 +1587,118 @@ mod tests {
             );
             assert_eq!(bytemuck::bytes_of(&config), bytemuck::bytes_of(&before));
         }
+    }
+
+    const CONFIG_ADDRESS_KINDS: [ConfigAddressKind; 3] = [
+        ConfigAddressKind::GtVerifier,
+        ConfigAddressKind::SrVerifier,
+        ConfigAddressKind::Vault,
+    ];
+
+    #[test]
+    fn set_address_sets_replaces_and_clears_each_kind_alone() {
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        let mut replacements = Vec::new();
+        for kind in CONFIG_ADDRESS_KINDS {
+            let first = Pubkey::new_unique();
+            let second = Pubkey::new_unique();
+            assert_eq!(config.set_address(kind, Some(first)).unwrap(), None);
+            assert_eq!(config.address(kind), Some(&first));
+            assert_eq!(config.set_address(kind, Some(second)).unwrap(), Some(first));
+            replacements.push((kind, second));
+        }
+        for (kind, second) in &replacements {
+            assert_eq!(config.address(*kind), Some(second));
+        }
+        for (index, (kind, second)) in replacements.iter().enumerate() {
+            assert_eq!(config.set_address(*kind, None).unwrap(), Some(*second));
+            assert_eq!(config.address(*kind), None);
+            for (kind, second) in &replacements[index + 1..] {
+                assert_eq!(config.address(*kind), Some(second));
+            }
+        }
+    }
+
+    #[test]
+    fn set_address_rejects_zero_noops_and_shared_verifiers() {
+        let gt_verifier = Pubkey::new_unique();
+        let sr_verifier = Pubkey::new_unique();
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        config
+            .set_address(ConfigAddressKind::GtVerifier, Some(gt_verifier))
+            .unwrap();
+        config
+            .set_address(ConfigAddressKind::SrVerifier, Some(sr_verifier))
+            .unwrap();
+        let before = config;
+        for (kind, address, expected) in [
+            (
+                ConfigAddressKind::GtVerifier,
+                Some(DEFAULT_PUBKEY),
+                ProxyError::InvalidConfigAddress,
+            ),
+            (
+                ConfigAddressKind::GtVerifier,
+                Some(gt_verifier),
+                ProxyError::NoConfigChange,
+            ),
+            (ConfigAddressKind::Vault, None, ProxyError::NoConfigChange),
+            (
+                ConfigAddressKind::SrVerifier,
+                Some(gt_verifier),
+                ProxyError::VerifiersNotDistinct,
+            ),
+            (
+                ConfigAddressKind::GtVerifier,
+                Some(sr_verifier),
+                ProxyError::VerifiersNotDistinct,
+            ),
+        ] {
+            assert_eq!(
+                error_code(config.set_address(kind, address)),
+                u32::from(expected)
+            );
+            assert_eq!(bytemuck::bytes_of(&config), bytemuck::bytes_of(&before));
+        }
+    }
+
+    #[test]
+    fn set_address_accepts_released_verifiers_and_a_vault_equal_to_one() {
+        const BUMP: u8 = 254;
+        const GENESIS_HASH: GenesisHash = [0x11; 32];
+        let store = Pubkey::new_unique();
+        let admin = Pubkey::new_unique();
+        let first = Pubkey::new_unique();
+        let second = Pubkey::new_unique();
+        let third = Pubkey::new_unique();
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        config.init(BUMP, store, GENESIS_HASH, admin);
+        for (kind, address) in [
+            (ConfigAddressKind::GtVerifier, Some(first)),
+            (ConfigAddressKind::Vault, Some(first)),
+            (ConfigAddressKind::GtVerifier, None),
+            (ConfigAddressKind::SrVerifier, Some(first)),
+            (ConfigAddressKind::GtVerifier, Some(second)),
+            (ConfigAddressKind::SrVerifier, Some(third)),
+            (ConfigAddressKind::GtVerifier, Some(first)),
+        ] {
+            config.set_address(kind, address).unwrap();
+        }
+        assert_eq!(config.gt_verifier(), Some(&first));
+        assert_eq!(config.sr_verifier(), Some(&third));
+        assert_eq!(config.vault(), Some(&first));
+        assert_eq!(
+            [config.gt_verifier, config.sr_verifier, config.vault],
+            [first, third, first]
+        );
+        assert!(config.reserved.iter().all(|byte| *byte == 0));
+        assert!(config.validate().unwrap());
+        assert_eq!(config.store, store);
+        assert_eq!(config.genesis_hash, GENESIS_HASH);
+        assert_eq!(config.admin, admin);
+        assert!(config.is_paused());
+        assert_eq!(config.next_admin(), None);
+        assert!(config.allowed_chain_ids().is_empty());
     }
 
     fn proxy_with_nonce(nonce: u64) -> Proxy {
