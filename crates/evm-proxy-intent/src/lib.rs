@@ -1,10 +1,12 @@
 //! Canonical EIP-712 encoding and signature rules for EVM proxy intents.
 
 mod cancel;
+mod set_referral_code;
 mod signature;
 mod withdraw;
 
 pub use cancel::Cancel;
+pub use set_referral_code::SetReferralCode;
 pub use signature::{evm_address, recover_signer, EvmAddress};
 pub use withdraw::Withdraw;
 
@@ -21,6 +23,9 @@ pub const DOMAIN_TYPE: &str =
 pub const EIP712_PREFIX: &[u8; 2] = b"\x19\x01";
 /// Maximum execution deadline lead over the current Clock, in seconds.
 pub const EXECUTION_WINDOW_SECONDS: u64 = 3600;
+
+/// Length of a referral code in bytes.
+pub const REFERRAL_CODE_LEN: usize = 8;
 
 /// Solana cluster genesis hash.
 pub type GenesisHash = [u8; 32];
@@ -67,10 +72,11 @@ impl Domain {
 /// A signed EVM proxy intent.
 ///
 /// # Note
-/// A Solana address that the signer checks, such as a mint or a recipient,
-/// is a base58 `string`, so the wallet shows it in the form the signer knows.
-/// `struct_hash` should take such an address as a `Pubkey` and hash its
-/// base58 encoding, so an address has exactly one signed form.
+/// A value that the signer checks, such as a mint, a recipient or a
+/// referral code, is a `string`, so the wallet shows it in the form the
+/// signer knows. `struct_hash` should take such a value in its raw form,
+/// such as a `Pubkey` or code bytes, and hash its canonical encoding, so
+/// it has exactly one signed form.
 pub trait Intent {
     /// EIP-712 type, the single source of the intent's field list.
     const TYPE: &'static str;
@@ -96,6 +102,15 @@ pub fn u64_word(value: impl Into<u64>) -> [u8; 32] {
     let mut word = [0; 32];
     word[24..].copy_from_slice(&value.into().to_be_bytes());
     word
+}
+
+/// Canonical string of a referral code, its base58 encoding without leading
+/// `1` characters. The all-zero code gives an empty string.
+pub fn referral_code_string(code: &[u8; REFERRAL_CODE_LEN]) -> String {
+    bs58::encode(code)
+        .into_string()
+        .trim_start_matches('1')
+        .to_string()
 }
 
 /// Whether `deadline` lies in the inclusive window from `now` through

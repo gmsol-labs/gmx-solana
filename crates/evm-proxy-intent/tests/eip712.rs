@@ -5,7 +5,10 @@ use std::str::FromStr;
 use alloy_primitives::{keccak256, B256, U256};
 use alloy_sol_types::{Eip712Domain, SolStruct};
 use anchor_lang::{prelude::Pubkey, solana_program::keccak};
-use gmsol_evm_proxy_intent::{digest, u64_word, Cancel, Domain, Intent, Withdraw, DOMAIN_TYPE};
+use gmsol_evm_proxy_intent::{
+    digest, referral_code_string, u64_word, Cancel, Domain, Intent, SetReferralCode, Withdraw,
+    DOMAIN_TYPE, REFERRAL_CODE_LEN,
+};
 use serde_json::Value;
 
 mod reference {
@@ -25,10 +28,18 @@ mod reference {
             uint64 nonce;
             uint64 deadline;
         }
+
+        struct SetReferralCode {
+            bytes32 proxyAccount;
+            string code;
+            uint64 nonce;
+            uint64 deadline;
+        }
     }
 }
 
 const RANDOM_CASES: usize = 16;
+const LEADING_ZERO_CODE: [u8; REFERRAL_CODE_LEN] = [0, 0, 1, 2, 3, 4, 5, 6];
 
 fn reference_domain(domain: &Domain) -> Eip712Domain {
     let salt = keccak256(
@@ -68,10 +79,19 @@ fn reference_withdraw(withdraw: &Withdraw) -> reference::Withdraw {
     }
 }
 
+fn reference_set_referral_code(intent: &SetReferralCode) -> reference::SetReferralCode {
+    reference::SetReferralCode {
+        proxyAccount: B256::from(intent.proxy_account.to_bytes()),
+        code: referral_code_string(&intent.code),
+        nonce: intent.nonce,
+        deadline: intent.deadline,
+    }
+}
+
 fn case(
     bytes: impl Fn(&str) -> [u8; 32],
     number: impl Fn(&str) -> u64,
-) -> (Domain, Cancel, Withdraw) {
+) -> (Domain, Cancel, Withdraw, SetReferralCode) {
     let domain = Domain {
         program: Pubkey::new_from_array(bytes("program")),
         store: Pubkey::new_from_array(bytes("store")),
@@ -92,10 +112,16 @@ fn case(
         nonce: cancel.nonce,
         deadline: cancel.deadline,
     };
-    (domain, cancel, withdraw)
+    let set_referral_code = SetReferralCode {
+        proxy_account: cancel.proxy_account,
+        code: bytes("code")[..REFERRAL_CODE_LEN].try_into().unwrap(),
+        nonce: cancel.nonce,
+        deadline: cancel.deadline,
+    };
+    (domain, cancel, withdraw, set_referral_code)
 }
 
-fn cases() -> Vec<(Domain, Cancel, Withdraw)> {
+fn cases() -> Vec<(Domain, Cancel, Withdraw, SetReferralCode)> {
     let boundaries =
         [(0, 0), (u8::MAX, u64::MAX)].map(|(byte, number)| case(|_| [byte; 32], |_| number));
     let random = (0..RANDOM_CASES).map(|index| {
@@ -104,7 +130,16 @@ fn cases() -> Vec<(Domain, Cancel, Withdraw)> {
             u64::from_be_bytes(bytes(field)[..8].try_into().unwrap())
         })
     });
-    boundaries.into_iter().chain(random).collect()
+    let leading_zero = {
+        let mut case = case(|_| [1; 32], |_| 1);
+        case.3.code = LEADING_ZERO_CODE;
+        case
+    };
+    boundaries
+        .into_iter()
+        .chain([leading_zero])
+        .chain(random)
+        .collect()
 }
 
 #[test]
@@ -113,11 +148,15 @@ fn type_strings_match_alloy() {
     assert_eq!(DOMAIN_TYPE, reference_domain(&domain).encode_type());
     assert_eq!(Cancel::TYPE, reference::Cancel::eip712_encode_type());
     assert_eq!(Withdraw::TYPE, reference::Withdraw::eip712_encode_type());
+    assert_eq!(
+        SetReferralCode::TYPE,
+        reference::SetReferralCode::eip712_encode_type()
+    );
 }
 
 #[test]
 fn cancel_encoding_matches_alloy() {
-    for (domain, cancel, _) in cases() {
+    for (domain, cancel, ..) in cases() {
         let reference_domain = reference_domain(&domain);
         let reference_cancel = reference_cancel(&cancel);
         assert_eq!(domain.separator(), reference_domain.separator().0);
@@ -134,7 +173,7 @@ fn cancel_encoding_matches_alloy() {
 
 #[test]
 fn withdraw_encoding_matches_alloy() {
-    for (domain, _, withdraw) in cases() {
+    for (domain, _, withdraw, _) in cases() {
         let reference_withdraw = reference_withdraw(&withdraw);
         assert_eq!(
             withdraw.struct_hash(),
@@ -147,6 +186,32 @@ fn withdraw_encoding_matches_alloy() {
                 .0
         );
     }
+}
+
+#[test]
+fn set_referral_code_encoding_matches_alloy() {
+    for (domain, _, _, set_referral_code) in cases() {
+        let reference_set_referral_code = reference_set_referral_code(&set_referral_code);
+        assert_eq!(
+            set_referral_code.struct_hash(),
+            reference_set_referral_code.eip712_hash_struct().0
+        );
+        assert_eq!(
+            digest(&domain, &set_referral_code),
+            reference_set_referral_code
+                .eip712_signing_hash(&reference_domain(&domain))
+                .0
+        );
+    }
+}
+
+#[test]
+fn referral_code_string_trims_leading_ones() {
+    assert_eq!(referral_code_string(&[0; REFERRAL_CODE_LEN]), "");
+    assert_eq!(
+        referral_code_string(&LEADING_ZERO_CODE),
+        bs58::encode(&LEADING_ZERO_CODE[2..]).into_string()
+    );
 }
 
 #[test]
@@ -211,6 +276,40 @@ fn shared_withdraw_vector_matches_the_crate_and_alloy() {
     assert_eq!(digest(&domain, &withdraw), expected);
     assert_eq!(
         reference_withdraw(&withdraw)
+            .eip712_signing_hash(&reference_domain(&domain))
+            .0,
+        expected
+    );
+}
+
+#[test]
+fn shared_set_referral_code_vector_matches_the_crate_and_alloy() {
+    let vector: Value =
+        serde_json::from_str(include_str!("../fixtures/set_referral_code.json")).unwrap();
+    let pubkey = |key: &str| Pubkey::from_str(vector[key].as_str().unwrap()).unwrap();
+    let number = |key: &str| vector[key].as_str().unwrap().parse::<u64>().unwrap();
+    let hex_bytes =
+        |key: &str| hex::decode(vector[key].as_str().unwrap().strip_prefix("0x").unwrap()).unwrap();
+    let domain = Domain {
+        program: pubkey("program"),
+        store: pubkey("store"),
+        genesis_hash: hex_bytes("genesisHash").try_into().unwrap(),
+        chain_id: u64_word(number("chainId")),
+    };
+    let set_referral_code = SetReferralCode {
+        proxy_account: pubkey("proxyAccount"),
+        code: hex_bytes("code").try_into().unwrap(),
+        nonce: number("nonce"),
+        deadline: number("deadline"),
+    };
+    assert_eq!(
+        referral_code_string(&set_referral_code.code),
+        vector["codeString"].as_str().unwrap()
+    );
+    let expected: [u8; 32] = hex_bytes("digest").try_into().unwrap();
+    assert_eq!(digest(&domain, &set_referral_code), expected);
+    assert_eq!(
+        reference_set_referral_code(&set_referral_code)
             .eip712_signing_hash(&reference_domain(&domain))
             .0,
         expected

@@ -2820,6 +2820,7 @@ dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
  "anchor-lang",
+ "bs58 0.5.1",
  "hex",
  "libsecp256k1 0.7.2",
  "serde_json",

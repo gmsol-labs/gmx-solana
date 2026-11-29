@@ -1,0 +1,13 @@
+{
+  "program": "29d2S7vB453rNYFdR5Ycwt7y9haRT5fwVwL9zTmBhfV2",
+  "store": "3JF3sEqM796hk5WFqA6EtmEwJQ9quALszsfJyvXNQKy3",
+  "genesisHash": "0x3333333333333333333333333333333333333333333333333333333333333333",
+  "chainId": "42161",
+  "evmAddress": "0x4444444444444444444444444444444444444444",
+  "proxyAccount": "JDBYcLQktjKqcFMe93sbV3rhxfHMkLfv6r8HYxsb1jQ9",
+  "code": "0x0000a1b2c3d4e5f6",
+  "codeString": "2PXDkR2wf",
+  "nonce": "5",
+  "deadline": "1700000120",
+  "digest": "0xdb0ce3a982a48bc2a492437f4977729d9f87993d8dcf3e933a47f4e03e02299a"
+}
