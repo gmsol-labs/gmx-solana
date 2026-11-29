@@ -38,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - sdk(sdk): Added the proxy Cancel builder and client operation, and re-exported `gmsol-evm-proxy-intent` as `evm_proxy_intent`.
 - sdk(js): Added proxy Cancel typed data for viem and a transaction builder that takes the 65-byte signature viem returns. Chain IDs, nonces and deadlines are bigints.
 - sdk(decode): Added the `IntentConsumed` CPI event to `EvmProxyCPIEvent`.
-- programs(evm-proxy): Added signed Withdraw intents, which transfer a signed amount of an SPL Token mint from the proxy account's associated token account to the signed recipient's existing one.
+- programs(evm-proxy): Added signed Withdraw intents, which transfer an amount of an SPL Token mint from the proxy account's associated token account to the recipient's existing one, as the EVM owner signed it.
 - sdk(evm-proxy-intent): Added the Withdraw intent.
 - sdk(sdk): Added the proxy Withdraw builder and the `withdraw_from_proxy` client operation.
 - sdk(js): Added proxy Withdraw typed data for viem and a transaction builder that takes the 65-byte signature viem returns. Cancel and Withdraw share `EvmProxyIntentArgs`. Withdraw amounts are bigints.
