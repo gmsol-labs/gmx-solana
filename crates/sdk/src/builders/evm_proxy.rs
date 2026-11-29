@@ -2,10 +2,10 @@ use anchor_spl::associated_token::get_associated_token_address_with_program_id;
 use gmsol_evm_proxy_intent::ChainId;
 use gmsol_programs::gmsol_evm_proxy::client::{accounts, args};
 use gmsol_solana_utils::{AtomicGroup, IntoAtomicGroup, Program, ProgramExt};
-use solana_sdk::pubkey::Pubkey;
+use solana_sdk::{pubkey::Pubkey, system_program};
 use typed_builder::TypedBuilder;
 
-use crate::serde::StringPubkey;
+use crate::{builders::StoreProgram, serde::StringPubkey};
 
 /// EVM proxy deployment used by instruction builders.
 #[cfg_attr(js, derive(tsify_next::Tsify))]
@@ -154,6 +154,76 @@ impl IntoAtomicGroup for Withdraw {
                         &token_program,
                     ),
                     token_program,
+                    event_authority: self.program.find_event_authority_address(),
+                    program: program_id,
+                },
+                false,
+            )
+            .build();
+        Ok(AtomicGroup::with_instructions(&payer, Some(instruction)))
+    }
+}
+
+/// Builder for a signed SetReferralCode.
+#[derive(Debug, Clone, TypedBuilder)]
+pub struct SetReferralCode {
+    /// Deployment selected for the signed domain.
+    #[builder(default)]
+    pub program: EvmProxyProgram,
+    /// Store program and Store the code is registered in.
+    pub store_program: StoreProgram,
+    /// Transaction fee payer and submitter.
+    #[builder(setter(into))]
+    pub payer: StringPubkey,
+    /// EVM chain the intent is signed for.
+    pub chain_id: ChainId,
+    /// Signed SetReferralCode fields.
+    pub intent: gmsol_evm_proxy_intent::SetReferralCode,
+    /// Compact ECDSA `r || s` signature.
+    pub signature: [u8; 64],
+    /// Recovery ID of the signature.
+    pub recovery_id: u8,
+}
+
+impl IntoAtomicGroup for SetReferralCode {
+    type Hint = ();
+
+    fn into_atomic_group(self, _hint: &Self::Hint) -> gmsol_solana_utils::Result<AtomicGroup> {
+        let payer = self.payer.0;
+        let program_id = *self.program.id;
+        let intent = self.intent;
+        let store = self.store_program.store.0;
+        let store_program_id = self.store_program.id.0;
+        let instruction = self
+            .program
+            .anchor_instruction(args::SetReferralCode {
+                chain_id: self.chain_id,
+                code: intent.code,
+                nonce: intent.nonce,
+                deadline: intent.deadline,
+                signature: self.signature,
+                recovery_id: self.recovery_id,
+            })
+            .anchor_accounts(
+                accounts::SetReferralCode {
+                    submitter: payer,
+                    config: crate::pda::find_proxy_config_address(&program_id).0,
+                    proxy: intent.proxy_account,
+                    store,
+                    user: crate::pda::find_user_address(
+                        &store,
+                        &intent.proxy_account,
+                        &store_program_id,
+                    )
+                    .0,
+                    referral_code: crate::pda::find_referral_code_address(
+                        &store,
+                        intent.code,
+                        &store_program_id,
+                    )
+                    .0,
+                    store_program: store_program_id,
+                    system_program: system_program::ID,
                     event_authority: self.program.find_event_authority_address(),
                     program: program_id,
                 },

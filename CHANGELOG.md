@@ -46,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - programs(evm-proxy): Added signed SetReferralCode intents, which register a referral code for the proxy account's Store User account, creating that account first if it is missing, with the submitter paying the rent of both accounts.
 - sdk(evm-proxy-intent): Added the SetReferralCode intent.
 - sdk(programs): Added Store's `USER_SEED` and `REFERRAL_CODE_SEED` to `constants`; the SDK's `pda` constants re-export them.
+- sdk(sdk): Added the proxy SetReferralCode builder and the `set_proxy_referral_code` client operation.
+- sdk(decode): Added the `ReferralCodeSet` CPI event to `EvmProxyCPIEvent`.
 - programs(evm-proxy): Added a singleton Config bound to one Store and a supplied genesis hash. Its administrator can update the full-width EVM chain allowlist and pause state, then hand over administration through proposal and acceptance or withdraw a pending proposal; effective changes emit CPI events.
 - sdk(sdk): Added Config instruction builders, account decoding, and an initialization API that checks the supplied genesis hash against its configured RPC before sending and verifies the immutable Store and hash after confirmation. `ClientOptions` selects the EVM proxy deployment with `evm_proxy_program_id`.
 - sdk(decode): Added `EvmProxyCPIEvent` for EVM proxy Config CPI events behind the `evm-proxy` feature.

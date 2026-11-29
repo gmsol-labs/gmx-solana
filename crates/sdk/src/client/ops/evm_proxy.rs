@@ -14,7 +14,7 @@ use solana_sdk::{
 };
 
 use crate::{
-    builders::evm_proxy::{Cancel, EvmProxyProgram, Withdraw},
+    builders::evm_proxy::{Cancel, EvmProxyProgram, SetReferralCode, Withdraw},
     pda::find_proxy_config_address,
     Client,
 };
@@ -209,6 +209,16 @@ pub trait EvmProxyOps<C> {
         recovery_id: u8,
     ) -> crate::Result<TransactionBuilder<'_, C>>;
 
+    /// Submit a signed SetReferralCode for `store` as this client's payer.
+    fn set_proxy_referral_code(
+        &self,
+        store: &Pubkey,
+        chain_id: ChainId,
+        intent: gmsol_evm_proxy_intent::SetReferralCode,
+        signature: [u8; 64],
+        recovery_id: u8,
+    ) -> crate::Result<TransactionBuilder<'_, C>>;
+
     /// Change allowlist membership as this client's payer.
     fn set_proxy_chain_allowed(
         &self,
@@ -308,6 +318,27 @@ impl<C: Deref<Target = impl Signer> + Clone> EvmProxyOps<C> for Client<C> {
     ) -> crate::Result<TransactionBuilder<'_, C>> {
         let ag = Withdraw::builder()
             .program(self.evm_proxy_program_for_builders().clone())
+            .payer(self.payer())
+            .chain_id(chain_id)
+            .intent(intent)
+            .signature(signature)
+            .recovery_id(recovery_id)
+            .build()
+            .into_atomic_group(&())?;
+        Ok(self.store_transaction().pre_atomic_group(ag, true))
+    }
+
+    fn set_proxy_referral_code(
+        &self,
+        store: &Pubkey,
+        chain_id: ChainId,
+        intent: gmsol_evm_proxy_intent::SetReferralCode,
+        signature: [u8; 64],
+        recovery_id: u8,
+    ) -> crate::Result<TransactionBuilder<'_, C>> {
+        let ag = SetReferralCode::builder()
+            .program(self.evm_proxy_program_for_builders().clone())
+            .store_program(self.store_program_for_builders(store))
             .payer(self.payer())
             .chain_id(chain_id)
             .intent(intent)
@@ -424,8 +455,11 @@ mod tests {
     use gmsol_solana_utils::cluster::Cluster;
     use solana_sdk::{hash::Hash, signature::Keypair};
 
+    use gmsol_programs::gmsol_store::accounts::ReferralCodeV2;
+
     use super::*;
     use crate::{
+        builders::StoreProgram,
         client::ClientOptions,
         pda::{find_event_authority_address, find_proxy_config_address},
     };
@@ -507,6 +541,7 @@ mod tests {
         const TRANSFER_ADMIN_EVENT_AUTHORITY_INDEX: usize = 3;
         const CANCEL_EVENT_AUTHORITY_INDEX: usize = 3;
         const WITHDRAW_EVENT_AUTHORITY_INDEX: usize = 8;
+        const SET_REFERRAL_CODE_EVENT_AUTHORITY_INDEX: usize = 8;
         const CREATE_CONFIG_PROXY_PROGRAM_INDEX: usize = 3;
         const EVENT_ACCOUNT_COUNT: usize = 2;
         let program = Pubkey::new_unique();
@@ -574,6 +609,26 @@ mod tests {
             .find(|instruction| instruction.program_id == program)
             .unwrap()
             .into_owned();
+        let set_referral_code = SetReferralCode::builder()
+            .program(deployment.clone())
+            .store_program(StoreProgram::default())
+            .payer(admin)
+            .chain_id(CHAIN_ID)
+            .intent(gmsol_evm_proxy_intent::SetReferralCode {
+                proxy_account: Pubkey::new_unique(),
+                code: [0; 8],
+                nonce: 0,
+                deadline: 0,
+            })
+            .signature([0; 64])
+            .recovery_id(0)
+            .build()
+            .into_atomic_group(&())
+            .unwrap()
+            .instructions_with_options(Default::default())
+            .find(|instruction| instruction.program_id == program)
+            .unwrap()
+            .into_owned();
         let event_authority = find_event_authority_address(&program).0;
         for (instruction, event_index) in [
             (instruction, CREATE_CONFIG_EVENT_AUTHORITY_INDEX),
@@ -595,6 +650,7 @@ mod tests {
             ),
             (cancel, CANCEL_EVENT_AUTHORITY_INDEX),
             (withdraw, WITHDRAW_EVENT_AUTHORITY_INDEX),
+            (set_referral_code, SET_REFERRAL_CODE_EVENT_AUTHORITY_INDEX),
         ] {
             assert_eq!(instruction.program_id, program);
             assert_eq!(
@@ -608,6 +664,17 @@ mod tests {
             assert_eq!(
                 instruction.accounts[event_index + 1],
                 solana_sdk::instruction::AccountMeta::new_readonly(program, false)
+            );
+        }
+    }
+
+    #[test]
+    fn referral_code_string_matches_the_store_encoding() {
+        const CODES: [[u8; 8]; 3] = [[0; 8], [0, 0, 1, 2, 3, 4, 5, 6], [0xff; 8]];
+        for code in CODES {
+            assert_eq!(
+                gmsol_evm_proxy_intent::referral_code_string(&code),
+                ReferralCodeV2::encode(&code, true)
             );
         }
     }
