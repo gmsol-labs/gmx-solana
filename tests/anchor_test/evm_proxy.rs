@@ -63,6 +63,14 @@ async fn read_config(
     Ok((account, state))
 }
 
+fn allowed_chain_ids(config: &evm_proxy::Config) -> Vec<[u8; 32]> {
+    config
+        .allowed_chains
+        .entries()
+        .map(|(chain_id, _)| *chain_id)
+        .collect()
+}
+
 async fn send(transaction: TransactionBuilder<'_, SignerRef>) -> eyre::Result<WithSlot<Signature>> {
     Ok(transaction
         .send_with_options(false, None, None, Default::default(), default_before_sign)
@@ -259,7 +267,10 @@ async fn config_creation_records_immutable_policy() -> eyre::Result<()> {
     let config = gmsol_sdk::pda::find_proxy_config_address(&evm_proxy::ID).0;
     deployment
         .with_evm_proxy_config(&[], async {
-            let (_, state) = read_config(client, &config).await?;
+            let (account, state) = read_config(client, &config).await?;
+            assert_eq!(account.data.len(), 8 + evm_proxy::Config::INIT_SPACE);
+            assert_eq!(state.version, evm_proxy::CONFIG_VERSION);
+            assert_eq!(state.reserved, [0; evm_proxy::CONFIG_RESERVED_LEN]);
             let history = client
                 .rpc()
                 .get_signatures_for_address_with_config(
@@ -365,7 +376,7 @@ async fn allowlist_enforces_authority_capacity_and_noops() -> eyre::Result<()> {
                 (config, first, true)
             );
             let (before, state) = read_config(client, &config).await?;
-            assert_eq!(state.allowed_chain_ids, vec![first]);
+            assert_eq!(allowed_chain_ids(&state), vec![first]);
             assert_anchor_error(
                 client
                     .set_proxy_chain_allowed(first, true)
@@ -384,10 +395,11 @@ async fn allowlist_enforces_authority_capacity_and_noops() -> eyre::Result<()> {
                     .await?;
             }
             let (before, state) = read_config(client, &config).await?;
-            assert_eq!(state.allowed_chain_ids.len(), evm_proxy::MAX_ALLOWED_CHAINS);
-            assert_eq!(state.allowed_chain_ids[0], first);
+            let chains = allowed_chain_ids(&state);
+            assert_eq!(chains.len(), evm_proxy::MAX_ALLOWED_CHAINS);
+            assert_eq!(chains[0], first);
             assert_eq!(
-                state.allowed_chain_ids[evm_proxy::MAX_ALLOWED_CHAINS - 1],
+                chains[evm_proxy::MAX_ALLOWED_CHAINS - 1],
                 chain_id(0x80, capacity)
             );
             assert_anchor_error(
@@ -411,7 +423,7 @@ async fn allowlist_enforces_authority_capacity_and_noops() -> eyre::Result<()> {
             );
             let (before, state) = read_config(client, &config).await?;
             assert_eq!(
-                state.allowed_chain_ids.len(),
+                allowed_chain_ids(&state).len(),
                 evm_proxy::MAX_ALLOWED_CHAINS - 1
             );
             assert_anchor_error(
@@ -459,7 +471,7 @@ async fn pause_changes_require_admin_and_reject_noops() -> eyre::Result<()> {
                     (changed.config, changed.previous_paused, changed.paused),
                     (config, previous, paused)
                 );
-                assert_eq!(read_config(client, &config).await?.1.paused, paused);
+                assert_eq!(read_config(client, &config).await?.1.is_paused(), paused);
             }
             let (before, _) = read_config(client, &config).await?;
             assert_anchor_error(
@@ -502,7 +514,7 @@ async fn handover_requires_latest_nominee_and_revokes_previous_admin() -> eyre::
             assert_eq!(proposal.next_admin, first_nominee_address);
             let (before, state) = read_config(client, &config).await?;
             assert_eq!(state.admin, client.payer());
-            assert_eq!(state.next_admin, Some(first_nominee_address));
+            assert_eq!(state.next_admin(), Some(&first_nominee_address));
             assert_anchor_error(
                 client
                     .transfer_proxy_admin(first_nominee_address)
@@ -577,7 +589,7 @@ async fn handover_requires_latest_nominee_and_revokes_previous_admin() -> eyre::
             assert_eq!(accepted.next_admin, None);
             let (before, state) = read_config(client, &config).await?;
             assert_eq!(state.admin, second_nominee_address);
-            assert_eq!(state.next_admin, None);
+            assert_eq!(state.next_admin(), None);
             assert_eq!(state.store, deployment.store);
             assert_eq!(state.genesis_hash, genesis_hash);
             assert_anchor_error(
@@ -607,7 +619,7 @@ async fn handover_requires_latest_nominee_and_revokes_previous_admin() -> eyre::
             assert_eq!(state.store, deployment.store);
             assert_eq!(state.genesis_hash, genesis_hash);
             assert_eq!(state.admin, second_nominee_address);
-            assert!(state.paused);
+            assert!(state.is_paused());
             Ok(())
         })
         .await
@@ -716,7 +728,7 @@ async fn admin_withdraws_pending_nomination() -> eyre::Result<()> {
             );
             let (before, state) = read_config(client, &config).await?;
             assert_eq!(state.admin, client.payer());
-            assert_eq!(state.next_admin, None);
+            assert_eq!(state.next_admin(), None);
             assert_anchor_error(
                 nominee
                     .accept_proxy_admin()

@@ -3,9 +3,9 @@
 use std::{future::Future, ops::Deref};
 
 use gmsol_evm_proxy_intent::ChainId;
-use gmsol_programs::{
-    anchor_lang::AccountDeserialize,
-    gmsol_evm_proxy::client::{accounts, args},
+use gmsol_programs::gmsol_evm_proxy::{
+    accounts::Config,
+    client::{accounts, args},
 };
 use gmsol_solana_utils::{transaction_builder::TransactionBuilder, IntoAtomicGroup, ProgramExt};
 use solana_sdk::{
@@ -403,10 +403,7 @@ impl<C: Deref<Target = impl Signer> + Clone> EvmProxyOps<C> for Client<C> {
         if account.owner != program_id {
             return Err(crate::Error::custom("Config has the wrong owner"));
         }
-        gmsol_programs::gmsol_evm_proxy::accounts::Config::try_deserialize(
-            &mut account.data.as_slice(),
-        )
-        .map_err(Into::into)
+        crate::utils::zero_copy::try_deserialize::<Config>(&account.data).map_err(Into::into)
     }
 
     async fn proxy_config(&self) -> crate::Result<ConfigReadback> {
