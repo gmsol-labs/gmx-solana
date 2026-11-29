@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { bytesToHex, hashTypedData, hexToBytes, numberToBytes } from "viem";
@@ -8,6 +9,8 @@ import sdk from "../../pkg-node/gmsol_sdk.js";
 const {
   build_evm_proxy_cancel_transaction,
   build_evm_proxy_cancel_typed_data,
+  build_evm_proxy_request_gt_buyback_transaction,
+  build_evm_proxy_request_gt_buyback_typed_data,
   build_evm_proxy_set_referral_code_transaction,
   build_evm_proxy_set_referral_code_typed_data,
   build_evm_proxy_withdraw_transaction,
@@ -155,4 +158,97 @@ test("SetReferralCode transaction carries the signed fields and a viem signature
     Uint8Array.of(signature[64] - EVM_RECOVERY_ID_OFFSET),
   ]);
   assert.ok(Buffer.from(transaction).includes(args));
+});
+
+const gtBuybackVector = JSON.parse(
+  readFileSync(
+    new URL("../../../evm-proxy-intent/fixtures/request_gt_buyback.json", import.meta.url),
+  ),
+);
+const gtBuyback = {
+  program: { id: gtBuybackVector.program },
+  evm_address: gtBuybackVector.evmAddress,
+  chain_id: BigInt(gtBuybackVector.chainId),
+  amount: BigInt(gtBuybackVector.amount),
+  season_id: gtBuybackVector.seasonId,
+  nonce: BigInt(gtBuybackVector.nonce),
+  deadline: BigInt(gtBuybackVector.deadline),
+};
+const gtBuybackTypedData = () =>
+  build_evm_proxy_request_gt_buyback_typed_data({
+    ...gtBuyback,
+    store: gtBuybackVector.store,
+    genesis_hash: gtBuybackVector.genesisHash,
+  });
+
+test("RequestGtBuyback typed data hashes to the digest the program verifies", () => {
+  assert.equal(hashTypedData(gtBuybackTypedData()), gtBuybackVector.digest);
+});
+
+test("RequestGtBuyback transaction carries the signed and Verifier fields and three signers", async () => {
+  const GT_TIME_WINDOW = 604800;
+  const UNIX_TIMESTAMP = 1700000000n;
+  const SR_SEQUENCE = 9007199254740995n;
+  const QUOTA_REFERENCE_SLOT = 9007199254740997n;
+  const SIGNATURE_COUNT = 3;
+  const DISCRIMINATOR_LEN = 8;
+  const [payer, gtVerifier, srVerifier, vault] = [
+    withdrawVector.recipient,
+    withdrawVector.mint,
+    gtBuybackVector.proxyAccount,
+    gtBuybackVector.program,
+  ];
+  assert.equal(new Set([payer, gtVerifier, srVerifier, vault]).size, 4);
+  const signature = hexToBytes(
+    await privateKeyToAccount(generatePrivateKey()).signTypedData(gtBuybackTypedData()),
+  );
+  const build = (prepare_exchange_vault) => {
+    const group = build_evm_proxy_request_gt_buyback_transaction({
+      ...gtBuyback,
+      signature: bytesToHex(signature),
+      payer,
+      gt_verifier: gtVerifier,
+      sr_verifier: srVerifier,
+      vault,
+      sr_sequence: SR_SEQUENCE,
+      quota_reference_slot: QUOTA_REFERENCE_SLOT,
+      gt_time_window: GT_TIME_WINDOW,
+      unix_timestamp: UNIX_TIMESTAMP,
+      prepare_exchange_vault,
+      recent_blockhash: SYSTEM_PROGRAM,
+    });
+    const [[transaction]] = group.serialize();
+    group.free();
+    return Buffer.from(transaction);
+  };
+  const season = Buffer.from(gtBuyback.season_id, "utf8");
+  const seasonLength = Buffer.alloc(4);
+  seasonLength.writeUInt32LE(season.length);
+  const args = Buffer.concat([
+    numberToBytes(gtBuyback.chain_id, { size: 32 }),
+    u64(gtBuyback.amount),
+    seasonLength,
+    season,
+    u64(gtBuyback.nonce),
+    u64(gtBuyback.deadline),
+    signature.subarray(0, 64),
+    Uint8Array.of(signature[64] - EVM_RECOVERY_ID_OFFSET),
+    u64(SR_SEQUENCE),
+    u64(QUOTA_REFERENCE_SLOT),
+  ]);
+  const transaction = build(false);
+  assert.equal(transaction[0], SIGNATURE_COUNT);
+  assert.ok(transaction.includes(args));
+
+  const prepare = Buffer.concat([
+    createHash("sha256")
+      .update("global:prepare_gt_exchange_vault")
+      .digest()
+      .subarray(0, DISCRIMINATOR_LEN),
+    u64(UNIX_TIMESTAMP / BigInt(GT_TIME_WINDOW)),
+  ]);
+  assert.ok(!transaction.includes(prepare));
+  const prepared = build(true);
+  assert.ok(prepared.includes(prepare));
+  assert.ok(prepared.includes(args));
 });

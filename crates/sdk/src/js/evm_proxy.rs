@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use crate::{builders::evm_proxy::EvmProxyProgram, pda::EvmAddressBytes, serde::StringPubkey};
 use gmsol_evm_proxy_intent::{
-    referral_code_string, u64_word, Cancel, Domain, Intent, SetReferralCode, Withdraw, DOMAIN_NAME,
-    DOMAIN_TYPE, DOMAIN_VERSION,
+    referral_code_string, u64_word, Cancel, Domain, Intent, RequestGtBuyback, SetReferralCode,
+    Withdraw, DOMAIN_NAME, DOMAIN_TYPE, DOMAIN_VERSION,
 };
 use gmsol_programs::gmsol_store::accounts::ReferralCodeV2;
 use serde::{Deserialize, Serialize};
@@ -201,6 +201,34 @@ impl EvmProxySetReferralCodeArgs {
         Ok(SetReferralCode {
             proxy_account: self.common.proxy_account(program)?,
             code: ReferralCodeV2::decode(&self.code)?,
+            nonce: self.common.nonce,
+            deadline: self.common.deadline,
+        })
+    }
+}
+
+/// Signed RequestGtBuyback fields and the proxy deployment.
+#[derive(Serialize, Deserialize, Tsify)]
+#[tsify(from_wasm_abi, large_number_types_as_bigints)]
+pub struct EvmProxyRequestGtBuybackArgs {
+    /// Fields shared by all intents.
+    #[serde(flatten)]
+    pub(super) common: EvmProxyIntentArgs,
+    /// GT amount requested, in GT's smallest unit.
+    amount: u64,
+    /// Season the buyback belongs to, kept as given.
+    season_id: String,
+}
+
+impl EvmProxyRequestGtBuybackArgs {
+    pub(super) fn request_gt_buyback(
+        &self,
+        program: &EvmProxyProgram,
+    ) -> crate::Result<RequestGtBuyback> {
+        Ok(RequestGtBuyback {
+            proxy_account: self.common.proxy_account(program)?,
+            amount: self.amount,
+            season_id: self.season_id.clone(),
             nonce: self.common.nonce,
             deadline: self.common.deadline,
         })
@@ -406,6 +434,41 @@ pub fn build_evm_proxy_set_referral_code_typed_data(
     )
 }
 
+/// Arguments for the RequestGtBuyback typed data.
+#[derive(Serialize, Deserialize, Tsify)]
+#[tsify(from_wasm_abi)]
+pub struct BuildEvmProxyRequestGtBuybackTypedDataArgs {
+    /// Signed RequestGtBuyback fields.
+    #[serde(flatten)]
+    intent: EvmProxyRequestGtBuybackArgs,
+    /// Store bound to the deployment.
+    store: StringPubkey,
+    /// Genesis hash of the Solana cluster, 32 bytes in hex.
+    genesis_hash: String,
+}
+
+/// Build the EIP-712 typed data of a RequestGtBuyback for the Verifiers to sign.
+#[wasm_bindgen]
+pub fn build_evm_proxy_request_gt_buyback_typed_data(
+    args: BuildEvmProxyRequestGtBuybackTypedDataArgs,
+) -> crate::Result<EvmProxyTypedData> {
+    let program = args.intent.common.program();
+    let intent = args.intent.request_gt_buyback(&program)?;
+    EvmProxyTypedData::new::<RequestGtBuyback>(
+        &program.id,
+        &args.store,
+        parse_hex(&args.genesis_hash, "genesis_hash")?,
+        args.intent.common.chain_id,
+        vec![
+            TypedDataValue::Bytes32(hex_string(intent.proxy_account)),
+            TypedDataValue::Uint64(intent.amount),
+            TypedDataValue::String(intent.season_id),
+            TypedDataValue::Uint64(intent.nonce),
+            TypedDataValue::Uint64(intent.deadline),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,6 +624,25 @@ mod tests {
                 args.set_referral_code(&EvmProxyProgram::default()).is_err(),
                 "accepted {code:?}"
             );
+        }
+    }
+
+    #[test]
+    fn request_gt_buyback_args_keep_the_season_id_as_given() {
+        for season_id in ["season-3-\u{e9}", ""] {
+            let intent =
+                serde_json::from_value::<EvmProxyRequestGtBuybackArgs>(serde_json::json!({
+                    "evm_address": "0x0123456789abcdef0123456789abcdef01234567",
+                    "chain_id": 1,
+                    "nonce": 1,
+                    "deadline": 1,
+                    "amount": 1,
+                    "season_id": season_id,
+                }))
+                .unwrap()
+                .request_gt_buyback(&EvmProxyProgram::default())
+                .unwrap();
+            assert_eq!(intent.season_id, season_id);
         }
     }
 }
