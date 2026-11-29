@@ -315,7 +315,7 @@ pub mod gmsol_evm_proxy {
         let first_admin = ctx.accounts.first_admin.key();
         require_keys_neq!(first_admin, DEFAULT_PUBKEY, ProxyError::InvalidAdmin);
         let store = ctx.accounts.store.key();
-        let paused = {
+        let (paused, allowed_chain_ids) = {
             let mut config = ctx.accounts.config.load_init()?;
             config.version = CONFIG_VERSION;
             config.bump = ctx.bumps.config;
@@ -323,7 +323,12 @@ pub mod gmsol_evm_proxy {
             config.genesis_hash = genesis_hash;
             config.admin = first_admin;
             config.set_is_paused(true);
-            config.is_paused()
+            let allowed_chain_ids: Vec<[u8; 32]> = config
+                .allowed_chains
+                .entries()
+                .map(|(chain_id, _)| *chain_id)
+                .collect();
+            (config.is_paused(), allowed_chain_ids)
         };
         emit_cpi!(ConfigCreated {
             config: ctx.accounts.config.key(),
@@ -331,7 +336,7 @@ pub mod gmsol_evm_proxy {
             genesis_hash,
             admin: first_admin,
             paused,
-            allowed_chain_ids: Vec::new(),
+            allowed_chain_ids,
         });
         Ok(())
     }
