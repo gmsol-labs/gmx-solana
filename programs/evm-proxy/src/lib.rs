@@ -435,8 +435,8 @@ pub mod gmsol_evm_proxy {
         Ok(())
     }
 
-    /// Consume the next signed Cancel nonce with checked advancement,
-    /// without changing the proxy's business state.
+    /// Consume the proxy's next nonce, as the EVM owner signed it, and change
+    /// nothing else.
     ///
     /// # Accounts
     /// *[See the documentation for the accounts.](Cancel).*
