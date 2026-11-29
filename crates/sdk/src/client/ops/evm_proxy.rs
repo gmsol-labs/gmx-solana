@@ -14,7 +14,7 @@ use solana_sdk::{
 };
 
 use crate::{
-    builders::evm_proxy::{Cancel, EvmProxyProgram},
+    builders::evm_proxy::{Cancel, EvmProxyProgram, Withdraw},
     pda::find_proxy_config_address,
     Client,
 };
@@ -200,6 +200,15 @@ pub trait EvmProxyOps<C> {
         recovery_id: u8,
     ) -> crate::Result<TransactionBuilder<'_, C>>;
 
+    /// Submit a signed Withdraw as this client's payer.
+    fn withdraw_from_proxy(
+        &self,
+        chain_id: ChainId,
+        intent: gmsol_evm_proxy_intent::Withdraw,
+        signature: [u8; 64],
+        recovery_id: u8,
+    ) -> crate::Result<TransactionBuilder<'_, C>>;
+
     /// Change allowlist membership as this client's payer.
     fn set_proxy_chain_allowed(
         &self,
@@ -279,6 +288,25 @@ impl<C: Deref<Target = impl Signer> + Clone> EvmProxyOps<C> for Client<C> {
         recovery_id: u8,
     ) -> crate::Result<TransactionBuilder<'_, C>> {
         let ag = Cancel::builder()
+            .program(self.evm_proxy_program_for_builders().clone())
+            .payer(self.payer())
+            .chain_id(chain_id)
+            .intent(intent)
+            .signature(signature)
+            .recovery_id(recovery_id)
+            .build()
+            .into_atomic_group(&())?;
+        Ok(self.store_transaction().pre_atomic_group(ag, true))
+    }
+
+    fn withdraw_from_proxy(
+        &self,
+        chain_id: ChainId,
+        intent: gmsol_evm_proxy_intent::Withdraw,
+        signature: [u8; 64],
+        recovery_id: u8,
+    ) -> crate::Result<TransactionBuilder<'_, C>> {
+        let ag = Withdraw::builder()
             .program(self.evm_proxy_program_for_builders().clone())
             .payer(self.payer())
             .chain_id(chain_id)
@@ -478,6 +506,7 @@ mod tests {
         const POLICY_EVENT_AUTHORITY_INDEX: usize = 2;
         const TRANSFER_ADMIN_EVENT_AUTHORITY_INDEX: usize = 3;
         const CANCEL_EVENT_AUTHORITY_INDEX: usize = 3;
+        const WITHDRAW_EVENT_AUTHORITY_INDEX: usize = 8;
         const CREATE_CONFIG_PROXY_PROGRAM_INDEX: usize = 3;
         const EVENT_ACCOUNT_COUNT: usize = 2;
         let program = Pubkey::new_unique();
@@ -523,6 +552,28 @@ mod tests {
             .find(|instruction| instruction.program_id == program)
             .unwrap()
             .into_owned();
+        let withdraw = Withdraw::builder()
+            .program(deployment.clone())
+            .payer(admin)
+            .chain_id(CHAIN_ID)
+            .intent(gmsol_evm_proxy_intent::Withdraw {
+                proxy_account: Pubkey::new_unique(),
+                mint: Pubkey::new_unique(),
+                amount: 0,
+                decimals: 0,
+                recipient: Pubkey::new_unique(),
+                nonce: 0,
+                deadline: 0,
+            })
+            .signature([0; 64])
+            .recovery_id(0)
+            .build()
+            .into_atomic_group(&())
+            .unwrap()
+            .instructions_with_options(Default::default())
+            .find(|instruction| instruction.program_id == program)
+            .unwrap()
+            .into_owned();
         let event_authority = find_event_authority_address(&program).0;
         for (instruction, event_index) in [
             (instruction, CREATE_CONFIG_EVENT_AUTHORITY_INDEX),
@@ -543,6 +594,7 @@ mod tests {
                 POLICY_EVENT_AUTHORITY_INDEX,
             ),
             (cancel, CANCEL_EVENT_AUTHORITY_INDEX),
+            (withdraw, WITHDRAW_EVENT_AUTHORITY_INDEX),
         ] {
             assert_eq!(instruction.program_id, program);
             assert_eq!(

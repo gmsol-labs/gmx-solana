@@ -2,9 +2,11 @@
 
 mod cancel;
 mod signature;
+mod withdraw;
 
 pub use cancel::Cancel;
 pub use signature::{evm_address, recover_signer, EvmAddress};
+pub use withdraw::Withdraw;
 
 use anchor_lang::{prelude::Pubkey, solana_program::keccak};
 
@@ -63,6 +65,12 @@ impl Domain {
 }
 
 /// A signed EVM proxy intent.
+///
+/// # Note
+/// A Solana address that the signer checks, such as a mint or a recipient,
+/// is a base58 `string`, so the wallet shows it in the form the signer knows.
+/// `struct_hash` should take such an address as a `Pubkey` and hash its
+/// base58 encoding, so an address has exactly one signed form.
 pub trait Intent {
     /// EIP-712 type, the single source of the intent's field list.
     const TYPE: &'static str;
@@ -82,10 +90,11 @@ pub fn digest(domain: &Domain, intent: &impl Intent) -> [u8; 32] {
     keccak::hashv(&[EIP712_PREFIX, &domain.separator(), &intent.struct_hash()]).to_bytes()
 }
 
-/// Big-endian EIP-712 word of an unsigned integer.
-pub fn u64_word(value: u64) -> [u8; 32] {
+/// Big-endian EIP-712 word of an unsigned integer; `value` is zero-extended to
+/// 256 bits, which encodes every `uintN` with N up to 64.
+pub fn u64_word(value: impl Into<u64>) -> [u8; 32] {
     let mut word = [0; 32];
-    word[24..].copy_from_slice(&value.to_be_bytes());
+    word[24..].copy_from_slice(&value.into().to_be_bytes());
     word
 }
 

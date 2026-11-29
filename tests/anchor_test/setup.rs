@@ -226,6 +226,10 @@ impl Deployment {
     /// Index of the treasury vault config.
     pub const TREASURY_VAULT_CONFIG_INDEX: u16 = 0;
 
+    /// Decimals of every unregistered mint. Arbitrary; nothing prices these
+    /// mints.
+    pub(crate) const UNREGISTERED_MINT_DECIMALS: u8 = 6;
+
     /// Market selector for cross-market swap source test.
     pub const SELECT_SWAP_SOURCE_MARKET: [&'static str; 3] =
         [Self::TOKEN_FOR_SWAP_TEST, Self::TOKEN_FOR_SWAP_TEST, "USDG"];
@@ -2157,16 +2161,25 @@ impl Deployment {
         &self,
         owner: &Pubkey,
     ) -> eyre::Result<(Pubkey, Pubkey)> {
+        self.create_unregistered_mint_with_program(owner, &anchor_spl::token::ID)
+            .await
+    }
+
+    /// [`create_unregistered_mint`](Self::create_unregistered_mint) owned by
+    /// `token_program`, SPL Token or Token-2022.
+    pub(crate) async fn create_unregistered_mint_with_program(
+        &self,
+        owner: &Pubkey,
+        token_program: &Pubkey,
+    ) -> eyre::Result<(Pubkey, Pubkey)> {
         use anchor_spl::{
             associated_token::{
                 spl_associated_token_account,
-                spl_associated_token_account::get_associated_token_address,
+                spl_associated_token_account::get_associated_token_address_with_program_id,
             },
-            token::{spl_token::instruction, Mint, ID},
+            token::Mint,
+            token_2022::spl_token_2022::instruction,
         };
-
-        /// Arbitrary; nothing prices this mint.
-        const DECIMALS: u8 = 6;
 
         let mint = Keypair::generate(&mut rand::thread_rng());
         let mint_address = mint.pubkey();
@@ -2188,12 +2201,18 @@ impl Deployment {
                     &mint_address,
                     rent,
                     Mint::LEN as u64,
-                    &ID,
+                    token_program,
                 ),
                 true,
             )
             .pre_instruction(
-                instruction::initialize_mint2(&ID, &mint_address, &payer, None, DECIMALS)?,
+                instruction::initialize_mint2(
+                    token_program,
+                    &mint_address,
+                    &payer,
+                    None,
+                    Self::UNREGISTERED_MINT_DECIMALS,
+                )?,
                 true,
             )
             .pre_instruction(
@@ -2201,7 +2220,7 @@ impl Deployment {
                     &payer,
                     owner,
                     &mint_address,
-                    &ID,
+                    token_program,
                 ),
                 true,
             )
@@ -2212,8 +2231,66 @@ impl Deployment {
 
         Ok((
             mint_address,
-            get_associated_token_address(owner, &mint_address),
+            get_associated_token_address_with_program_id(owner, &mint_address, token_program),
         ))
+    }
+
+    /// Create the SPL Token associated token account of `owner` for `mint`,
+    /// or keep an existing one.
+    pub(crate) async fn create_ata(&self, owner: &Pubkey, mint: &Pubkey) -> eyre::Result<Pubkey> {
+        use anchor_spl::{
+            associated_token::spl_associated_token_account::{
+                get_associated_token_address,
+                instruction::create_associated_token_account_idempotent,
+            },
+            token::ID,
+        };
+
+        let signature = self
+            .client
+            .store_transaction()
+            .pre_instruction(
+                create_associated_token_account_idempotent(&self.client.payer(), owner, mint, &ID),
+                true,
+            )
+            .send()
+            .await?;
+
+        tracing::info!(%signature, %mint, "created the token account of {owner}");
+
+        Ok(get_associated_token_address(owner, mint))
+    }
+
+    /// Mint `amount` of an SPL Token unregistered mint to `account`.
+    pub(crate) async fn mint_unregistered(
+        &self,
+        mint: &Pubkey,
+        account: &Pubkey,
+        amount: u64,
+    ) -> eyre::Result<()> {
+        use anchor_spl::token::{spl_token::instruction, ID};
+
+        let signature = self
+            .client
+            .store_transaction()
+            .pre_instruction(
+                instruction::mint_to_checked(
+                    &ID,
+                    mint,
+                    account,
+                    &self.client.payer(),
+                    &[],
+                    amount,
+                    Self::UNREGISTERED_MINT_DECIMALS,
+                )?,
+                true,
+            )
+            .send()
+            .await?;
+
+        tracing::info!(%signature, %mint, "minted {amount} to {account}");
+
+        Ok(())
     }
 
     pub(crate) fn market_token(&self, index: &str, long: &str, short: &str) -> Option<&Pubkey> {

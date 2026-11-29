@@ -105,18 +105,22 @@
     {
       "name": "cancel",
       "docs": [
-        "Consume the next signed Cancel nonce with checked advancement,",
-        "without changing the proxy's business state.",
+        "Consume the proxy's next nonce, as the EVM owner signed it, and change",
+        "nothing else.",
         "",
         "# Accounts",
         "*[See the documentation for the accounts.](Cancel).*",
         "",
         "# Arguments",
-        "- `chain_id`: Signed full-width EVM chain ID.",
-        "- `nonce`: Signed next nonce.",
-        "- `deadline`: Signed execution deadline.",
-        "- `signature`: Compact ECDSA signature over the Cancel digest.",
-        "- `recovery_id`: Canonical recovery ID, zero or one.",
+        "- `chain_id`: The full-width EVM chain ID the intent is signed for.",
+        "- `nonce`: The proxy's next nonce.",
+        "- `deadline`: The latest Unix timestamp at which the intent executes.",
+        "- `signature`: The compact ECDSA signature over the Cancel digest.",
+        "- `recovery_id`: The recovery ID of the signature, zero or one.",
+        "",
+        "# Note",
+        "The program rebuilds the digest from these arguments and the accounts,",
+        "so the signature binds each of them.",
         "",
         "# Errors",
         "- Anchor account validation, account borrowing or Clock access fails.",
@@ -803,6 +807,325 @@
         }
       ],
       "args": []
+    },
+    {
+      "name": "withdraw",
+      "docs": [
+        "Transfer an amount of an SPL Token mint from the proxy's associated token",
+        "account to the recipient's existing associated token account, as the EVM",
+        "owner signed it.",
+        "",
+        "# Accounts",
+        "*[See the documentation for the accounts.](Withdraw).*",
+        "",
+        "# Arguments",
+        "- `chain_id`: The full-width EVM chain ID the intent is signed for.",
+        "- `amount`: The amount to transfer, in base units of the mint.",
+        "- `decimals`: The decimals of the mint.",
+        "- `nonce`: The proxy's next nonce.",
+        "- `deadline`: The latest Unix timestamp at which the intent executes.",
+        "- `signature`: The compact ECDSA signature over the Withdraw digest.",
+        "- `recovery_id`: The recovery ID of the signature, zero or one.",
+        "",
+        "# Note",
+        "The program rebuilds the digest from these arguments and the accounts,",
+        "so the signature binds each of them.",
+        "",
+        "# Errors",
+        "- Anchor account validation, account borrowing or Clock access fails.",
+        "- [`ProxyError::EmptyWithdrawal`] for a zero amount or a recipient equal",
+        "to the proxy.",
+        "- [`ProxyError::InvalidProxy`] for an unsupported stored layout version.",
+        "- [`ProxyError::Paused`] while Config is paused.",
+        "- [`ProxyError::ChainNotAllowed`] when the chain ID is not allowed.",
+        "- [`ProxyError::InvalidDeadline`] for a negative Clock timestamp or a",
+        "deadline outside the inclusive window from now through now plus",
+        "[`EXECUTION_WINDOW_SECONDS`](gmsol_evm_proxy_intent::EXECUTION_WINDOW_SECONDS).",
+        "- [`ProxyError::InvalidSignature`] for an invalid recovery ID, zero or",
+        "high `s`, failed recovery or a recovered address differing from the EVM owner.",
+        "- [`ProxyError::InvalidIntentNonce`] when a verified intent's nonce is not next.",
+        "- [`ProxyError::NonceExhausted`] when the verified matching nonce is u64::MAX.",
+        "- SPL Token rejects a decimals mismatch with `MintDecimalsMismatch`, a",
+        "balance below the amount with `InsufficientFunds` and a frozen source or",
+        "destination with `AccountFrozen`.",
+        "- CPI event emission fails if its supplied accounts are invalid."
+      ],
+      "discriminator": [
+        183,
+        18,
+        70,
+        156,
+        148,
+        109,
+        161,
+        34
+      ],
+      "accounts": [
+        {
+          "name": "submitter",
+          "docs": [
+            "Signer submitting the intent; no EVM owner authority is required."
+          ],
+          "signer": true
+        },
+        {
+          "name": "config",
+          "docs": [
+            "Singleton policy and immutable domain fields."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "proxy",
+          "docs": [
+            "Permanent proxy identified by its own stored address and bump."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  120,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "proxy"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "docs": [
+            "SPL Token mint withdrawn."
+          ]
+        },
+        {
+          "name": "recipient",
+          "docs": [
+            "Owner of the destination token account."
+          ]
+        },
+        {
+          "name": "source",
+          "docs": [
+            "Proxy's associated token account for the mint."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "proxy"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "destination",
+          "docs": [
+            "Recipient's existing associated token account for the mint."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "recipient"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_program",
+          "docs": [
+            "SPL Token program."
+          ],
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "event_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "chain_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        },
+        {
+          "name": "decimals",
+          "type": "u8"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "deadline",
+          "type": "u64"
+        },
+        {
+          "name": "signature",
+          "type": {
+            "array": [
+              "u8",
+              64
+            ]
+          }
+        },
+        {
+          "name": "recovery_id",
+          "type": "u8"
+        }
+      ]
     }
   ],
   "accounts": [
@@ -937,6 +1260,19 @@
         165,
         48
       ]
+    },
+    {
+      "name": "Withdrawn",
+      "discriminator": [
+        20,
+        89,
+        223,
+        198,
+        194,
+        124,
+        219,
+        13
+      ]
     }
   ],
   "errors": [
@@ -1009,6 +1345,11 @@
       "code": 6013,
       "name": "NonceExhausted",
       "msg": "Proxy nonce is exhausted"
+    },
+    {
+      "code": 6014,
+      "name": "EmptyWithdrawal",
+      "msg": "Withdrawal would move no tokens"
     }
   ],
   "types": [
@@ -1732,6 +2073,9 @@
         "variants": [
           {
             "name": "Cancel"
+          },
+          {
+            "name": "Withdraw"
           }
         ]
       }
@@ -2284,6 +2628,52 @@
                 128
               ]
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "Withdrawn",
+      "docs": [
+        "Token withdrawal by a successful Withdraw intent."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "proxy",
+            "docs": [
+              "Proxy whose token account was debited."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "nonce",
+            "docs": [
+              "Nonce consumed by this instruction."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "mint",
+            "docs": [
+              "SPL Token mint withdrawn."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "docs": [
+              "Amount withdrawn, in base units of the mint."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "recipient",
+            "docs": [
+              "Owner of the credited token account."
+            ],
+            "type": "pubkey"
           }
         ]
       }

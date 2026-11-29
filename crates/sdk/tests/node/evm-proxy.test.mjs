@@ -5,9 +5,15 @@ import { bytesToHex, hashTypedData, hexToBytes, numberToBytes } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import sdk from "../../pkg-node/gmsol_sdk.js";
 
-const { build_evm_proxy_cancel_transaction, build_evm_proxy_cancel_typed_data } = sdk;
+const {
+  build_evm_proxy_cancel_transaction,
+  build_evm_proxy_cancel_typed_data,
+  build_evm_proxy_withdraw_transaction,
+  build_evm_proxy_withdraw_typed_data,
+} = sdk;
 
 const EVM_RECOVERY_ID_OFFSET = 27;
+const u64 = (value) => numberToBytes(value, { size: 8 }).reverse();
 const SYSTEM_PROGRAM = "11111111111111111111111111111111";
 
 const vector = JSON.parse(
@@ -43,11 +49,59 @@ test("Cancel transaction carries the signed fields and a viem signature", async 
   });
   const [[transaction]] = group.serialize();
   group.free();
-  const u64 = (value) => numberToBytes(value, { size: 8 }).reverse();
   const args = Buffer.concat([
     numberToBytes(cancel.chain_id, { size: 32 }),
     u64(cancel.nonce),
     u64(cancel.deadline),
+    signature.subarray(0, 64),
+    Uint8Array.of(signature[64] - EVM_RECOVERY_ID_OFFSET),
+  ]);
+  assert.ok(Buffer.from(transaction).includes(args));
+});
+
+const withdrawVector = JSON.parse(
+  readFileSync(new URL("../../../evm-proxy-intent/fixtures/withdraw.json", import.meta.url)),
+);
+const withdraw = {
+  program: { id: withdrawVector.program },
+  evm_address: withdrawVector.evmAddress,
+  chain_id: BigInt(withdrawVector.chainId),
+  mint: withdrawVector.mint,
+  amount: BigInt(withdrawVector.amount),
+  decimals: withdrawVector.decimals,
+  recipient: withdrawVector.recipient,
+  nonce: BigInt(withdrawVector.nonce),
+  deadline: BigInt(withdrawVector.deadline),
+};
+const withdrawTypedData = () =>
+  build_evm_proxy_withdraw_typed_data({
+    ...withdraw,
+    store: withdrawVector.store,
+    genesis_hash: withdrawVector.genesisHash,
+  });
+
+test("Withdraw typed data hashes to the digest the program verifies", () => {
+  assert.equal(hashTypedData(withdrawTypedData()), withdrawVector.digest);
+});
+
+test("Withdraw transaction carries the signed fields and a viem signature", async () => {
+  const signature = hexToBytes(
+    await privateKeyToAccount(generatePrivateKey()).signTypedData(withdrawTypedData()),
+  );
+  const group = build_evm_proxy_withdraw_transaction({
+    ...withdraw,
+    signature: bytesToHex(signature),
+    payer: SYSTEM_PROGRAM,
+    recent_blockhash: SYSTEM_PROGRAM,
+  });
+  const [[transaction]] = group.serialize();
+  group.free();
+  const args = Buffer.concat([
+    numberToBytes(withdraw.chain_id, { size: 32 }),
+    u64(withdraw.amount),
+    Uint8Array.of(withdraw.decimals),
+    u64(withdraw.nonce),
+    u64(withdraw.deadline),
     signature.subarray(0, 64),
     Uint8Array.of(signature[64] - EVM_RECOVERY_ID_OFFSET),
   ]);

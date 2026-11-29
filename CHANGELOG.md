@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - sdk(sdk): Added the proxy Cancel builder and client operation, and re-exported `gmsol-evm-proxy-intent` as `evm_proxy_intent`.
 - sdk(js): Added proxy Cancel typed data for viem and a transaction builder that takes the 65-byte signature viem returns. Chain IDs, nonces and deadlines are bigints.
 - sdk(decode): Added the `IntentConsumed` CPI event to `EvmProxyCPIEvent`.
+- programs(evm-proxy): Added signed Withdraw intents, which transfer an amount of an SPL Token mint from the proxy account's associated token account to the recipient's existing one, as the EVM owner signed it.
+- sdk(evm-proxy-intent): Added the Withdraw intent.
+- sdk(sdk): Added the proxy Withdraw builder and the `withdraw_from_proxy` client operation.
+- sdk(js): Added proxy Withdraw typed data for viem and a transaction builder that takes the 65-byte signature viem returns. Cancel and Withdraw share `EvmProxyIntentArgs`. Withdraw amounts are bigints.
+- sdk(decode): Added the `Withdrawn` CPI event to `EvmProxyCPIEvent`.
 - programs(evm-proxy): Added a singleton Config bound to one Store and a supplied genesis hash. Its administrator can update the full-width EVM chain allowlist and pause state, then hand over administration through proposal and acceptance or withdraw a pending proposal; effective changes emit CPI events.
 - sdk(sdk): Added Config instruction builders, account decoding, and an initialization API that checks the supplied genesis hash against its configured RPC before sending and verifies the immutable Store and hash after confirmation. `ClientOptions` selects the EVM proxy deployment with `evm_proxy_program_id`.
 - sdk(decode): Added `EvmProxyCPIEvent` for EVM proxy Config CPI events behind the `evm-proxy` feature.
