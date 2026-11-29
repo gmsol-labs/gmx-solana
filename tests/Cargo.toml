@@ -63,3 +63,7 @@ time = { workspace = true }
 [[test]]
 name = "anchor"
 path = "anchor.rs"
+
+[[test]]
+name = "store_layout"
+path = "store_layout.rs"

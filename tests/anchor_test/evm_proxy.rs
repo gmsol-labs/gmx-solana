@@ -27,7 +27,7 @@ use gmsol_solana_utils::{
     transaction_builder::{default_before_sign, TransactionBuilder},
     utils::WithSlot,
 };
-use gmsol_store::{states::Seed, CoreError};
+use gmsol_store::CoreError;
 use gmsol_utils::InitSpace;
 use libsecp256k1::{Message, PublicKey, SecretKey};
 use solana_client::rpc_client::GetConfirmedSignaturesForAddress2Config;
@@ -1401,25 +1401,6 @@ async fn withdraw_rejects_transfers_that_cannot_happen() -> eyre::Result<()> {
             Ok(())
         })
         .await
-}
-
-#[test]
-fn store_seeds_and_spaces_match_the_proxy() {
-    use gmsol_store::states::user::{ReferralCodeV2, UserHeader};
-
-    assert_eq!(gmsol_programs::constants::USER_SEED, UserHeader::SEED);
-    assert_eq!(
-        gmsol_programs::constants::REFERRAL_CODE_SEED,
-        ReferralCodeV2::SEED
-    );
-    assert_eq!(
-        evm_proxy::STORE_USER_SPACE,
-        UserHeader::DISCRIMINATOR.len() + UserHeader::space(0)
-    );
-    assert_eq!(
-        evm_proxy::STORE_REFERRAL_CODE_SPACE,
-        ReferralCodeV2::DISCRIMINATOR.len() + ReferralCodeV2::INIT_SPACE
-    );
 }
 
 /// An [`IntentFixture`] whose submitter also holds
