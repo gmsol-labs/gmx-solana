@@ -15,7 +15,10 @@ use gmsol_programs::{
         program::GmsolStore,
     },
 };
-use gmsol_utils::{pubkey::optional_address, InitSpace};
+use gmsol_utils::{
+    pubkey::{optional_address, DEFAULT_PUBKEY},
+    InitSpace,
+};
 
 mod intent_verifier;
 
@@ -203,6 +206,11 @@ impl Config {
     pub fn is_paused(&self) -> bool {
         self.paused != 0
     }
+
+    /// Set whether every intent is disabled.
+    pub fn set_is_paused(&mut self, paused: bool) {
+        self.paused = u8::from(paused);
+    }
 }
 
 /// Config initialization event.
@@ -305,7 +313,7 @@ pub mod gmsol_evm_proxy {
     /// - CPI event emission fails if its supplied accounts are invalid.
     pub fn create_config(ctx: Context<CreateConfig>, genesis_hash: [u8; 32]) -> Result<()> {
         let first_admin = ctx.accounts.first_admin.key();
-        require_keys_neq!(first_admin, Pubkey::default(), ProxyError::InvalidAdmin);
+        require_keys_neq!(first_admin, DEFAULT_PUBKEY, ProxyError::InvalidAdmin);
         let store = ctx.accounts.store.key();
         let paused = {
             let mut config = ctx.accounts.config.load_init()?;
@@ -314,7 +322,7 @@ pub mod gmsol_evm_proxy {
             config.store = store;
             config.genesis_hash = genesis_hash;
             config.admin = first_admin;
-            config.paused = u8::from(true);
+            config.set_is_paused(true);
             config.is_paused()
         };
         emit_cpi!(ConfigCreated {
@@ -393,7 +401,7 @@ pub mod gmsol_evm_proxy {
             let mut config = ctx.accounts.config.load_mut()?;
             let previous_paused = config.is_paused();
             require!(previous_paused != paused, ProxyError::NoConfigChange);
-            config.paused = u8::from(paused);
+            config.set_is_paused(paused);
             previous_paused
         };
         emit_cpi!(ConfigPauseChanged {
@@ -423,14 +431,14 @@ pub mod gmsol_evm_proxy {
     /// - CPI event emission fails if its supplied accounts are invalid.
     pub fn transfer_admin(ctx: Context<TransferAdmin>) -> Result<()> {
         let next_admin = ctx.accounts.next_admin.key();
-        require_keys_neq!(next_admin, Pubkey::default(), ProxyError::InvalidAdmin);
+        require_keys_neq!(next_admin, DEFAULT_PUBKEY, ProxyError::InvalidAdmin);
         let mut config = ctx.accounts.config.load_mut()?;
         let admin = config.admin;
         let previous_next_admin = config.next_admin().copied();
         if next_admin == admin {
             let previous_next_admin =
                 previous_next_admin.ok_or_else(|| error!(ProxyError::NoConfigChange))?;
-            config.next_admin = Pubkey::default();
+            config.next_admin = DEFAULT_PUBKEY;
             drop(config);
             emit_cpi!(ConfigAdminProposalCancelled {
                 config: ctx.accounts.config.key(),
@@ -477,7 +485,7 @@ pub mod gmsol_evm_proxy {
             );
             let previous_admin = config.admin;
             config.admin = next_admin;
-            config.next_admin = Pubkey::default();
+            config.next_admin = DEFAULT_PUBKEY;
             previous_admin
         };
         emit_cpi!(ConfigAdminAccepted {
@@ -1171,6 +1179,15 @@ mod tests {
             EXPECTED_RESERVED_OFFSET + CONFIG_RESERVED_LEN,
             EXPECTED_CONFIG_ACCOUNT_SIZE
         );
+    }
+
+    #[test]
+    fn set_is_paused_round_trips_through_is_paused() {
+        let mut config: Config = bytemuck::Zeroable::zeroed();
+        for paused in [true, false, true] {
+            config.set_is_paused(paused);
+            assert_eq!(config.is_paused(), paused);
+        }
     }
 
     fn proxy_with_nonce(nonce: u64) -> Proxy {
