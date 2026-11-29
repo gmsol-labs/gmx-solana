@@ -1136,6 +1136,9 @@ pub mod gmsol_evm_proxy {
     /// payer pays the rent of a GtExchange this request creates and becomes its
     /// rent receiver.
     ///
+    /// Each spend is on chain as an SR (sell request) under the proxy account. A
+    /// CR (claim request) is GT Buyback's payout for an SR.
+    ///
     /// The program assumes:
     ///
     /// - GT Verifier: no EVM address spends beyond its GT quota; where one
