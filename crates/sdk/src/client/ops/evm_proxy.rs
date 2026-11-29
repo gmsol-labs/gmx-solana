@@ -15,7 +15,7 @@ use solana_sdk::{
 };
 
 use crate::{
-    builders::evm_proxy::{Cancel, EvmProxyProgram, SetReferralCode, Withdraw},
+    builders::evm_proxy::{Cancel, EvmProxyProgram, RequestGtBuyback, SetReferralCode, Withdraw},
     pda::find_proxy_config_address,
     Client,
 };
@@ -266,6 +266,26 @@ pub trait EvmProxyOps<C> {
         recovery_id: u8,
     ) -> crate::Result<TransactionBuilder<'_, C>>;
 
+    /// Submit a Verifier-signed RequestGtBuyback for `store` with this client's
+    /// payer as fee and rent payer; the caller adds the Verifiers' signers.
+    #[allow(clippy::too_many_arguments)]
+    fn request_proxy_gt_buyback(
+        &self,
+        store: &Pubkey,
+        gt_verifier: &Pubkey,
+        sr_verifier: &Pubkey,
+        vault: &Pubkey,
+        chain_id: ChainId,
+        intent: gmsol_evm_proxy_intent::RequestGtBuyback,
+        signature: [u8; 64],
+        recovery_id: u8,
+        sr_sequence: u64,
+        quota_reference_slot: u64,
+        time_window_index: i64,
+        time_window: u32,
+        prepare_exchange_vault: bool,
+    ) -> crate::Result<TransactionBuilder<'_, C>>;
+
     /// Change allowlist membership as this client's payer.
     fn set_proxy_chain_allowed(
         &self,
@@ -403,6 +423,43 @@ impl<C: Deref<Target = impl Signer> + Clone> EvmProxyOps<C> for Client<C> {
             .intent(intent)
             .signature(signature)
             .recovery_id(recovery_id)
+            .build()
+            .into_atomic_group(&())?;
+        Ok(self.store_transaction().pre_atomic_group(ag, true))
+    }
+
+    fn request_proxy_gt_buyback(
+        &self,
+        store: &Pubkey,
+        gt_verifier: &Pubkey,
+        sr_verifier: &Pubkey,
+        vault: &Pubkey,
+        chain_id: ChainId,
+        intent: gmsol_evm_proxy_intent::RequestGtBuyback,
+        signature: [u8; 64],
+        recovery_id: u8,
+        sr_sequence: u64,
+        quota_reference_slot: u64,
+        time_window_index: i64,
+        time_window: u32,
+        prepare_exchange_vault: bool,
+    ) -> crate::Result<TransactionBuilder<'_, C>> {
+        let ag = RequestGtBuyback::builder()
+            .program(self.evm_proxy_program_for_builders().clone())
+            .store_program(self.store_program_for_builders(store))
+            .payer(self.payer())
+            .gt_verifier(*gt_verifier)
+            .sr_verifier(*sr_verifier)
+            .vault(*vault)
+            .chain_id(chain_id)
+            .intent(intent)
+            .signature(signature)
+            .recovery_id(recovery_id)
+            .sr_sequence(sr_sequence)
+            .quota_reference_slot(quota_reference_slot)
+            .time_window_index(time_window_index)
+            .time_window(time_window)
+            .prepare_exchange_vault(prepare_exchange_vault)
             .build()
             .into_atomic_group(&())?;
         Ok(self.store_transaction().pre_atomic_group(ag, true))
@@ -786,6 +843,135 @@ mod tests {
                 solana_sdk::instruction::AccountMeta::new_readonly(program, false)
             );
         }
+    }
+
+    #[test]
+    fn request_gt_buyback_builder_binds_accounts_and_fits_a_packet() {
+        const SIZE_CHECK_SEASON_ID_LEN: usize = 64;
+        const COMPUTE_UNIT_PRICE: u64 = 1;
+        const TIME_WINDOW_INDEX: i64 = 7;
+        const TIME_WINDOW: u32 = 3_600;
+        const GROUP_LEN_WITH_PREPARE: usize = 2;
+        const PREPARE_VAULT_INDEX: usize = 2;
+        const GT_VERIFIER_INDEX: usize = 0;
+        const SR_VERIFIER_INDEX: usize = 1;
+        const PAYER_INDEX: usize = 2;
+        const GT_SPENDER_INDEX: usize = 5;
+        const VAULT_USER_INDEX: usize = 8;
+        const EXCHANGE_VAULT_INDEX: usize = 9;
+        const EXCHANGE_INDEX: usize = 10;
+        const STORE_EVENT_AUTHORITY_INDEX: usize = 12;
+        const EVENT_AUTHORITY_INDEX: usize = 14;
+        let program = Pubkey::new_unique();
+        let store_program_id = Pubkey::new_unique();
+        let store = Pubkey::new_unique();
+        let store_program = StoreProgram::builder()
+            .id(store_program_id)
+            .store(store)
+            .build();
+        let payer = Pubkey::new_unique();
+        let gt_verifier = Pubkey::new_unique();
+        let sr_verifier = Pubkey::new_unique();
+        let vault = Pubkey::new_unique();
+        let season_id = "s".repeat(SIZE_CHECK_SEASON_ID_LEN);
+        let build = |prepare_exchange_vault| {
+            RequestGtBuyback::builder()
+                .program(EvmProxyProgram::from(program))
+                .store_program(store_program.clone())
+                .payer(payer)
+                .gt_verifier(gt_verifier)
+                .sr_verifier(sr_verifier)
+                .vault(vault)
+                .chain_id(CHAIN_ID)
+                .intent(gmsol_evm_proxy_intent::RequestGtBuyback {
+                    proxy_account: Pubkey::new_unique(),
+                    amount: 1,
+                    season_id: season_id.clone(),
+                    nonce: 0,
+                    deadline: 0,
+                })
+                .signature([0; 64])
+                .recovery_id(0)
+                .sr_sequence(0)
+                .quota_reference_slot(0)
+                .time_window_index(TIME_WINDOW_INDEX)
+                .time_window(TIME_WINDOW)
+                .prepare_exchange_vault(prepare_exchange_vault)
+                .build()
+                .into_atomic_group(&())
+                .unwrap()
+        };
+        let group = build(true);
+        let instructions = group
+            .instructions_with_options(Default::default())
+            .map(|instruction| instruction.into_owned())
+            .filter(|instruction| [store_program_id, program].contains(&instruction.program_id))
+            .collect::<Vec<_>>();
+        assert_eq!(instructions.len(), GROUP_LEN_WITH_PREPARE);
+        let exchange_vault = crate::pda::find_gt_exchange_vault_address(
+            &store,
+            TIME_WINDOW_INDEX,
+            TIME_WINDOW,
+            &store_program_id,
+        )
+        .0;
+        assert_eq!(instructions[0].program_id, store_program_id);
+        assert_eq!(
+            instructions[0].accounts[PREPARE_VAULT_INDEX].pubkey,
+            exchange_vault
+        );
+        let request = &instructions[1];
+        assert_eq!(request.program_id, program);
+        let account = |index: usize| request.accounts[index].pubkey;
+        assert_eq!(account(GT_VERIFIER_INDEX), gt_verifier);
+        assert_eq!(account(SR_VERIFIER_INDEX), sr_verifier);
+        assert_eq!(account(PAYER_INDEX), payer);
+        for index in [GT_VERIFIER_INDEX, SR_VERIFIER_INDEX, PAYER_INDEX] {
+            assert!(request.accounts[index].is_signer);
+        }
+        assert_eq!(
+            account(GT_SPENDER_INDEX),
+            crate::pda::find_gt_spender_address(&program).0
+        );
+        assert_eq!(
+            account(VAULT_USER_INDEX),
+            crate::pda::find_user_address(&store, &vault, &store_program_id).0
+        );
+        assert_eq!(account(EXCHANGE_VAULT_INDEX), exchange_vault);
+        assert_eq!(
+            account(EXCHANGE_INDEX),
+            crate::pda::find_gt_exchange_address(&exchange_vault, &vault, &store_program_id).0
+        );
+        assert_eq!(
+            account(STORE_EVENT_AUTHORITY_INDEX),
+            find_event_authority_address(&store_program_id).0
+        );
+        assert_eq!(
+            account(EVENT_AUTHORITY_INDEX),
+            find_event_authority_address(&program).0
+        );
+        let signers = group.external_signers().copied().collect::<Vec<_>>();
+        for signer in [payer, gt_verifier, sr_verifier] {
+            assert!(signers.contains(&signer));
+        }
+        let mut priced = build(true);
+        priced.compute_budget_mut().set_price(COMPUTE_UNIT_PRICE);
+        let size = priced.transaction_size(true, None, Default::default());
+        assert!(size <= solana_sdk::packet::PACKET_DATA_SIZE);
+        assert_eq!(
+            build(false)
+                .instructions_with_options(Default::default())
+                .filter(|instruction| instruction.program_id == program)
+                .count(),
+            1
+        );
+        assert_eq!(
+            build(false)
+                .instructions_with_options(Default::default())
+                .filter(|instruction| instruction.program_id == store_program_id)
+                .count(),
+            0
+        );
     }
 
     #[test]

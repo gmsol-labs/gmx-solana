@@ -233,3 +233,132 @@ impl IntoAtomicGroup for SetReferralCode {
         Ok(AtomicGroup::with_instructions(&payer, Some(instruction)))
     }
 }
+
+/// Builder for a signed RequestGtBuyback co-signed by the GT Verifier and the
+/// SR Verifier.
+#[derive(Debug, Clone, TypedBuilder)]
+pub struct RequestGtBuyback {
+    /// Deployment selected for the signed domain.
+    #[builder(default)]
+    pub program: EvmProxyProgram,
+    /// Store program and Store the GT is spent in.
+    pub store_program: StoreProgram,
+    /// Transaction fee payer and rent payer of a GtExchange the request creates.
+    #[builder(setter(into))]
+    pub payer: StringPubkey,
+    /// GT Verifier recorded in Config.
+    #[builder(setter(into))]
+    pub gt_verifier: StringPubkey,
+    /// SR Verifier recorded in Config.
+    #[builder(setter(into))]
+    pub sr_verifier: StringPubkey,
+    /// The Vault, the GT owner Config records.
+    #[builder(setter(into))]
+    pub vault: StringPubkey,
+    /// EVM chain the intent is signed for.
+    pub chain_id: ChainId,
+    /// Signed RequestGtBuyback fields.
+    pub intent: gmsol_evm_proxy_intent::RequestGtBuyback,
+    /// Compact ECDSA `r || s` signature.
+    pub signature: [u8; 64],
+    /// Recovery ID of the signature.
+    pub recovery_id: u8,
+    /// SR sequence the SR Verifier attests to.
+    pub sr_sequence: u64,
+    /// Slot the quota was computed at.
+    pub quota_reference_slot: u64,
+    /// Index of the GT exchange time window.
+    pub time_window_index: i64,
+    /// Length of the GT exchange time window in seconds.
+    pub time_window: u32,
+    /// Prepend Store's `prepare_gt_exchange_vault` for the window.
+    #[builder(default)]
+    pub prepare_exchange_vault: bool,
+}
+
+impl IntoAtomicGroup for RequestGtBuyback {
+    type Hint = ();
+
+    fn into_atomic_group(self, _hint: &Self::Hint) -> gmsol_solana_utils::Result<AtomicGroup> {
+        use gmsol_programs::gmsol_store::client::{accounts as store_accounts, args as store_args};
+
+        let payer = self.payer.0;
+        let gt_verifier = self.gt_verifier.0;
+        let sr_verifier = self.sr_verifier.0;
+        let vault = self.vault.0;
+        let program_id = *self.program.id;
+        let intent = self.intent;
+        let store = self.store_program.store.0;
+        let store_program_id = self.store_program.id.0;
+        let exchange_vault = crate::pda::find_gt_exchange_vault_address(
+            &store,
+            self.time_window_index,
+            self.time_window,
+            &store_program_id,
+        )
+        .0;
+        let prepare = self.prepare_exchange_vault.then(|| {
+            self.store_program
+                .anchor_instruction(store_args::PrepareGtExchangeVault {
+                    time_window_index: self.time_window_index,
+                })
+                .anchor_accounts(
+                    store_accounts::PrepareGtExchangeVault {
+                        payer,
+                        store,
+                        vault: exchange_vault,
+                        system_program: system_program::ID,
+                    },
+                    false,
+                )
+                .build()
+        });
+        let request = self
+            .program
+            .anchor_instruction(args::RequestGtBuyback {
+                chain_id: self.chain_id,
+                amount: intent.amount,
+                season_id: intent.season_id,
+                nonce: intent.nonce,
+                deadline: intent.deadline,
+                signature: self.signature,
+                recovery_id: self.recovery_id,
+                sr_sequence: self.sr_sequence,
+                quota_reference_slot: self.quota_reference_slot,
+            })
+            .anchor_accounts(
+                accounts::RequestGtBuyback {
+                    gt_verifier,
+                    sr_verifier,
+                    payer,
+                    config: crate::pda::find_proxy_config_address(&program_id).0,
+                    proxy: intent.proxy_account,
+                    gt_spender: crate::pda::find_gt_spender_address(&program_id).0,
+                    vault,
+                    store,
+                    vault_user: crate::pda::find_user_address(&store, &vault, &store_program_id).0,
+                    exchange_vault,
+                    exchange: crate::pda::find_gt_exchange_address(
+                        &exchange_vault,
+                        &vault,
+                        &store_program_id,
+                    )
+                    .0,
+                    store_program: store_program_id,
+                    store_event_authority: crate::pda::find_event_authority_address(
+                        &store_program_id,
+                    )
+                    .0,
+                    system_program: system_program::ID,
+                    event_authority: self.program.find_event_authority_address(),
+                    program: program_id,
+                },
+                false,
+            )
+            .build();
+        let mut group =
+            AtomicGroup::with_instructions(&payer, prepare.into_iter().chain(Some(request)));
+        group.add_signer(&gt_verifier).add_signer(&sr_verifier);
+        Ok(group)
+    }
+}
