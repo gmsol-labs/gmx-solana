@@ -705,6 +705,287 @@
       ]
     },
     {
+      "name": "set_referral_code",
+      "docs": [
+        "Register a referral code for the proxy's Store User account, creating the",
+        "account first if it is missing, as the EVM owner signed it.",
+        "",
+        "# Accounts",
+        "*[See the documentation for the accounts.](SetReferralCode).*",
+        "",
+        "# Arguments",
+        "- `chain_id`: The full-width EVM chain ID the intent is signed for.",
+        "- `code`: The referral code to register.",
+        "- `nonce`: The proxy's next nonce.",
+        "- `deadline`: The latest Unix timestamp at which the intent executes.",
+        "- `signature`: The compact ECDSA signature over the SetReferralCode digest.",
+        "- `recovery_id`: The recovery ID of the signature, zero or one.",
+        "",
+        "# Note",
+        "The program rebuilds the digest from these arguments and the accounts,",
+        "so the signature binds each of them.",
+        "",
+        "The submitter funds the rent shortfall of both Store accounts for the",
+        "spaces Store allocates. A Store change to either space needs this program",
+        "upgraded first or together.",
+        "",
+        "# Errors",
+        "- Anchor account validation, account borrowing, Clock or Rent access fails.",
+        "- [`ProxyError::InvalidProxy`] for an unsupported stored layout version.",
+        "- [`ProxyError::Paused`] while Config is paused.",
+        "- [`ProxyError::ChainNotAllowed`] when the chain ID is not allowed.",
+        "- [`ProxyError::InvalidDeadline`] for a negative Clock timestamp or a",
+        "deadline outside the inclusive window from now through now plus",
+        "[`EXECUTION_WINDOW_SECONDS`](gmsol_evm_proxy_intent::EXECUTION_WINDOW_SECONDS).",
+        "- [`ProxyError::InvalidSignature`] for an invalid recovery ID, zero or",
+        "high `s`, failed recovery or a recovered address differing from the EVM owner.",
+        "- [`ProxyError::InvalidIntentNonce`] when a verified intent's nonce is not next.",
+        "- [`ProxyError::NonceExhausted`] when the verified matching nonce is u64::MAX.",
+        "- The System program fails the rent transfer when the submitter cannot pay.",
+        "- Store rejects a zero code with `InvalidArgument` and a proxy User that",
+        "already has a code with `ReferralCodeHasBeenSet`. Its `init` of the",
+        "referral code account fails for a code already in use, with the System",
+        "program's `AccountAlreadyInUse`.",
+        "- CPI event emission fails if its supplied accounts are invalid."
+      ],
+      "discriminator": [
+        53,
+        102,
+        148,
+        218,
+        64,
+        170,
+        82,
+        216
+      ],
+      "accounts": [
+        {
+          "name": "submitter",
+          "docs": [
+            "Signer submitting the intent and paying the rent shortfall of both Store",
+            "accounts; no EVM owner authority is required."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "docs": [
+            "Singleton policy and immutable domain fields."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "proxy",
+          "docs": [
+            "Permanent proxy identified by its own stored address and bump."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  120,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "proxy"
+              }
+            ]
+          }
+        },
+        {
+          "name": "store",
+          "docs": [
+            "Store bound to this deployment for its lifetime."
+          ],
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "user",
+          "docs": [
+            "Proxy's Store User account, created by Store if it is missing."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  117,
+                  115,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "store"
+              },
+              {
+                "kind": "account",
+                "path": "proxy"
+              }
+            ],
+            "program": {
+              "kind": "account",
+              "path": "store_program"
+            }
+          }
+        },
+        {
+          "name": "referral_code",
+          "docs": [
+            "Store referral code account for the code."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  102,
+                  101,
+                  114,
+                  114,
+                  97,
+                  108,
+                  95,
+                  99,
+                  111,
+                  100,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "store"
+              },
+              {
+                "kind": "arg",
+                "path": "code"
+              }
+            ],
+            "program": {
+              "kind": "account",
+              "path": "store_program"
+            }
+          }
+        },
+        {
+          "name": "store_program",
+          "docs": [
+            "Store program."
+          ],
+          "address": "Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo"
+        },
+        {
+          "name": "system_program",
+          "docs": [
+            "System program used to fund and create the Store accounts."
+          ],
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "event_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "chain_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "code",
+          "type": {
+            "array": [
+              "u8",
+              8
+            ]
+          }
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "deadline",
+          "type": "u64"
+        },
+        {
+          "name": "signature",
+          "type": {
+            "array": [
+              "u8",
+              64
+            ]
+          }
+        },
+        {
+          "name": "recovery_id",
+          "type": "u8"
+        }
+      ]
+    },
+    {
       "name": "transfer_admin",
       "docs": [
         "Nominate or replace the next admin without transferring current control.",
@@ -1259,6 +1540,19 @@
         216,
         165,
         48
+      ]
+    },
+    {
+      "name": "ReferralCodeSet",
+      "discriminator": [
+        128,
+        34,
+        113,
+        61,
+        97,
+        47,
+        79,
+        237
       ]
     },
     {
@@ -2076,6 +2370,9 @@
           },
           {
             "name": "Withdraw"
+          },
+          {
+            "name": "SetReferralCode"
           }
         ]
       }
@@ -2296,6 +2593,43 @@
               "array": [
                 "u8",
                 248
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ReferralCodeSet",
+      "docs": [
+        "Referral code registration by a successful SetReferralCode intent."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "proxy",
+            "docs": [
+              "Proxy whose Store User account holds the referral code."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "nonce",
+            "docs": [
+              "Nonce consumed by this instruction."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "code",
+            "docs": [
+              "Referral code bytes registered."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                8
               ]
             }
           }

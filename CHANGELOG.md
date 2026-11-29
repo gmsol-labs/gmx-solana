@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - sdk(sdk): Added the proxy Withdraw builder and the `withdraw_from_proxy` client operation.
 - sdk(js): Added proxy Withdraw typed data for viem and a transaction builder that takes the 65-byte signature viem returns. Cancel and Withdraw share `EvmProxyIntentArgs`. Withdraw amounts are bigints.
 - sdk(decode): Added the `Withdrawn` CPI event to `EvmProxyCPIEvent`.
+- programs(evm-proxy): Added signed SetReferralCode intents, which register a referral code for the proxy account's Store User account, creating that account first if it is missing, with the submitter paying the rent of both accounts.
 - sdk(evm-proxy-intent): Added the SetReferralCode intent.
 - sdk(programs): Added Store's `USER_SEED` and `REFERRAL_CODE_SEED` to `constants`; the SDK's `pda` constants re-export them.
 - programs(evm-proxy): Added a singleton Config bound to one Store and a supplied genesis hash. Its administrator can update the full-width EVM chain allowlist and pause state, then hand over administration through proposal and acceptance or withdraw a pending proposal; effective changes emit CPI events.
