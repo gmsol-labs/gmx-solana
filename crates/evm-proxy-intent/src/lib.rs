@@ -1,11 +1,13 @@
 //! Canonical EIP-712 encoding and signature rules for EVM proxy intents.
 
 mod cancel;
+mod request_gt_buyback;
 mod set_referral_code;
 mod signature;
 mod withdraw;
 
 pub use cancel::Cancel;
+pub use request_gt_buyback::RequestGtBuyback;
 pub use set_referral_code::SetReferralCode;
 pub use signature::{evm_address, recover_signer, EvmAddress};
 pub use withdraw::Withdraw;
