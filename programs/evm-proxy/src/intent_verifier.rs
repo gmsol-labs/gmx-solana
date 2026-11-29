@@ -3,7 +3,7 @@ use gmsol_evm_proxy_intent::{
     digest, is_within_execution_window, recover_signer, ChainId, Domain, Intent,
 };
 
-use crate::{load_proxy, Config, Proxy, ProxyError, ID};
+use crate::{Config, Proxy, ProxyError, ID};
 
 /// Consume the proxy's next nonce with a signed intent after checking Config
 /// policy, the deadline and the EVM owner's signature.
@@ -15,10 +15,10 @@ pub(crate) fn consume(
     signature: [u8; 64],
     recovery_id: u8,
 ) -> Result<()> {
-    let owner = load_proxy(proxy)?.evm_address;
-    require!(!config.paused, ProxyError::Paused);
+    let owner = proxy.load()?.evm_address;
+    require!(!config.is_paused(), ProxyError::Paused);
     require!(
-        config.allowed_chain_ids.contains(&chain_id),
+        config.allowed_chains.get(&chain_id).is_some(),
         ProxyError::ChainNotAllowed
     );
     require!(
