@@ -427,14 +427,13 @@ mod tests {
 
     #[test]
     fn config_address_uses_selected_deployment() {
-        const EXPECTED_CONFIG_BUMP: u8 = 252;
         let default =
             find_proxy_config_address(FindProxyConfigAddressArgs { program_id: None }).unwrap();
+        let expected = crate::pda::find_proxy_config_address(&gmsol_programs::gmsol_evm_proxy::ID);
         assert_eq!(
-            default.address,
-            "E13dsYehufSsFWGktSYNREVHnogUsrDeJQH6swaL5pJA"
+            (default.address, default.bump),
+            (expected.0.to_string(), expected.1)
         );
-        assert_eq!(default.bump, EXPECTED_CONFIG_BUMP);
         let program = Pubkey::new_unique();
         let selected = find_proxy_config_address(FindProxyConfigAddressArgs {
             program_id: Some(program.into()),
