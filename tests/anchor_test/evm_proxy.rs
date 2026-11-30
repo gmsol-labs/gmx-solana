@@ -11,6 +11,7 @@ use gmsol_programs::{
     gmsol_store::accounts::{GtExchange, GtExchangeVault, ReferralCodeV2},
 };
 use gmsol_sdk::{
+    builders::evm_proxy::RequestGtBuybackHint,
     client::{
         ops::{
             evm_proxy::create_config_instruction, gt::current_time_window_index, EvmProxyOps,
@@ -1967,27 +1968,33 @@ impl GtBuybackFixture {
 
     /// Submit `intent` as `submission` describes, signed by its payer and
     /// each distinct Verifier.
-    fn submit<'a>(
+    async fn submit<'a>(
         &self,
         intent: RequestGtBuyback,
         (signature, recovery_id): ([u8; 64], u8),
         submission: Submission<'a>,
     ) -> eyre::Result<TransactionBuilder<'a, SignerRef>> {
-        let mut transaction = submission.payer.request_proxy_gt_buyback(
-            &self.domain.store,
-            &submission.gt_verifier.pubkey(),
-            &submission.sr_verifier.pubkey(),
-            &submission.vault,
-            self.domain.chain_id,
-            intent,
-            signature,
-            recovery_id,
-            submission.sr_sequence,
-            submission.quota_reference_slot,
-            submission.time_window_index,
-            DEFAULT_GT_VAULT_TIME_WINDOW,
-            submission.prepare_exchange_vault,
-        )?;
+        let hint = RequestGtBuybackHint::builder()
+            .gt_verifier(submission.gt_verifier.pubkey())
+            .sr_verifier(submission.sr_verifier.pubkey())
+            .vault(submission.vault)
+            .time_window_index(submission.time_window_index)
+            .time_window(DEFAULT_GT_VAULT_TIME_WINDOW)
+            .build();
+        let mut transaction = submission
+            .payer
+            .request_proxy_gt_buyback(
+                &self.domain.store,
+                self.domain.chain_id,
+                intent,
+                signature,
+                recovery_id,
+                submission.sr_sequence,
+                submission.quota_reference_slot,
+                submission.prepare_exchange_vault,
+                Some(hint),
+            )
+            .await?;
         let mut signers = vec![submission.payer.payer()];
         for signer in [submission.gt_verifier, submission.sr_verifier] {
             if !signers.contains(&signer.pubkey()) {
@@ -1998,13 +2005,13 @@ impl GtBuybackFixture {
         Ok(transaction)
     }
 
-    fn submit_signed<'a>(
+    async fn submit_signed<'a>(
         &self,
         intent: RequestGtBuyback,
         submission: Submission<'a>,
     ) -> eyre::Result<TransactionBuilder<'a, SignerRef>> {
         let signature = self.sign(&intent);
-        self.submit(intent, signature, submission)
+        self.submit(intent, signature, submission).await
     }
 
     fn vault_user(&self) -> Pubkey {
@@ -2156,7 +2163,7 @@ async fn gt_buyback_spends_the_signed_amount_into_the_window_exchange() -> eyre:
                 prepare_exchange_vault: true,
                 ..buyback.submission()
             };
-            let signature = send(buyback.submit_signed(first.clone(), submission)?).await?;
+            let signature = send(buyback.submit_signed(first.clone(), submission).await?).await?;
             let user = buyback.vault.user(&buyback.vault_user()).await?;
             assert_eq!(
                 (user.gt.amount, user.gt.allowance),
@@ -2183,7 +2190,7 @@ async fn gt_buyback_spends_the_signed_amount_into_the_window_exchange() -> eyre:
                 quota_reference_slot: u64::MAX,
                 ..buyback.submission()
             };
-            let signature = send(buyback.submit_signed(second.clone(), submission)?).await?;
+            let signature = send(buyback.submit_signed(second.clone(), submission).await?).await?;
             let exchange = buyback.read_exchange().await?;
             assert_eq!(
                 (exchange.amount, exchange.rent_receiver),
@@ -2199,6 +2206,44 @@ async fn gt_buyback_spends_the_signed_amount_into_the_window_exchange() -> eyre:
             );
             buyback
                 .assert_requested(signature, &second, submission)
+                .await?;
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn gt_buyback_reads_the_hint_from_the_chain() -> eyre::Result<()> {
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
+    let deployment = current_deployment().await?;
+    let _accounts = deployment.use_accounts().await?;
+    deployment
+        .with_evm_proxy_config(&[], async {
+            let buyback = GtBuybackFixture::new(deployment).await?;
+            let intent = buyback.intent(0, FIRST_AMOUNT, SEASON_ID).await?;
+            let (signature, recovery_id) = buyback.sign(&intent);
+            let submission = Submission {
+                prepare_exchange_vault: true,
+                ..buyback.submission()
+            };
+            let transaction = submission
+                .payer
+                .request_proxy_gt_buyback(
+                    &buyback.domain.store,
+                    buyback.domain.chain_id,
+                    intent.clone(),
+                    signature,
+                    recovery_id,
+                    submission.sr_sequence,
+                    submission.quota_reference_slot,
+                    submission.prepare_exchange_vault,
+                    None,
+                )
+                .await?
+                .signer(submission.sr_verifier);
+            let signature = send(transaction).await?;
+            buyback
+                .assert_requested(signature, &intent, submission)
                 .await?;
             Ok(())
         })
@@ -2266,7 +2311,8 @@ async fn gt_buyback_requires_the_recorded_verifiers_and_vault() -> eyre::Result<
             ] {
                 assert_anchor_error(
                     buyback
-                        .submit_signed(intent.clone(), submission)?
+                        .submit_signed(intent.clone(), submission)
+                        .await?
                         .send()
                         .await
                         .expect_err(reason),
@@ -2297,7 +2343,8 @@ async fn gt_buyback_fails_until_config_records_all_three() -> eyre::Result<()> {
                 client.clear_proxy_config_address(kind).send().await?;
                 assert_anchor_error(
                     buyback
-                        .submit_signed(intent.clone(), buyback.submission())?
+                        .submit_signed(intent.clone(), buyback.submission())
+                        .await?
                         .send()
                         .await
                         .expect_err("Config lacks a GT buyback address"),
@@ -2350,7 +2397,8 @@ async fn gt_buyback_rejects_zero_disallowed_and_unprepared_spends() -> eyre::Res
                         .submit_signed(
                             buyback.intent(0, amount, SEASON_ID).await?,
                             buyback.submission(),
-                        )?
+                        )
+                        .await?
                         .send()
                         .await
                         .expect_err(reason),
@@ -2384,7 +2432,8 @@ async fn gt_buyback_rejects_zero_disallowed_and_unprepared_spends() -> eyre::Res
                             time_window_index: previous_index,
                             ..buyback.submission()
                         },
-                    )?
+                    )
+                    .await?
                     .send()
                     .await
                     .expect_err("window without a GtExchangeVault"),
@@ -2404,7 +2453,8 @@ async fn gt_buyback_rejects_zero_disallowed_and_unprepared_spends() -> eyre::Res
                 let before = buyback.snapshot().await?;
                 assert_anchor_error(
                     buyback
-                        .submit_signed(intent.clone(), buyback.submission())?
+                        .submit_signed(intent.clone(), buyback.submission())
+                        .await?
                         .send()
                         .await
                         .expect_err(reason),
@@ -2433,7 +2483,8 @@ async fn gt_buyback_binds_signed_fields_and_shared_checks() -> eyre::Result<()> 
             client.set_proxy_paused(true).send().await?;
             assert_anchor_error(
                 buyback
-                    .submit_signed(intent.clone(), buyback.submission())?
+                    .submit_signed(intent.clone(), buyback.submission())
+                    .await?
                     .send()
                     .await
                     .expect_err("Config paused"),
@@ -2448,7 +2499,8 @@ async fn gt_buyback_binds_signed_fields_and_shared_checks() -> eyre::Result<()> 
                 .await?;
             assert_anchor_error(
                 buyback
-                    .submit_signed(intent.clone(), buyback.submission())?
+                    .submit_signed(intent.clone(), buyback.submission())
+                    .await?
                     .send()
                     .await
                     .expect_err("chain is not allowed"),
@@ -2499,7 +2551,8 @@ async fn gt_buyback_binds_signed_fields_and_shared_checks() -> eyre::Result<()> 
             ] {
                 assert_anchor_error(
                     buyback
-                        .submit(submitted, buyback.sign(&signed), buyback.submission())?
+                        .submit(submitted, buyback.sign(&signed), buyback.submission())
+                        .await?
                         .send()
                         .await
                         .expect_err(reason),

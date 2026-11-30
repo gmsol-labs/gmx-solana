@@ -1,7 +1,9 @@
 use anchor_spl::associated_token::get_associated_token_address_with_program_id;
 use gmsol_evm_proxy_intent::ChainId;
 use gmsol_programs::gmsol_evm_proxy::client::{accounts, args};
-use gmsol_solana_utils::{AtomicGroup, IntoAtomicGroup, Program, ProgramExt};
+use gmsol_solana_utils::{
+    client_traits::FromRpcClientWith, AtomicGroup, IntoAtomicGroup, Program, ProgramExt,
+};
 use solana_sdk::{pubkey::Pubkey, system_program};
 use typed_builder::TypedBuilder;
 
@@ -246,15 +248,6 @@ pub struct RequestGtBuyback {
     /// Transaction fee payer and rent payer of a GtExchange the request creates.
     #[builder(setter(into))]
     pub payer: StringPubkey,
-    /// GT Verifier recorded in Config.
-    #[builder(setter(into))]
-    pub gt_verifier: StringPubkey,
-    /// SR Verifier recorded in Config.
-    #[builder(setter(into))]
-    pub sr_verifier: StringPubkey,
-    /// The Vault, the GT owner Config records.
-    #[builder(setter(into))]
-    pub vault: StringPubkey,
     /// EVM chain the intent is signed for.
     pub chain_id: ChainId,
     /// Signed RequestGtBuyback fields.
@@ -267,40 +260,57 @@ pub struct RequestGtBuyback {
     pub sr_sequence: u64,
     /// Slot the quota was computed at.
     pub quota_reference_slot: u64,
-    /// Index of the GT exchange time window.
-    pub time_window_index: i64,
-    /// Length of the GT exchange time window in seconds.
-    pub time_window: u32,
     /// Prepend Store's `prepare_gt_exchange_vault` for the window.
     #[builder(default)]
     pub prepare_exchange_vault: bool,
 }
 
-impl IntoAtomicGroup for RequestGtBuyback {
-    type Hint = ();
+/// Hint for [`RequestGtBuyback`].
+#[cfg_attr(js, derive(tsify_next::Tsify))]
+#[cfg_attr(js, tsify(from_wasm_abi))]
+#[cfg_attr(serde, derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, TypedBuilder)]
+pub struct RequestGtBuybackHint {
+    /// GT Verifier recorded in Config.
+    #[builder(setter(into))]
+    pub gt_verifier: StringPubkey,
+    /// SR Verifier recorded in Config.
+    #[builder(setter(into))]
+    pub sr_verifier: StringPubkey,
+    /// The Vault, the GT owner Config records.
+    #[builder(setter(into))]
+    pub vault: StringPubkey,
+    /// Index of the GT exchange time window.
+    pub time_window_index: i64,
+    /// Length of the GT exchange time window in seconds.
+    pub time_window: u32,
+}
 
-    fn into_atomic_group(self, _hint: &Self::Hint) -> gmsol_solana_utils::Result<AtomicGroup> {
+impl IntoAtomicGroup for RequestGtBuyback {
+    type Hint = RequestGtBuybackHint;
+
+    fn into_atomic_group(self, hint: &Self::Hint) -> gmsol_solana_utils::Result<AtomicGroup> {
         use gmsol_programs::gmsol_store::client::{accounts as store_accounts, args as store_args};
 
         let payer = self.payer.0;
-        let gt_verifier = self.gt_verifier.0;
-        let sr_verifier = self.sr_verifier.0;
-        let vault = self.vault.0;
+        let gt_verifier = hint.gt_verifier.0;
+        let sr_verifier = hint.sr_verifier.0;
+        let vault = hint.vault.0;
         let program_id = *self.program.id;
         let intent = self.intent;
         let store = self.store_program.store.0;
         let store_program_id = self.store_program.id.0;
         let exchange_vault = crate::pda::find_gt_exchange_vault_address(
             &store,
-            self.time_window_index,
-            self.time_window,
+            hint.time_window_index,
+            hint.time_window,
             &store_program_id,
         )
         .0;
         let prepare = self.prepare_exchange_vault.then(|| {
             self.store_program
                 .anchor_instruction(store_args::PrepareGtExchangeVault {
-                    time_window_index: self.time_window_index,
+                    time_window_index: hint.time_window_index,
                 })
                 .anchor_accounts(
                     store_accounts::PrepareGtExchangeVault {
@@ -360,5 +370,56 @@ impl IntoAtomicGroup for RequestGtBuyback {
             AtomicGroup::with_instructions(&payer, prepare.into_iter().chain(Some(request)));
         group.add_signer(&gt_verifier).add_signer(&sr_verifier);
         Ok(group)
+    }
+}
+
+impl FromRpcClientWith<RequestGtBuyback> for RequestGtBuybackHint {
+    async fn from_rpc_client_with<'a>(
+        builder: &'a RequestGtBuyback,
+        client: &'a impl gmsol_solana_utils::client_traits::RpcClient,
+    ) -> gmsol_solana_utils::Result<Self> {
+        use crate::{
+            programs::{gmsol_evm_proxy::accounts::Config, gmsol_store::accounts::Store},
+            utils::zero_copy::ZeroCopy,
+        };
+        use gmsol_solana_utils::{client_traits::RpcClientExt, Error};
+        use solana_sdk::{account::from_account, clock::Clock, sysvar};
+
+        let config = client
+            .get_anchor_account::<ZeroCopy<Config>>(
+                &crate::pda::find_proxy_config_address(&builder.program.id).0,
+                Default::default(),
+            )
+            .await?
+            .0;
+        let recorded = |address: Option<&Pubkey>, name: &str| {
+            address
+                .copied()
+                .ok_or_else(|| Error::custom(format!("Config records no {name}")))
+        };
+        let store = client
+            .get_anchor_account::<ZeroCopy<Store>>(&builder.store_program.store, Default::default())
+            .await?
+            .0;
+        let time_window = store.gt.exchange_time_window;
+        if time_window == 0 {
+            return Err(Error::custom("Store's GT exchange time window is zero"));
+        }
+        let clock = client
+            .get_optional_account_with_slot(&sysvar::clock::ID, Default::default())
+            .await?
+            .into_value()
+            .and_then(|account| from_account::<Clock, _>(&account))
+            .ok_or_else(|| Error::custom("cannot read the Clock sysvar"))?;
+        Ok(Self {
+            gt_verifier: recorded(config.gt_verifier(), "GT Verifier")?.into(),
+            sr_verifier: recorded(config.sr_verifier(), "SR Verifier")?.into(),
+            vault: recorded(config.vault(), "Vault")?.into(),
+            time_window_index: gmsol_utils::gt::get_time_window_index(
+                clock.unix_timestamp,
+                time_window.into(),
+            ),
+            time_window,
+        })
     }
 }

@@ -8,14 +8,19 @@ use gmsol_programs::gmsol_evm_proxy::{
     client::{accounts, args},
     types::ConfigAddressKind,
 };
-use gmsol_solana_utils::{transaction_builder::TransactionBuilder, IntoAtomicGroup, ProgramExt};
+use gmsol_solana_utils::{
+    client_traits::FromRpcClientWith, transaction_builder::TransactionBuilder, IntoAtomicGroup,
+    ProgramExt,
+};
 use solana_sdk::{
     bpf_loader_upgradeable, instruction::Instruction, pubkey::Pubkey, signature::Signature,
     signer::Signer, system_program,
 };
 
 use crate::{
-    builders::evm_proxy::{Cancel, EvmProxyProgram, RequestGtBuyback, SetReferralCode, Withdraw},
+    builders::evm_proxy::{
+        Cancel, EvmProxyProgram, RequestGtBuyback, RequestGtBuybackHint, SetReferralCode, Withdraw,
+    },
     pda::find_proxy_config_address,
     Client,
 };
@@ -268,23 +273,20 @@ pub trait EvmProxyOps<C> {
 
     /// Submit a Verifier-signed RequestGtBuyback for `store` with this client's
     /// payer as fee and rent payer; the caller adds the Verifiers' signers.
+    /// Without `hint`, it is read from the chain.
     #[allow(clippy::too_many_arguments)]
     fn request_proxy_gt_buyback(
         &self,
         store: &Pubkey,
-        gt_verifier: &Pubkey,
-        sr_verifier: &Pubkey,
-        vault: &Pubkey,
         chain_id: ChainId,
         intent: gmsol_evm_proxy_intent::RequestGtBuyback,
         signature: [u8; 64],
         recovery_id: u8,
         sr_sequence: u64,
         quota_reference_slot: u64,
-        time_window_index: i64,
-        time_window: u32,
         prepare_exchange_vault: bool,
-    ) -> crate::Result<TransactionBuilder<'_, C>>;
+        hint: Option<RequestGtBuybackHint>,
+    ) -> impl Future<Output = crate::Result<TransactionBuilder<'_, C>>>;
 
     /// Change allowlist membership as this client's payer.
     fn set_proxy_chain_allowed(
@@ -428,40 +430,35 @@ impl<C: Deref<Target = impl Signer> + Clone> EvmProxyOps<C> for Client<C> {
         Ok(self.store_transaction().pre_atomic_group(ag, true))
     }
 
-    fn request_proxy_gt_buyback(
+    async fn request_proxy_gt_buyback(
         &self,
         store: &Pubkey,
-        gt_verifier: &Pubkey,
-        sr_verifier: &Pubkey,
-        vault: &Pubkey,
         chain_id: ChainId,
         intent: gmsol_evm_proxy_intent::RequestGtBuyback,
         signature: [u8; 64],
         recovery_id: u8,
         sr_sequence: u64,
         quota_reference_slot: u64,
-        time_window_index: i64,
-        time_window: u32,
         prepare_exchange_vault: bool,
+        hint: Option<RequestGtBuybackHint>,
     ) -> crate::Result<TransactionBuilder<'_, C>> {
-        let ag = RequestGtBuyback::builder()
+        let ix = RequestGtBuyback::builder()
             .program(self.evm_proxy_program_for_builders().clone())
             .store_program(self.store_program_for_builders(store))
             .payer(self.payer())
-            .gt_verifier(*gt_verifier)
-            .sr_verifier(*sr_verifier)
-            .vault(*vault)
             .chain_id(chain_id)
             .intent(intent)
             .signature(signature)
             .recovery_id(recovery_id)
             .sr_sequence(sr_sequence)
             .quota_reference_slot(quota_reference_slot)
-            .time_window_index(time_window_index)
-            .time_window(time_window)
             .prepare_exchange_vault(prepare_exchange_vault)
-            .build()
-            .into_atomic_group(&())?;
+            .build();
+        let hint = match hint {
+            Some(hint) => hint,
+            None => RequestGtBuybackHint::from_rpc_client_with(&ix, self.rpc()).await?,
+        };
+        let ag = ix.into_atomic_group(&hint)?;
         Ok(self.store_transaction().pre_atomic_group(ag, true))
     }
 
@@ -873,15 +870,19 @@ mod tests {
         let gt_verifier = Pubkey::new_unique();
         let sr_verifier = Pubkey::new_unique();
         let vault = Pubkey::new_unique();
+        let hint = RequestGtBuybackHint::builder()
+            .gt_verifier(gt_verifier)
+            .sr_verifier(sr_verifier)
+            .vault(vault)
+            .time_window_index(TIME_WINDOW_INDEX)
+            .time_window(TIME_WINDOW)
+            .build();
         let season_id = "s".repeat(SIZE_CHECK_SEASON_ID_LEN);
         let build = |prepare_exchange_vault| {
             RequestGtBuyback::builder()
                 .program(EvmProxyProgram::from(program))
                 .store_program(store_program.clone())
                 .payer(payer)
-                .gt_verifier(gt_verifier)
-                .sr_verifier(sr_verifier)
-                .vault(vault)
                 .chain_id(CHAIN_ID)
                 .intent(gmsol_evm_proxy_intent::RequestGtBuyback {
                     proxy_account: Pubkey::new_unique(),
@@ -894,11 +895,9 @@ mod tests {
                 .recovery_id(0)
                 .sr_sequence(0)
                 .quota_reference_slot(0)
-                .time_window_index(TIME_WINDOW_INDEX)
-                .time_window(TIME_WINDOW)
                 .prepare_exchange_vault(prepare_exchange_vault)
                 .build()
-                .into_atomic_group(&())
+                .into_atomic_group(&hint)
                 .unwrap()
         };
         let group = build(true);

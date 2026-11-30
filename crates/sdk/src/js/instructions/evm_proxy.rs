@@ -1,7 +1,7 @@
 use super::{TransactionGroup, TransactionGroupOptions};
 use crate::{
     builders::{
-        evm_proxy::{Cancel, RequestGtBuyback, SetReferralCode, Withdraw},
+        evm_proxy::{Cancel, RequestGtBuyback, RequestGtBuybackHint, SetReferralCode, Withdraw},
         StoreProgram,
     },
     js::evm_proxy::{
@@ -232,25 +232,29 @@ pub fn build_evm_proxy_request_gt_buyback_transaction(
     let program = args.intent.common.program();
     let intent = args.intent.request_gt_buyback(&program)?;
     let (signature, recovery_id) = split_evm_signature(&args.signature)?;
-    let time_window_index = exchange_window_index(args.unix_timestamp, args.gt_time_window)?;
+    let hint = RequestGtBuybackHint::builder()
+        .gt_verifier(args.gt_verifier)
+        .sr_verifier(args.sr_verifier)
+        .vault(args.vault)
+        .time_window_index(exchange_window_index(
+            args.unix_timestamp,
+            args.gt_time_window,
+        )?)
+        .time_window(args.gt_time_window)
+        .build();
     let request_gt_buyback = RequestGtBuyback::builder()
         .program(program)
         .store_program(args.store_program.unwrap_or_default())
         .payer(args.payer)
-        .gt_verifier(args.gt_verifier)
-        .sr_verifier(args.sr_verifier)
-        .vault(args.vault)
         .chain_id(u64_word(args.intent.common.chain_id))
         .intent(intent)
         .signature(signature)
         .recovery_id(recovery_id)
         .sr_sequence(args.sr_sequence)
         .quota_reference_slot(args.quota_reference_slot)
-        .time_window_index(time_window_index)
-        .time_window(args.gt_time_window)
         .prepare_exchange_vault(args.prepare_exchange_vault)
         .build()
-        .into_atomic_group(&())?;
+        .into_atomic_group(&hint)?;
     let mut group = args.transaction_group.build();
     TransactionGroup::new(
         group.add(request_gt_buyback)?.optimize(false),
