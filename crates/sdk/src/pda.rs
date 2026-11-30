@@ -645,6 +645,14 @@ pub fn find_proxy_address(evm_address: &EvmAddressBytes, program_id: &Pubkey) ->
     Pubkey::find_program_address(&[PROXY_SEED, evm_address], program_id)
 }
 
+/// Find the singleton PDA that spends the Vault's GT through the proxy program.
+#[cfg(feature = "evm-proxy")]
+pub fn find_gt_spender_address(program_id: &Pubkey) -> (Pubkey, u8) {
+    use gmsol_programs::gmsol_evm_proxy::constants::GT_SPENDER_SEED;
+
+    Pubkey::find_program_address(&[GT_SPENDER_SEED], program_id)
+}
+
 #[cfg(all(test, feature = "evm-proxy"))]
 mod proxy_tests {
     use super::*;

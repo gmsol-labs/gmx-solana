@@ -133,7 +133,7 @@ pub mod programs {
         use gmsol_programs::gmsol_evm_proxy::events::{
             ConfigAddressChanged, ConfigAdminAccepted, ConfigAdminProposalCancelled,
             ConfigAdminProposed, ConfigChainAllowedChanged, ConfigCreated, ConfigPauseChanged,
-            IntentConsumed, ReferralCodeSet, Withdrawn,
+            GtBuybackRequested, IntentConsumed, ReferralCodeSet, Withdrawn,
         };
 
         impl_decode_for_cpi_event!(ConfigCreated);
@@ -146,6 +146,7 @@ pub mod programs {
         impl_decode_for_cpi_event!(IntentConsumed);
         impl_decode_for_cpi_event!(Withdrawn);
         impl_decode_for_cpi_event!(ReferralCodeSet);
+        impl_decode_for_cpi_event!(GtBuybackRequested);
 
         untagged!(
             EvmProxyCPIEvent,
@@ -160,6 +161,7 @@ pub mod programs {
                 IntentConsumed,
                 Withdrawn,
                 ReferralCodeSet,
+                GtBuybackRequested,
                 UnknownOwnedData
             ]
         );

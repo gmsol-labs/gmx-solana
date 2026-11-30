@@ -6,8 +6,8 @@ use alloy_primitives::{keccak256, B256, U256};
 use alloy_sol_types::{Eip712Domain, SolStruct};
 use anchor_lang::{prelude::Pubkey, solana_program::keccak};
 use gmsol_evm_proxy_intent::{
-    digest, referral_code_string, u64_word, Cancel, Domain, Intent, SetReferralCode, Withdraw,
-    DOMAIN_TYPE, REFERRAL_CODE_LEN,
+    digest, referral_code_string, u64_word, Cancel, Domain, Intent, RequestGtBuyback,
+    SetReferralCode, Withdraw, DOMAIN_TYPE, REFERRAL_CODE_LEN,
 };
 use serde_json::Value;
 
@@ -32,6 +32,14 @@ mod reference {
         struct SetReferralCode {
             bytes32 proxyAccount;
             string code;
+            uint64 nonce;
+            uint64 deadline;
+        }
+
+        struct RequestGtBuyback {
+            bytes32 proxyAccount;
+            uint64 amount;
+            string seasonId;
             uint64 nonce;
             uint64 deadline;
         }
@@ -88,10 +96,19 @@ fn reference_set_referral_code(intent: &SetReferralCode) -> reference::SetReferr
     }
 }
 
-fn case(
-    bytes: impl Fn(&str) -> [u8; 32],
-    number: impl Fn(&str) -> u64,
-) -> (Domain, Cancel, Withdraw, SetReferralCode) {
+fn reference_request_gt_buyback(intent: &RequestGtBuyback) -> reference::RequestGtBuyback {
+    reference::RequestGtBuyback {
+        proxyAccount: B256::from(intent.proxy_account.to_bytes()),
+        amount: intent.amount,
+        seasonId: intent.season_id.clone(),
+        nonce: intent.nonce,
+        deadline: intent.deadline,
+    }
+}
+
+type Case = (Domain, Cancel, Withdraw, SetReferralCode, RequestGtBuyback);
+
+fn case(bytes: impl Fn(&str) -> [u8; 32], number: impl Fn(&str) -> u64, season_id: String) -> Case {
     let domain = Domain {
         program: Pubkey::new_from_array(bytes("program")),
         store: Pubkey::new_from_array(bytes("store")),
@@ -118,20 +135,38 @@ fn case(
         nonce: cancel.nonce,
         deadline: cancel.deadline,
     };
-    (domain, cancel, withdraw, set_referral_code)
+    let request_gt_buyback = RequestGtBuyback {
+        proxy_account: cancel.proxy_account,
+        amount: number("amount"),
+        season_id,
+        nonce: cancel.nonce,
+        deadline: cancel.deadline,
+    };
+    (
+        domain,
+        cancel,
+        withdraw,
+        set_referral_code,
+        request_gt_buyback,
+    )
 }
 
-fn cases() -> Vec<(Domain, Cancel, Withdraw, SetReferralCode)> {
-    let boundaries =
-        [(0, 0), (u8::MAX, u64::MAX)].map(|(byte, number)| case(|_| [byte; 32], |_| number));
+fn cases() -> Vec<Case> {
+    let boundaries = [
+        (0, 0, String::new()),
+        (u8::MAX, u64::MAX, "é".repeat(u8::MAX as usize)),
+    ]
+    .map(|(byte, number, season_id)| case(|_| [byte; 32], |_| number, season_id));
     let random = (0..RANDOM_CASES).map(|index| {
         let bytes = move |field: &str| keccak::hash(format!("{field}/{index}").as_bytes()).0;
-        case(bytes, move |field| {
-            u64::from_be_bytes(bytes(field)[..8].try_into().unwrap())
-        })
+        case(
+            bytes,
+            move |field| u64::from_be_bytes(bytes(field)[..8].try_into().unwrap()),
+            hex::encode(bytes("season_id")),
+        )
     });
     let leading_zero = {
-        let mut case = case(|_| [1; 32], |_| 1);
+        let mut case = case(|_| [1; 32], |_| 1, String::new());
         case.3.code = LEADING_ZERO_CODE;
         case
     };
@@ -144,13 +179,17 @@ fn cases() -> Vec<(Domain, Cancel, Withdraw, SetReferralCode)> {
 
 #[test]
 fn type_strings_match_alloy() {
-    let (domain, ..) = case(|_| [0; 32], |_| 0);
+    let (domain, ..) = case(|_| [0; 32], |_| 0, String::new());
     assert_eq!(DOMAIN_TYPE, reference_domain(&domain).encode_type());
     assert_eq!(Cancel::TYPE, reference::Cancel::eip712_encode_type());
     assert_eq!(Withdraw::TYPE, reference::Withdraw::eip712_encode_type());
     assert_eq!(
         SetReferralCode::TYPE,
         reference::SetReferralCode::eip712_encode_type()
+    );
+    assert_eq!(
+        RequestGtBuyback::TYPE,
+        reference::RequestGtBuyback::eip712_encode_type()
     );
 }
 
@@ -173,7 +212,7 @@ fn cancel_encoding_matches_alloy() {
 
 #[test]
 fn withdraw_encoding_matches_alloy() {
-    for (domain, _, withdraw, _) in cases() {
+    for (domain, _, withdraw, ..) in cases() {
         let reference_withdraw = reference_withdraw(&withdraw);
         assert_eq!(
             withdraw.struct_hash(),
@@ -190,7 +229,7 @@ fn withdraw_encoding_matches_alloy() {
 
 #[test]
 fn set_referral_code_encoding_matches_alloy() {
-    for (domain, _, _, set_referral_code) in cases() {
+    for (domain, _, _, set_referral_code, _) in cases() {
         let reference_set_referral_code = reference_set_referral_code(&set_referral_code);
         assert_eq!(
             set_referral_code.struct_hash(),
@@ -199,6 +238,23 @@ fn set_referral_code_encoding_matches_alloy() {
         assert_eq!(
             digest(&domain, &set_referral_code),
             reference_set_referral_code
+                .eip712_signing_hash(&reference_domain(&domain))
+                .0
+        );
+    }
+}
+
+#[test]
+fn request_gt_buyback_encoding_matches_alloy() {
+    for (domain, .., request_gt_buyback) in cases() {
+        let reference_request_gt_buyback = reference_request_gt_buyback(&request_gt_buyback);
+        assert_eq!(
+            request_gt_buyback.struct_hash(),
+            reference_request_gt_buyback.eip712_hash_struct().0
+        );
+        assert_eq!(
+            digest(&domain, &request_gt_buyback),
+            reference_request_gt_buyback
                 .eip712_signing_hash(&reference_domain(&domain))
                 .0
         );
@@ -310,6 +366,41 @@ fn shared_set_referral_code_vector_matches_the_crate_and_alloy() {
     assert_eq!(digest(&domain, &set_referral_code), expected);
     assert_eq!(
         reference_set_referral_code(&set_referral_code)
+            .eip712_signing_hash(&reference_domain(&domain))
+            .0,
+        expected
+    );
+}
+
+#[test]
+fn shared_request_gt_buyback_vector_matches_the_crate_and_alloy() {
+    let vector: Value =
+        serde_json::from_str(include_str!("../fixtures/request_gt_buyback.json")).unwrap();
+    let pubkey = |key: &str| Pubkey::from_str(vector[key].as_str().unwrap()).unwrap();
+    let number = |key: &str| vector[key].as_str().unwrap().parse::<u64>().unwrap();
+    let bytes = |key: &str| -> [u8; 32] {
+        hex::decode(vector[key].as_str().unwrap().strip_prefix("0x").unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap()
+    };
+    let domain = Domain {
+        program: pubkey("program"),
+        store: pubkey("store"),
+        genesis_hash: bytes("genesisHash"),
+        chain_id: u64_word(number("chainId")),
+    };
+    let request_gt_buyback = RequestGtBuyback {
+        proxy_account: pubkey("proxyAccount"),
+        amount: number("amount"),
+        season_id: vector["seasonId"].as_str().unwrap().to_string(),
+        nonce: number("nonce"),
+        deadline: number("deadline"),
+    };
+    let expected = bytes("digest");
+    assert_eq!(digest(&domain, &request_gt_buyback), expected);
+    assert_eq!(
+        reference_request_gt_buyback(&request_gt_buyback)
             .eip712_signing_hash(&reference_domain(&domain))
             .0,
         expected

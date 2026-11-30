@@ -601,6 +601,365 @@
       ]
     },
     {
+      "name": "request_gt_buyback",
+      "docs": [
+        "Spend an amount of the Vault's GT from the proxy's GT quota into GT",
+        "Buyback, as the EVM owner signed it and the GT Verifier and the SR",
+        "Verifier co-signed it.",
+        "",
+        "# Accounts",
+        "*[See the documentation for the accounts.](RequestGtBuyback).*",
+        "",
+        "# Arguments",
+        "- `chain_id`: The full-width EVM chain ID the intent is signed for.",
+        "- `amount`: The Vault GT to spend, in GT's smallest unit.",
+        "- `season_id`: The season id the GT is spent for.",
+        "- `nonce`: The proxy's next nonce.",
+        "- `deadline`: The latest Unix timestamp at which the intent executes.",
+        "- `signature`: The compact ECDSA signature over the RequestGtBuyback digest.",
+        "- `recovery_id`: The recovery ID of the signature, zero or one.",
+        "- `sr_sequence`: The proxy account's next SR sequence.",
+        "- `quota_reference_slot`: The quota reference slot.",
+        "",
+        "# Note",
+        "The program rebuilds the digest from `chain_id`, `amount`, `season_id`,",
+        "`nonce`, `deadline`, the proxy account and Config, so the signature",
+        "binds each of them.",
+        "",
+        "`sr_sequence`, `quota_reference_slot`, the payer and the window come",
+        "from the Verifiers' transaction and are not signed by the EVM owner. The",
+        "payer pays the rent of a GtExchange this request creates and becomes its",
+        "rent receiver.",
+        "",
+        "Each spend is on chain as an SR (sell request) under the proxy account. A",
+        "CR (claim request) is GT Buyback's payout for an SR.",
+        "",
+        "The program assumes:",
+        "",
+        "- GT Verifier: no EVM address spends beyond its GT quota; where one",
+        "does, it is the GT Verifier's responsibility and is resolved through",
+        "governance. The GT Verifier takes GT quota from finalized GMX-EVM",
+        "indexer data, which never decreases; co-signs only an amount within",
+        "the EVM address's GT quota, less the proxy account's `gt_quota_spent`",
+        "and the amounts of its signed transactions that are neither finalized",
+        "nor past their deadline; and fills in the proxy account's next SR",
+        "sequence and a quota reference slot.",
+        "- SR Verifier: every spend lands as an authoritative SR; where one does",
+        "not, it is the SR Verifier's responsibility and is resolved through",
+        "governance. The SR Verifier co-signs only after checking the season",
+        "id, the sell quota, the SR sequence and the quota reference slot",
+        "against the indexer, and keeps at most one pending SR per proxy",
+        "account and season.",
+        "",
+        "Either way, the Vault GT spent stays within the Vault's allowance, and a",
+        "spend whose SR is non-authoritative still counts in `gt_quota_spent` and",
+        "earns no CR. By setting the spender PDA as its GT delegate, the Vault",
+        "accepts these risks.",
+        "",
+        "# Errors",
+        "- Anchor account validation, account borrowing or Clock access fails.",
+        "- [`ProxyError::InvalidConfigVersion`] for an unsupported Config layout version.",
+        "- [`ProxyError::GtBuybackNotConfigured`] when the GT Verifier, the SR",
+        "Verifier or the Vault is unset in Config.",
+        "- [`ProxyError::NotGtVerifier`] or [`ProxyError::NotSrVerifier`] for a",
+        "Verifier signer other than the one recorded in Config.",
+        "- [`ProxyError::VaultMismatch`] for a Vault account other than the one",
+        "recorded in Config.",
+        "- [`ProxyError::InvalidProxy`] for an unsupported stored layout version.",
+        "- [`ProxyError::EmptyGtBuyback`] for a zero amount.",
+        "- [`ProxyError::Paused`] while Config is paused.",
+        "- [`ProxyError::ChainNotAllowed`] when the chain ID is not allowed.",
+        "- [`ProxyError::InvalidDeadline`] for a negative Clock timestamp or a",
+        "deadline outside the inclusive window from now through now plus",
+        "[`EXECUTION_WINDOW_SECONDS`](gmsol_evm_proxy_intent::EXECUTION_WINDOW_SECONDS).",
+        "- [`ProxyError::InvalidSignature`] for an invalid recovery ID, zero or",
+        "high `s`, failed recovery or a recovered address differing from the EVM owner.",
+        "- [`ProxyError::InvalidIntentNonce`] when a verified intent's nonce is not next.",
+        "- [`ProxyError::NonceExhausted`] when the verified matching nonce is u64::MAX.",
+        "- [`ProxyError::GtQuotaSpentOverflow`] when the proxy's GT quota spent",
+        "would overflow.",
+        "- Store rejects a cleared or replaced GT delegate with `PermissionDenied`,",
+        "an allowance below the amount or a GtExchangeVault outside the current",
+        "window with `InvalidArgument`, and a Vault balance below the amount",
+        "with `NotEnoughTokenAmount`.",
+        "- Anchor's `AccountOwnedByWrongProgram`, raised through Store, when the",
+        "current window has no GtExchangeVault (Store's",
+        "`prepare_gt_exchange_vault` was not run for it).",
+        "- Store's `PreconditionsAreNotMet` when the current window's",
+        "GtExchangeVault is already confirmed or Store's GT is not initialized.",
+        "- CPI event emission fails if its supplied accounts are invalid."
+      ],
+      "discriminator": [
+        189,
+        214,
+        201,
+        183,
+        164,
+        115,
+        88,
+        155
+      ],
+      "accounts": [
+        {
+          "name": "gt_verifier",
+          "docs": [
+            "GT Verifier recorded in Config, co-signing the spend."
+          ],
+          "signer": true
+        },
+        {
+          "name": "sr_verifier",
+          "docs": [
+            "SR Verifier recorded in Config, co-signing the spend."
+          ],
+          "signer": true
+        },
+        {
+          "name": "payer",
+          "docs": [
+            "Pays the rent of a GtExchange this request creates and becomes its rent",
+            "receiver."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "docs": [
+            "Singleton policy, immutable domain fields and the GT buyback addresses."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "proxy",
+          "docs": [
+            "Permanent proxy identified by its own stored address and bump."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  120,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "proxy"
+              }
+            ]
+          }
+        },
+        {
+          "name": "gt_spender",
+          "docs": [
+            "Singleton PDA that spends the Vault's GT as its GT delegate."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  116,
+                  95,
+                  115,
+                  112,
+                  101,
+                  110,
+                  100,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "docs": [
+            "GT owner of the GMX GT Vault, whose GT is spent."
+          ]
+        },
+        {
+          "name": "store",
+          "docs": [
+            "Store bound to this deployment for its lifetime."
+          ],
+          "writable": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "vault_user",
+          "docs": [
+            "Vault's Store User account."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  117,
+                  115,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "store"
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ],
+            "program": {
+              "kind": "account",
+              "path": "store_program"
+            }
+          }
+        },
+        {
+          "name": "exchange_vault",
+          "docs": [
+            "GtExchangeVault of the current window."
+          ],
+          "writable": true
+        },
+        {
+          "name": "exchange",
+          "docs": [
+            "Vault's GtExchange in the GtExchangeVault, created by Store if it is",
+            "missing."
+          ],
+          "writable": true
+        },
+        {
+          "name": "store_program",
+          "docs": [
+            "Store program."
+          ],
+          "address": "Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo"
+        },
+        {
+          "name": "store_event_authority",
+          "docs": [
+            "Store's event authority."
+          ]
+        },
+        {
+          "name": "system_program",
+          "docs": [
+            "System program used to create the GtExchange."
+          ],
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "event_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "chain_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        },
+        {
+          "name": "season_id",
+          "type": "string"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "deadline",
+          "type": "u64"
+        },
+        {
+          "name": "signature",
+          "type": {
+            "array": [
+              "u8",
+              64
+            ]
+          }
+        },
+        {
+          "name": "recovery_id",
+          "type": "u8"
+        },
+        {
+          "name": "sr_sequence",
+          "type": "u64"
+        },
+        {
+          "name": "quota_reference_slot",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "set_chain_allowed",
       "docs": [
         "Change whether one full-width EIP-155 chain ID is allowed.",
@@ -1770,6 +2129,19 @@
       ]
     },
     {
+      "name": "GtBuybackRequested",
+      "discriminator": [
+        138,
+        4,
+        2,
+        173,
+        157,
+        65,
+        203,
+        211
+      ]
+    },
+    {
       "name": "IntentConsumed",
       "discriminator": [
         142,
@@ -1899,6 +2271,36 @@
       "code": 6017,
       "name": "VerifiersNotDistinct",
       "msg": "GT Verifier and SR Verifier must differ"
+    },
+    {
+      "code": 6018,
+      "name": "GtBuybackNotConfigured",
+      "msg": "GT buyback is not configured"
+    },
+    {
+      "code": 6019,
+      "name": "NotGtVerifier",
+      "msg": "Signer is not the GT Verifier"
+    },
+    {
+      "code": 6020,
+      "name": "NotSrVerifier",
+      "msg": "Signer is not the SR Verifier"
+    },
+    {
+      "code": 6021,
+      "name": "VaultMismatch",
+      "msg": "Account is not the Vault"
+    },
+    {
+      "code": 6022,
+      "name": "EmptyGtBuyback",
+      "msg": "GT buyback amount is zero"
+    },
+    {
+      "code": 6023,
+      "name": "GtQuotaSpentOverflow",
+      "msg": "GT quota spent overflows"
     }
   ],
   "types": [
@@ -2634,6 +3036,92 @@
       }
     },
     {
+      "name": "GtBuybackRequested",
+      "docs": [
+        "GT buyback spend by a successful RequestGtBuyback intent."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "proxy",
+            "docs": [
+              "Proxy whose GT quota was spent."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "evm_address",
+            "docs": [
+              "EVM address that owns the proxy."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                20
+              ]
+            }
+          },
+          {
+            "name": "nonce",
+            "docs": [
+              "Nonce consumed by this instruction."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "amount",
+            "docs": [
+              "Vault GT spent."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "season_id",
+            "docs": [
+              "Season id, as signed."
+            ],
+            "type": "string"
+          },
+          {
+            "name": "sr_sequence",
+            "docs": [
+              "SR sequence, as the Verifiers filled it in."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "quota_reference_slot",
+            "docs": [
+              "Quota reference slot, as the Verifiers filled it in."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "exchange_vault",
+            "docs": [
+              "GtExchangeVault of the window."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "gt_verifier",
+            "docs": [
+              "GT Verifier that signed."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "sr_verifier",
+            "docs": [
+              "SR Verifier that signed."
+            ],
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
       "name": "GtState",
       "serialization": "bytemuck",
       "repr": {
@@ -2821,6 +3309,9 @@
           },
           {
             "name": "SetReferralCode"
+          },
+          {
+            "name": "RequestGtBuyback"
           }
         ]
       }
@@ -3033,6 +3524,13 @@
             "type": "u64"
           },
           {
+            "name": "gt_quota_spent",
+            "docs": [
+              "Total Vault GT spent through this proxy by RequestGtBuyback, initially zero."
+            ],
+            "type": "u64"
+          },
+          {
             "name": "reserved",
             "docs": [
               "Future fields take bytes from this region without reallocating the account."
@@ -3040,7 +3538,7 @@
             "type": {
               "array": [
                 "u8",
-                248
+                240
               ]
             }
           }
@@ -3477,6 +3975,14 @@
       ],
       "type": "u8",
       "value": "1"
+    },
+    {
+      "name": "GT_SPENDER_SEED",
+      "docs": [
+        "Seed of the singleton PDA that spends the Vault's GT as its GT delegate."
+      ],
+      "type": "bytes",
+      "value": "[103, 116, 95, 115, 112, 101, 110, 100, 101, 114]"
     },
     {
       "name": "MAX_ALLOWED_CHAINS",
