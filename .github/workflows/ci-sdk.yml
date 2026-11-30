@@ -194,3 +194,7 @@ jobs:
         run: npm run test:node
         env:
           RUSTFLAGS: "" # remove -Dwarnings, as in the test job
+      - name: "cargo test --features js --lib js::"
+        run: "cargo test --features js --lib js::"
+        env:
+          RUSTFLAGS: "" # remove -Dwarnings, as in the test job
