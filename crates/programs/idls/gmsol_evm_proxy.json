@@ -1,5 +1,5 @@
 {
-  "address": "Dodg22E8BxfCtYBzHVHmAzFqD5bZy6q9Tp4NdYSxkmp6",
+  "address": "4774dqHDHnUqscXaHCUqDbuTFbMX7PFQL3Nsbi9ndih4",
   "metadata": {
     "name": "gmsol_evm_proxy",
     "version": "0.12.0",
@@ -447,7 +447,7 @@
           "docs": [
             "This EVM proxy deployment."
           ],
-          "address": "Dodg22E8BxfCtYBzHVHmAzFqD5bZy6q9Tp4NdYSxkmp6"
+          "address": "4774dqHDHnUqscXaHCUqDbuTFbMX7PFQL3Nsbi9ndih4"
         },
         {
           "name": "program_data",

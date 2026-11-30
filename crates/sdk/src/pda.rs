@@ -660,7 +660,7 @@ mod proxy_tests {
         let (address, bump) = find_proxy_address(&evm_address, &program_id);
         assert_eq!(
             address.to_string(),
-            "7jzFUkMMsunBEez71rLLmuuQkifyA5r56MGtCABsd9Zi"
+            "428pLCPAKdbBSPSrJdCurhY8ekAc5pcN1MWkADGW6zmW"
         );
         assert_eq!(bump, EXPECTED_CANONICAL_BUMP);
         assert_ne!(
