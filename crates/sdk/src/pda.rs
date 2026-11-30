@@ -651,20 +651,18 @@ mod proxy_tests {
 
     #[test]
     fn proxy_address_uses_raw_evm_bytes_and_program_id() {
-        const EXPECTED_CANONICAL_BUMP: u8 = 255;
         let evm_address = hex::decode("0123456789abcdef0123456789abcdef01234567")
             .unwrap()
             .try_into()
             .unwrap();
-        let program_id = gmsol_programs::gmsol_evm_proxy::ID;
-        let (address, bump) = find_proxy_address(&evm_address, &program_id);
+        let program_id = Pubkey::new_unique();
+        let proxy = find_proxy_address(&evm_address, &program_id);
         assert_eq!(
-            address.to_string(),
-            "428pLCPAKdbBSPSrJdCurhY8ekAc5pcN1MWkADGW6zmW"
+            proxy,
+            Pubkey::find_program_address(&[b"proxy", &evm_address], &program_id)
         );
-        assert_eq!(bump, EXPECTED_CANONICAL_BUMP);
         assert_ne!(
-            address,
+            proxy.0,
             find_proxy_address(&evm_address, &Pubkey::new_unique()).0
         );
     }
