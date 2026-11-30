@@ -1151,9 +1151,10 @@ pub mod gmsol_evm_proxy {
     ///   sequence and a quota reference slot.
     /// - SR Verifier: every spend lands as an authoritative SR; where one does
     ///   not, it is the SR Verifier's responsibility and is resolved through
-    ///   governance. The SR Verifier co-signs only after checking the sell
-    ///   quota, the SR sequence and the quota reference slot against the
-    ///   indexer, and keeps at most one pending SR per proxy account and season.
+    ///   governance. The SR Verifier co-signs only after checking the season
+    ///   id, the sell quota, the SR sequence and the quota reference slot
+    ///   against the indexer, and keeps at most one pending SR per proxy
+    ///   account and season.
     ///
     /// Either way, the Vault GT spent stays within the Vault's allowance, and a
     /// spend whose SR is non-authoritative still counts in `gt_quota_spent` and

@@ -9,7 +9,7 @@ pub struct RequestGtBuyback {
     pub proxy_account: Pubkey,
     /// Vault GT spent, in GT's smallest unit.
     pub amount: u64,
-    /// SQD season id, hashed as given.
+    /// Season id the SR Verifier attests to, hashed as given.
     pub season_id: String,
     /// Proxy nonce consumed by the intent.
     pub nonce: u64,
