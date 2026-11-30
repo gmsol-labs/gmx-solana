@@ -500,6 +500,7 @@
         "account is required; even an owner receiver uses its collector. The receiver",
         "may append Store's `claim_rent` to withdraw in the same transaction, or claim later.",
         "",
+        "# Note",
         "For each GT Bank token, the owner receives the balance recorded in the GT Bank",
         "multiplied by the exchange's GT amount and divided by the remaining confirmed GT",
         "amount, rounded down. The remainders stay in the GT Bank for later completions, so",
