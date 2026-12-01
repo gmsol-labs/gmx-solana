@@ -990,7 +990,7 @@ impl Lp {
             Ok(datetime) => {
                 // Format as "YYYY-MM-DD HH:MM:SS UTC"
                 match datetime.format(
-                    &time::format_description::parse(
+                    &time::format_description::parse_borrowed::<1>(
                         "[year]-[month]-[day] [hour]:[minute]:[second] UTC",
                     )
                     .unwrap(),
