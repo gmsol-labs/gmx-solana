@@ -216,6 +216,8 @@ pub struct EvmProxyRequestGtBuybackArgs {
     pub(super) common: EvmProxyIntentArgs,
     /// GT amount requested, in GT's smallest unit.
     amount: u64,
+    /// Store's GT decimals, signed with the amount.
+    decimals: u8,
     /// Season the buyback belongs to, kept as given.
     season_id: String,
 }
@@ -228,6 +230,7 @@ impl EvmProxyRequestGtBuybackArgs {
         Ok(RequestGtBuyback {
             proxy_account: self.common.proxy_account(program)?,
             amount: self.amount,
+            decimals: self.decimals,
             season_id: self.season_id.clone(),
             nonce: self.common.nonce,
             deadline: self.common.deadline,
@@ -284,8 +287,6 @@ pub struct TypedDataField {
 #[tsify(large_number_types_as_bigints)]
 #[serde(untagged)]
 pub enum TypedDataValue {
-    /// `bytes32` in hex.
-    Bytes32(String),
     /// `uint64`.
     Uint64(u64),
     /// `uint8`.
@@ -356,7 +357,7 @@ pub fn build_evm_proxy_cancel_typed_data(
         parse_hex(&args.genesis_hash, "genesis_hash")?,
         args.intent.chain_id,
         vec![
-            TypedDataValue::Bytes32(hex_string(intent.proxy_account)),
+            TypedDataValue::String(intent.proxy_account.to_string()),
             TypedDataValue::Uint64(intent.nonce),
             TypedDataValue::Uint64(intent.deadline),
         ],
@@ -389,7 +390,7 @@ pub fn build_evm_proxy_withdraw_typed_data(
         parse_hex(&args.genesis_hash, "genesis_hash")?,
         args.intent.common.chain_id,
         vec![
-            TypedDataValue::Bytes32(hex_string(intent.proxy_account)),
+            TypedDataValue::String(intent.proxy_account.to_string()),
             TypedDataValue::String(intent.mint.to_string()),
             TypedDataValue::Uint64(intent.amount),
             TypedDataValue::Uint8(intent.decimals),
@@ -426,7 +427,7 @@ pub fn build_evm_proxy_set_referral_code_typed_data(
         parse_hex(&args.genesis_hash, "genesis_hash")?,
         args.intent.common.chain_id,
         vec![
-            TypedDataValue::Bytes32(hex_string(intent.proxy_account)),
+            TypedDataValue::String(intent.proxy_account.to_string()),
             TypedDataValue::String(referral_code_string(&intent.code)),
             TypedDataValue::Uint64(intent.nonce),
             TypedDataValue::Uint64(intent.deadline),
@@ -460,8 +461,9 @@ pub fn build_evm_proxy_request_gt_buyback_typed_data(
         parse_hex(&args.genesis_hash, "genesis_hash")?,
         args.intent.common.chain_id,
         vec![
-            TypedDataValue::Bytes32(hex_string(intent.proxy_account)),
+            TypedDataValue::String(intent.proxy_account.to_string()),
             TypedDataValue::Uint64(intent.amount),
+            TypedDataValue::Uint8(intent.decimals),
             TypedDataValue::String(intent.season_id),
             TypedDataValue::Uint64(intent.nonce),
             TypedDataValue::Uint64(intent.deadline),
@@ -637,6 +639,7 @@ mod tests {
                     "nonce": 1,
                     "deadline": 1,
                     "amount": 1,
+                    "decimals": 7,
                     "season_id": season_id,
                 }))
                 .unwrap()
@@ -644,5 +647,18 @@ mod tests {
                 .unwrap();
             assert_eq!(intent.season_id, season_id);
         }
+    }
+
+    #[test]
+    fn request_gt_buyback_args_require_decimals() {
+        let args = serde_json::from_value::<EvmProxyRequestGtBuybackArgs>(serde_json::json!({
+            "evm_address": "0x0123456789abcdef0123456789abcdef01234567",
+            "chain_id": 1,
+            "nonce": 1,
+            "deadline": 1,
+            "amount": 1,
+            "season_id": "",
+        }));
+        assert!(args.is_err());
     }
 }

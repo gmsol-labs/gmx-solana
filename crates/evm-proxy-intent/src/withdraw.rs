@@ -25,12 +25,12 @@ impl Intent for Withdraw {
     /// A wallet shows a `string` member as written, so base58 `mint` and
     /// `recipient` strings help the signer check the token withdrawn and the
     /// wallet that receives it.
-    const TYPE: &'static str = "Withdraw(bytes32 proxyAccount,string mint,uint64 amount,uint8 decimals,string recipient,uint64 nonce,uint64 deadline)";
+    const TYPE: &'static str = "Withdraw(string proxyAccount,string mint,uint64 amount,uint8 decimals,string recipient,uint64 nonce,uint64 deadline)";
 
     fn struct_hash(&self) -> [u8; 32] {
         keccak::hashv(&[
             keccak::hash(Self::TYPE.as_bytes()).as_ref(),
-            self.proxy_account.as_ref(),
+            keccak::hash(self.proxy_account.to_string().as_bytes()).as_ref(),
             keccak::hash(self.mint.to_string().as_bytes()).as_ref(),
             &u64_word(self.amount),
             &u64_word(self.decimals),

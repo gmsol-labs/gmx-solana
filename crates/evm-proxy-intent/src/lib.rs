@@ -74,11 +74,12 @@ impl Domain {
 /// A signed EVM proxy intent.
 ///
 /// # Note
-/// A value that the signer checks, such as a mint, a recipient or a
-/// referral code, is a `string`, so the wallet shows it in the form the
-/// signer knows. `struct_hash` should take such a value in its raw form,
-/// such as a `Pubkey` or code bytes, and hash its canonical encoding, so
-/// it has exactly one signed form.
+/// Each Solana address, such as the proxy account, a mint or a recipient,
+/// and each other value that the signer checks, such as a referral code, is
+/// a `string`, so the wallet shows it in the form the signer knows.
+/// `struct_hash` should take such a value in its raw form, such as a
+/// `Pubkey` or code bytes, and hash its canonical encoding, so it has exactly
+/// one signed form.
 pub trait Intent {
     /// EIP-712 type, the single source of the intent's field list.
     const TYPE: &'static str;
