@@ -216,6 +216,8 @@ pub struct EvmProxyRequestGtBuybackArgs {
     pub(super) common: EvmProxyIntentArgs,
     /// GT amount requested, in GT's smallest unit.
     amount: u64,
+    /// Store's GT decimals, signed with the amount.
+    decimals: u8,
     /// Season the buyback belongs to, kept as given.
     season_id: String,
 }
@@ -228,6 +230,7 @@ impl EvmProxyRequestGtBuybackArgs {
         Ok(RequestGtBuyback {
             proxy_account: self.common.proxy_account(program)?,
             amount: self.amount,
+            decimals: self.decimals,
             season_id: self.season_id.clone(),
             nonce: self.common.nonce,
             deadline: self.common.deadline,
@@ -460,6 +463,7 @@ pub fn build_evm_proxy_request_gt_buyback_typed_data(
         vec![
             TypedDataValue::String(intent.proxy_account.to_string()),
             TypedDataValue::Uint64(intent.amount),
+            TypedDataValue::Uint8(intent.decimals),
             TypedDataValue::String(intent.season_id),
             TypedDataValue::Uint64(intent.nonce),
             TypedDataValue::Uint64(intent.deadline),
@@ -635,6 +639,7 @@ mod tests {
                     "nonce": 1,
                     "deadline": 1,
                     "amount": 1,
+                    "decimals": 7,
                     "season_id": season_id,
                 }))
                 .unwrap()
@@ -642,5 +647,18 @@ mod tests {
                 .unwrap();
             assert_eq!(intent.season_id, season_id);
         }
+    }
+
+    #[test]
+    fn request_gt_buyback_args_require_decimals() {
+        let args = serde_json::from_value::<EvmProxyRequestGtBuybackArgs>(serde_json::json!({
+            "evm_address": "0x0123456789abcdef0123456789abcdef01234567",
+            "chain_id": 1,
+            "nonce": 1,
+            "deadline": 1,
+            "amount": 1,
+            "season_id": "",
+        }));
+        assert!(args.is_err());
     }
 }

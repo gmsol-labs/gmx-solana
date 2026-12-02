@@ -328,6 +328,7 @@ impl IntoAtomicGroup for RequestGtBuyback {
             .anchor_instruction(args::RequestGtBuyback {
                 chain_id: self.chain_id,
                 amount: intent.amount,
+                decimals: intent.decimals,
                 season_id: intent.season_id,
                 nonce: intent.nonce,
                 deadline: intent.deadline,

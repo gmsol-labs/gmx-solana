@@ -887,6 +887,7 @@ mod tests {
                 .intent(gmsol_evm_proxy_intent::RequestGtBuyback {
                     proxy_account: Pubkey::new_unique(),
                     amount: 1,
+                    decimals: 0,
                     season_id: season_id.clone(),
                     nonce: 0,
                     deadline: 0,

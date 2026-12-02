@@ -39,6 +39,7 @@ mod reference {
         struct RequestGtBuyback {
             string proxyAccount;
             uint64 amount;
+            uint8 decimals;
             string seasonId;
             uint64 nonce;
             uint64 deadline;
@@ -100,6 +101,7 @@ fn reference_request_gt_buyback(intent: &RequestGtBuyback) -> reference::Request
     reference::RequestGtBuyback {
         proxyAccount: intent.proxy_account.to_string(),
         amount: intent.amount,
+        decimals: intent.decimals,
         seasonId: intent.season_id.clone(),
         nonce: intent.nonce,
         deadline: intent.deadline,
@@ -138,6 +140,7 @@ fn case(bytes: impl Fn(&str) -> [u8; 32], number: impl Fn(&str) -> u64, season_i
     let request_gt_buyback = RequestGtBuyback {
         proxy_account: cancel.proxy_account,
         amount: number("amount"),
+        decimals: bytes("decimals")[0],
         season_id,
         nonce: cancel.nonce,
         deadline: cancel.deadline,
@@ -393,6 +396,7 @@ fn shared_request_gt_buyback_vector_matches_the_crate_and_alloy() {
     let request_gt_buyback = RequestGtBuyback {
         proxy_account: pubkey("proxyAccount"),
         amount: number("amount"),
+        decimals: u8::try_from(vector["decimals"].as_u64().unwrap()).unwrap(),
         season_id: vector["seasonId"].as_str().unwrap().to_string(),
         nonce: number("nonce"),
         deadline: number("deadline"),

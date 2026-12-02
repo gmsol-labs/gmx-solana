@@ -613,6 +613,7 @@
         "# Arguments",
         "- `chain_id`: The full-width EVM chain ID the intent is signed for.",
         "- `amount`: The Vault GT to spend, in GT's smallest unit.",
+        "- `decimals`: Store's GT decimals, as the EVM owner signed them.",
         "- `season_id`: The season id the GT is spent for.",
         "- `nonce`: The proxy's next nonce.",
         "- `deadline`: The latest Unix timestamp at which the intent executes.",
@@ -622,9 +623,9 @@
         "- `quota_reference_slot`: The quota reference slot.",
         "",
         "# Note",
-        "The program rebuilds the digest from `chain_id`, `amount`, `season_id`,",
-        "`nonce`, `deadline`, the proxy account and Config, so the signature",
-        "binds each of them.",
+        "The program rebuilds the digest from `chain_id`, `amount`, `decimals`,",
+        "`season_id`, `nonce`, `deadline`, the proxy account and Config, so the",
+        "signature binds each of them.",
         "",
         "`sr_sequence`, `quota_reference_slot`, the payer and the window come",
         "from the Verifiers' transaction and are not signed by the EVM owner. The",
@@ -667,6 +668,8 @@
         "recorded in Config.",
         "- [`ProxyError::InvalidProxy`] for an unsupported stored layout version.",
         "- [`ProxyError::EmptyGtBuyback`] for a zero amount.",
+        "- [`ProxyError::GtDecimalsMismatch`] when `decimals` differs from Store's GT",
+        "decimals, which are zero until Store's GT is initialized.",
         "- [`ProxyError::Paused`] while Config is paused.",
         "- [`ProxyError::ChainNotAllowed`] when the chain ID is not allowed.",
         "- [`ProxyError::InvalidDeadline`] for a negative Clock timestamp or a",
@@ -923,6 +926,10 @@
         {
           "name": "amount",
           "type": "u64"
+        },
+        {
+          "name": "decimals",
+          "type": "u8"
         },
         {
           "name": "season_id",
@@ -2301,6 +2308,11 @@
       "code": 6023,
       "name": "GtQuotaSpentOverflow",
       "msg": "GT quota spent overflows"
+    },
+    {
+      "code": 6024,
+      "name": "GtDecimalsMismatch",
+      "msg": "GT decimals do not match Store"
     }
   ],
   "types": [

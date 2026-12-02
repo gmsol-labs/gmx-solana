@@ -1118,6 +1118,7 @@ pub mod gmsol_evm_proxy {
     /// # Arguments
     /// - `chain_id`: The full-width EVM chain ID the intent is signed for.
     /// - `amount`: The Vault GT to spend, in GT's smallest unit.
+    /// - `decimals`: Store's GT decimals, as the EVM owner signed them.
     /// - `season_id`: The season id the GT is spent for.
     /// - `nonce`: The proxy's next nonce.
     /// - `deadline`: The latest Unix timestamp at which the intent executes.
@@ -1127,9 +1128,9 @@ pub mod gmsol_evm_proxy {
     /// - `quota_reference_slot`: The quota reference slot.
     ///
     /// # Note
-    /// The program rebuilds the digest from `chain_id`, `amount`, `season_id`,
-    /// `nonce`, `deadline`, the proxy account and Config, so the signature
-    /// binds each of them.
+    /// The program rebuilds the digest from `chain_id`, `amount`, `decimals`,
+    /// `season_id`, `nonce`, `deadline`, the proxy account and Config, so the
+    /// signature binds each of them.
     ///
     /// `sr_sequence`, `quota_reference_slot`, the payer and the window come
     /// from the Verifiers' transaction and are not signed by the EVM owner. The
@@ -1172,6 +1173,8 @@ pub mod gmsol_evm_proxy {
     ///   recorded in Config.
     /// - [`ProxyError::InvalidProxy`] for an unsupported stored layout version.
     /// - [`ProxyError::EmptyGtBuyback`] for a zero amount.
+    /// - [`ProxyError::GtDecimalsMismatch`] when `decimals` differs from Store's GT
+    ///   decimals, which are zero until Store's GT is initialized.
     /// - [`ProxyError::Paused`] while Config is paused.
     /// - [`ProxyError::ChainNotAllowed`] when the chain ID is not allowed.
     /// - [`ProxyError::InvalidDeadline`] for a negative Clock timestamp or a
@@ -1198,6 +1201,7 @@ pub mod gmsol_evm_proxy {
         ctx: Context<RequestGtBuyback>,
         chain_id: [u8; 32],
         amount: u64,
+        decimals: u8,
         season_id: String,
         nonce: u64,
         deadline: u64,
@@ -1207,10 +1211,16 @@ pub mod gmsol_evm_proxy {
         quota_reference_slot: u64,
     ) -> Result<()> {
         require!(amount != 0, ProxyError::EmptyGtBuyback);
+        require_eq!(
+            decimals,
+            ctx.accounts.store.load()?.gt.decimals,
+            ProxyError::GtDecimalsMismatch
+        );
         let proxy_key = ctx.accounts.proxy.key();
         let intent = gmsol_evm_proxy_intent::RequestGtBuyback {
             proxy_account: proxy_key,
             amount,
+            decimals,
             season_id,
             nonce,
             deadline,
@@ -1659,6 +1669,9 @@ pub enum ProxyError {
     /// The proxy's total GT quota spent has no representable sum.
     #[msg("GT quota spent overflows")]
     GtQuotaSpentOverflow,
+    /// Signed GT decimals differ from Store's GT decimals.
+    #[msg("GT decimals do not match Store")]
+    GtDecimalsMismatch,
 }
 
 #[cfg(not(feature = "no-entrypoint"))]

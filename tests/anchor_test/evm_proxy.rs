@@ -1946,6 +1946,7 @@ impl GtBuybackFixture {
         Ok(RequestGtBuyback {
             proxy_account: self.proxy,
             amount,
+            decimals: Deployment::GT_DECIMALS,
             season_id: season_id.to_owned(),
             nonce,
             deadline: self.deadline().await?,
@@ -2517,12 +2518,28 @@ async fn gt_buyback_binds_signed_fields_and_shared_checks() -> eyre::Result<()> 
                 ..intent.clone()
             };
             let future = buyback.intent(1, FIRST_AMOUNT, SEASON_ID).await?;
+            let other_decimals = RequestGtBuyback {
+                decimals: Deployment::GT_DECIMALS + 1,
+                ..intent.clone()
+            };
             for (reason, submitted, signed, expected) in [
                 (
                     "expired deadline",
                     expired.clone(),
                     expired,
                     evm_proxy::ProxyError::InvalidDeadline,
+                ),
+                (
+                    "signed and submitted decimals other than Store's",
+                    other_decimals.clone(),
+                    other_decimals.clone(),
+                    evm_proxy::ProxyError::GtDecimalsMismatch,
+                ),
+                (
+                    "signed decimals other than Store's",
+                    intent.clone(),
+                    other_decimals,
+                    evm_proxy::ProxyError::InvalidSignature,
                 ),
                 (
                     "submitted another amount",

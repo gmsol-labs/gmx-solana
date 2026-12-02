@@ -170,6 +170,7 @@ const gtBuyback = {
   evm_address: gtBuybackVector.evmAddress,
   chain_id: BigInt(gtBuybackVector.chainId),
   amount: BigInt(gtBuybackVector.amount),
+  decimals: gtBuybackVector.decimals,
   season_id: gtBuybackVector.seasonId,
   nonce: BigInt(gtBuybackVector.nonce),
   deadline: BigInt(gtBuybackVector.deadline),
@@ -225,6 +226,7 @@ test("RequestGtBuyback transaction carries the signed and Verifier fields and th
   const args = Buffer.concat([
     numberToBytes(gtBuyback.chain_id, { size: 32 }),
     u64(gtBuyback.amount),
+    Uint8Array.of(gtBuyback.decimals),
     seasonLength,
     season,
     u64(gtBuyback.nonce),

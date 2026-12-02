@@ -6,8 +6,9 @@
   "evmAddress": "0x4444444444444444444444444444444444444444",
   "proxyAccount": "JDBYcLQktjKqcFMe93sbV3rhxfHMkLfv6r8HYxsb1jQ9",
   "amount": "9007199254740993",
+  "decimals": 7,
   "seasonId": "season-3-\u00e9",
   "nonce": "11",
   "deadline": "1700000120",
-  "digest": "0x1868dc61d9f9c673e3ccf3fa02ff58397766a594dc2a3468c5dade04f8794dac"
+  "digest": "0x09e8bf7ba58eec012ef1f5e3aee5bb1bafe00f58ea8abedc6425a11bf8a587c2"
 }

@@ -233,6 +233,9 @@ impl Deployment {
     /// mints.
     pub(crate) const UNREGISTERED_MINT_DECIMALS: u8 = 6;
 
+    /// Decimals the deployment initializes Store's GT with.
+    pub(crate) const GT_DECIMALS: u8 = 7;
+
     /// Market selector for cross-market swap source test.
     pub const SELECT_SWAP_SOURCE_MARKET: [&'static str; 3] =
         [Self::TOKEN_FOR_SWAP_TEST, Self::TOKEN_FOR_SWAP_TEST, "USDG"];
@@ -446,7 +449,7 @@ impl Deployment {
 
         self.initialize_alts().await?;
 
-        self.initialize_gt(7).await?;
+        self.initialize_gt(Self::GT_DECIMALS).await?;
 
         self.initialize_treasury().await?;
 
