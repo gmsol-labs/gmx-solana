@@ -19,12 +19,12 @@ impl Intent for SetReferralCode {
     /// A wallet shows a `string` member as written, so the canonical `code`
     /// string helps the signer check the code it registers.
     const TYPE: &'static str =
-        "SetReferralCode(bytes32 proxyAccount,string code,uint64 nonce,uint64 deadline)";
+        "SetReferralCode(string proxyAccount,string code,uint64 nonce,uint64 deadline)";
 
     fn struct_hash(&self) -> [u8; 32] {
         keccak::hashv(&[
             keccak::hash(Self::TYPE.as_bytes()).as_ref(),
-            self.proxy_account.as_ref(),
+            keccak::hash(self.proxy_account.to_string().as_bytes()).as_ref(),
             keccak::hash(referral_code_string(&self.code).as_bytes()).as_ref(),
             &u64_word(self.nonce),
             &u64_word(self.deadline),

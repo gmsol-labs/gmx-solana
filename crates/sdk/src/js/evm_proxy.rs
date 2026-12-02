@@ -284,8 +284,6 @@ pub struct TypedDataField {
 #[tsify(large_number_types_as_bigints)]
 #[serde(untagged)]
 pub enum TypedDataValue {
-    /// `bytes32` in hex.
-    Bytes32(String),
     /// `uint64`.
     Uint64(u64),
     /// `uint8`.
@@ -356,7 +354,7 @@ pub fn build_evm_proxy_cancel_typed_data(
         parse_hex(&args.genesis_hash, "genesis_hash")?,
         args.intent.chain_id,
         vec![
-            TypedDataValue::Bytes32(hex_string(intent.proxy_account)),
+            TypedDataValue::String(intent.proxy_account.to_string()),
             TypedDataValue::Uint64(intent.nonce),
             TypedDataValue::Uint64(intent.deadline),
         ],
@@ -389,7 +387,7 @@ pub fn build_evm_proxy_withdraw_typed_data(
         parse_hex(&args.genesis_hash, "genesis_hash")?,
         args.intent.common.chain_id,
         vec![
-            TypedDataValue::Bytes32(hex_string(intent.proxy_account)),
+            TypedDataValue::String(intent.proxy_account.to_string()),
             TypedDataValue::String(intent.mint.to_string()),
             TypedDataValue::Uint64(intent.amount),
             TypedDataValue::Uint8(intent.decimals),
@@ -426,7 +424,7 @@ pub fn build_evm_proxy_set_referral_code_typed_data(
         parse_hex(&args.genesis_hash, "genesis_hash")?,
         args.intent.common.chain_id,
         vec![
-            TypedDataValue::Bytes32(hex_string(intent.proxy_account)),
+            TypedDataValue::String(intent.proxy_account.to_string()),
             TypedDataValue::String(referral_code_string(&intent.code)),
             TypedDataValue::Uint64(intent.nonce),
             TypedDataValue::Uint64(intent.deadline),
@@ -460,7 +458,7 @@ pub fn build_evm_proxy_request_gt_buyback_typed_data(
         parse_hex(&args.genesis_hash, "genesis_hash")?,
         args.intent.common.chain_id,
         vec![
-            TypedDataValue::Bytes32(hex_string(intent.proxy_account)),
+            TypedDataValue::String(intent.proxy_account.to_string()),
             TypedDataValue::Uint64(intent.amount),
             TypedDataValue::String(intent.season_id),
             TypedDataValue::Uint64(intent.nonce),

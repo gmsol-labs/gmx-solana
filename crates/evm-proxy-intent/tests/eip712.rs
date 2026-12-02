@@ -2,7 +2,7 @@
 
 use std::str::FromStr;
 
-use alloy_primitives::{keccak256, B256, U256};
+use alloy_primitives::{keccak256, U256};
 use alloy_sol_types::{Eip712Domain, SolStruct};
 use anchor_lang::{prelude::Pubkey, solana_program::keccak};
 use gmsol_evm_proxy_intent::{
@@ -14,13 +14,13 @@ use serde_json::Value;
 mod reference {
     alloy_sol_types::sol! {
         struct Cancel {
-            bytes32 proxyAccount;
+            string proxyAccount;
             uint64 nonce;
             uint64 deadline;
         }
 
         struct Withdraw {
-            bytes32 proxyAccount;
+            string proxyAccount;
             string mint;
             uint64 amount;
             uint8 decimals;
@@ -30,14 +30,14 @@ mod reference {
         }
 
         struct SetReferralCode {
-            bytes32 proxyAccount;
+            string proxyAccount;
             string code;
             uint64 nonce;
             uint64 deadline;
         }
 
         struct RequestGtBuyback {
-            bytes32 proxyAccount;
+            string proxyAccount;
             uint64 amount;
             string seasonId;
             uint64 nonce;
@@ -69,7 +69,7 @@ fn reference_domain(domain: &Domain) -> Eip712Domain {
 
 fn reference_cancel(cancel: &Cancel) -> reference::Cancel {
     reference::Cancel {
-        proxyAccount: B256::from(cancel.proxy_account.to_bytes()),
+        proxyAccount: cancel.proxy_account.to_string(),
         nonce: cancel.nonce,
         deadline: cancel.deadline,
     }
@@ -77,7 +77,7 @@ fn reference_cancel(cancel: &Cancel) -> reference::Cancel {
 
 fn reference_withdraw(withdraw: &Withdraw) -> reference::Withdraw {
     reference::Withdraw {
-        proxyAccount: B256::from(withdraw.proxy_account.to_bytes()),
+        proxyAccount: withdraw.proxy_account.to_string(),
         mint: withdraw.mint.to_string(),
         amount: withdraw.amount,
         decimals: withdraw.decimals,
@@ -89,7 +89,7 @@ fn reference_withdraw(withdraw: &Withdraw) -> reference::Withdraw {
 
 fn reference_set_referral_code(intent: &SetReferralCode) -> reference::SetReferralCode {
     reference::SetReferralCode {
-        proxyAccount: B256::from(intent.proxy_account.to_bytes()),
+        proxyAccount: intent.proxy_account.to_string(),
         code: referral_code_string(&intent.code),
         nonce: intent.nonce,
         deadline: intent.deadline,
@@ -98,7 +98,7 @@ fn reference_set_referral_code(intent: &SetReferralCode) -> reference::SetReferr
 
 fn reference_request_gt_buyback(intent: &RequestGtBuyback) -> reference::RequestGtBuyback {
     reference::RequestGtBuyback {
-        proxyAccount: B256::from(intent.proxy_account.to_bytes()),
+        proxyAccount: intent.proxy_account.to_string(),
         amount: intent.amount,
         seasonId: intent.season_id.clone(),
         nonce: intent.nonce,

@@ -21,12 +21,12 @@ impl Intent for RequestGtBuyback {
     /// A wallet shows a `string` member as written, so the `seasonId` helps
     /// the signer check the season the GT is spent for.
     const TYPE: &'static str =
-        "RequestGtBuyback(bytes32 proxyAccount,uint64 amount,string seasonId,uint64 nonce,uint64 deadline)";
+        "RequestGtBuyback(string proxyAccount,uint64 amount,string seasonId,uint64 nonce,uint64 deadline)";
 
     fn struct_hash(&self) -> [u8; 32] {
         keccak::hashv(&[
             keccak::hash(Self::TYPE.as_bytes()).as_ref(),
-            self.proxy_account.as_ref(),
+            keccak::hash(self.proxy_account.to_string().as_bytes()).as_ref(),
             &u64_word(self.amount),
             keccak::hash(self.season_id.as_bytes()).as_ref(),
             &u64_word(self.nonce),
