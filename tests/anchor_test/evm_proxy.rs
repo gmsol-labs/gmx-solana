@@ -2536,6 +2536,12 @@ async fn gt_buyback_binds_signed_fields_and_shared_checks() -> eyre::Result<()> 
                     evm_proxy::ProxyError::GtDecimalsMismatch,
                 ),
                 (
+                    "submitted decimals other than Store's",
+                    other_decimals.clone(),
+                    intent.clone(),
+                    evm_proxy::ProxyError::GtDecimalsMismatch,
+                ),
+                (
                     "signed decimals other than Store's",
                     intent.clone(),
                     other_decimals,
