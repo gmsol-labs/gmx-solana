@@ -30,6 +30,14 @@ pub trait MakeBundleBuilder<'a, C> {
     fn build(&mut self) -> impl Future<Output = crate::Result<BundleBuilder<'a, C>>> {
         self.build_with_options(Default::default())
     }
+
+    /// Select v1 before constructing or estimating any transactions.
+    fn build_v1(
+        &mut self,
+        options: crate::transaction_v1::TransactionOptions,
+    ) -> impl Future<Output = crate::Result<BundleBuilder<'a, C>>> {
+        self.build_with_options(BundleOptions::v1(options))
+    }
 }
 
 impl<'a, C, T> MakeBundleBuilder<'a, C> for &mut T
@@ -45,6 +53,13 @@ where
         options: BundleOptions,
     ) -> impl Future<Output = crate::Result<BundleBuilder<'a, C>>> {
         (**self).build_with_options(options)
+    }
+
+    fn build_v1(
+        &mut self,
+        options: crate::transaction_v1::TransactionOptions,
+    ) -> impl Future<Output = crate::Result<BundleBuilder<'a, C>>> {
+        (**self).build_v1(options)
     }
 }
 

@@ -14,6 +14,7 @@ serde = ["dep:serde", "smallvec/serde"]
 anchor-lang = ["dep:anchor-lang"]
 anchor = ["anchor-lang", "dep:anchor-client"]
 client = [
+    "dep:serde",
     "tracing",
     "solana-client",
     "solana-transaction-status",

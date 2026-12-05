@@ -33,6 +33,9 @@ pub mod compute_budget;
 /// Transaction builder.
 pub mod transaction_builder;
 
+/// Transaction-v1 compilation, signing and serialization.
+pub mod transaction_v1;
+
 /// Transaction bundle builder.
 #[cfg(client)]
 pub mod bundle_builder;

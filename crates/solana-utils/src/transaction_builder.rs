@@ -546,6 +546,54 @@ impl<'a, C: Deref<Target = impl Signer> + Clone, T> TransactionBuilder<'a, C, T>
         )
     }
 
+    /// Compile and sign a v1 transaction using the caller's blockhash and inline limits.
+    ///
+    /// Preserves instruction order and derives inline limits and fees from the builder
+    /// compute budget and supplied overrides. Lookup tables are unused.
+    /// The callback inspects the compiled message before requesting signatures.
+    pub fn v1_transaction_with_blockhash(
+        &self,
+        recent_blockhash: Hash,
+        options: crate::transaction_v1::TransactionOptions,
+        before_sign: impl FnOnce(&crate::transaction_v1::Message) -> crate::Result<()>,
+    ) -> crate::Result<crate::transaction_v1::Transaction> {
+        let config = self.compute_budget.v1_transaction_config(&options, 0)?;
+        let instructions = self.instructions_with_options(true, None, None);
+        let message = crate::transaction_v1::Message::try_compile(
+            &self.get_payer(),
+            &instructions,
+            recent_blockhash,
+            config,
+        )?;
+        before_sign(&message)?;
+        let signers = crate::signer::unique_signers(
+            std::iter::once(&*self.cfg.payer as &dyn Signer)
+                .chain(self.signers.iter().copied())
+                .chain(
+                    self.owned_signers
+                        .iter()
+                        .map(|signer| signer as &dyn Signer),
+                ),
+        )?;
+        message.try_sign(&signers)
+    }
+
+    /// Sign and send v1 with an explicit blockhash and inline transaction limits.
+    ///
+    /// Unresolved sends retain the signed signature for caller reconciliation.
+    #[cfg(client)]
+    pub async fn send_v1_with_options(
+        &self,
+        recent_blockhash: Hash,
+        transaction_options: crate::transaction_v1::TransactionOptions,
+        send_config: RpcSendTransactionConfig,
+        before_sign: impl FnOnce(&crate::transaction_v1::Message) -> crate::Result<()>,
+    ) -> crate::Result<WithSlot<Signature>> {
+        let tx =
+            self.v1_transaction_with_blockhash(recent_blockhash, transaction_options, before_sign)?;
+        tx.send_and_confirm(&self.cfg.rpc(), send_config).await
+    }
+
     /// Get signed transaction with blockhash and options.
     pub fn signed_transaction_with_blockhash_and_options(
         &self,
@@ -709,4 +757,178 @@ impl<'a, C: Deref<Target = impl Signer> + Clone, T> TransactionBuilder<'a, C, T>
 /// Default `before_sign` callback.
 pub fn default_before_sign(_message: &VersionedMessage) -> crate::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod v1_tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use solana_sdk::signature::{Keypair, Signature};
+
+    use super::*;
+    use crate::transaction_v1::{TransactionConfig, TransactionOptions};
+
+    fn config(payer: Rc<Keypair>) -> Config<Rc<Keypair>> {
+        Config::new(Cluster::Localnet, payer, CommitmentConfig::confirmed())
+    }
+
+    fn instruction(program_id: Pubkey, data: u8) -> Instruction {
+        Instruction {
+            program_id,
+            accounts: vec![],
+            data: vec![data],
+        }
+    }
+
+    #[test]
+    fn v1_preserves_instructions_inline_config_and_all_real_signers() {
+        let payer = Rc::new(Keypair::new());
+        let borrowed = Keypair::new();
+        let owned = Rc::new(Keypair::new());
+        let account = Pubkey::new_unique();
+        let program = Pubkey::new_unique();
+        let blockhash = Hash::new_unique();
+        let limits = TransactionConfig {
+            priority_fee_lamports: 123,
+            compute_unit_limit: 321_000,
+            loaded_accounts_data_size_limit: 65_536,
+            heap_size: Some(65_536),
+        };
+        let options = TransactionOptions {
+            priority_fee_lamports: Some(123),
+            loaded_accounts_data_size_limit: Some(65_536),
+            heap_size: Some(65_536),
+            ..Default::default()
+        };
+        let builder = TransactionBuilder::new(program, &config(payer.clone()))
+            .pre_instruction(instruction(program, 1), true)
+            .pre_instruction(instruction(program, 2), true)
+            .accounts(vec![
+                AccountMeta::new_readonly(borrowed.pubkey(), true),
+                AccountMeta::new_readonly(owned.pubkey(), true),
+                AccountMeta::new_readonly(account, false),
+            ])
+            .args(vec![3])
+            .signer(&*payer)
+            .signer(&borrowed)
+            .owned_signer(owned.clone())
+            .compute_budget(ComputeBudget::default().with_limit(321_000))
+            .lookup_table(AddressLookupTableAccount {
+                key: Pubkey::new_unique(),
+                addresses: vec![account],
+            });
+        let tx = builder
+            .v1_transaction_with_blockhash(blockhash, options, |message| {
+                assert_eq!(message.config(), &limits);
+                assert_eq!(message.recent_blockhash(), &blockhash);
+                assert_eq!(message.instructions().len(), 3);
+                Ok(())
+            })
+            .unwrap();
+        let message = tx.message();
+        assert_eq!(message.serialize()[0], 0x81);
+        assert!(message.account_keys().contains(&account));
+        assert!(!message
+            .account_keys()
+            .contains(&solana_sdk::compute_budget::id()));
+        assert_eq!(
+            message
+                .instructions()
+                .iter()
+                .map(|ix| ix.data.clone())
+                .collect::<Vec<_>>(),
+            vec![vec![1], vec![2], vec![3]],
+        );
+        assert_eq!(tx.signatures().len(), 3);
+        for (key, signature) in message.account_keys().iter().zip(tx.signatures()) {
+            assert!(signature.verify(key.as_ref(), &message.serialize()));
+        }
+        let without_luts = TransactionBuilder {
+            luts: HashMap::new(),
+            ..builder.clone()
+        };
+        assert_eq!(
+            tx,
+            without_luts
+                .v1_transaction_with_blockhash(blockhash, options, |_| Ok(()))
+                .unwrap(),
+        );
+    }
+
+    #[derive(Clone)]
+    struct CountingSigner {
+        keypair: Rc<Keypair>,
+        calls: Rc<Cell<usize>>,
+    }
+
+    impl Signer for CountingSigner {
+        fn pubkey(&self) -> Pubkey {
+            self.keypair.pubkey()
+        }
+
+        fn try_pubkey(&self) -> std::result::Result<Pubkey, solana_sdk::signer::SignerError> {
+            self.keypair.try_pubkey()
+        }
+
+        fn sign_message(&self, message: &[u8]) -> Signature {
+            self.calls.set(self.calls.get() + 1);
+            self.keypair.sign_message(message)
+        }
+
+        fn try_sign_message(
+            &self,
+            message: &[u8],
+        ) -> std::result::Result<Signature, solana_sdk::signer::SignerError> {
+            Ok(self.sign_message(message))
+        }
+
+        fn is_interactive(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn v1_rejects_before_signing_and_requires_every_signer() {
+        let calls = Rc::new(Cell::new(0));
+        let payer = Rc::new(CountingSigner {
+            keypair: Rc::new(Keypair::new()),
+            calls: calls.clone(),
+        });
+        let cfg = Config::new(Cluster::Localnet, payer, CommitmentConfig::confirmed());
+        let builder = TransactionBuilder::new(Pubkey::new_unique(), &cfg).args(vec![1]);
+        let err = builder
+            .v1_transaction_with_blockhash(Hash::new_unique(), Default::default(), |_| {
+                Err(crate::Error::custom("callback rejected"))
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("callback rejected"));
+        assert_eq!(calls.get(), 0);
+        let oversized = builder.clone().args(vec![1; 4096]);
+        assert!(oversized
+            .v1_transaction_with_blockhash(Hash::new_unique(), Default::default(), |_| {
+                panic!("oversized message must fail before callback")
+            })
+            .is_err());
+        let missing = builder.accounts(vec![AccountMeta::new_readonly(Pubkey::new_unique(), true)]);
+        assert!(missing
+            .v1_transaction_with_blockhash(Hash::new_unique(), Default::default(), |_| Ok(()))
+            .is_err());
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn existing_builder_path_still_emits_v0() {
+        let payer = Rc::new(Keypair::new());
+        let builder = TransactionBuilder::new(Pubkey::new_unique(), &config(payer)).args(vec![1]);
+        let tx = builder
+            .signed_transaction_with_blockhash_and_options(
+                Hash::new_unique(),
+                true,
+                None,
+                None,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert!(matches!(tx.message, VersionedMessage::V0(_)));
+    }
 }
