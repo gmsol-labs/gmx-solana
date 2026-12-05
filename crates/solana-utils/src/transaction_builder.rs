@@ -548,15 +548,16 @@ impl<'a, C: Deref<Target = impl Signer> + Clone, T> TransactionBuilder<'a, C, T>
 
     /// Compile and sign a v1 transaction using the caller's blockhash and inline limits.
     ///
-    /// Preserves pre-instruction and main-instruction order. Builder compute budget
-    /// settings and lookup tables are unused; v1 stores limits and accounts inline.
+    /// Preserves instruction order and derives inline limits and fees from the builder
+    /// compute budget and supplied overrides. Lookup tables are unused.
     /// The callback inspects the compiled message before requesting signatures.
     pub fn v1_transaction_with_blockhash(
         &self,
         recent_blockhash: Hash,
-        config: crate::transaction_v1::TransactionConfig,
+        options: crate::transaction_v1::TransactionOptions,
         before_sign: impl FnOnce(&crate::transaction_v1::Message) -> crate::Result<()>,
     ) -> crate::Result<crate::transaction_v1::Transaction> {
+        let config = self.compute_budget.v1_transaction_config(&options, 0)?;
         let instructions = self.instructions_with_options(true, None, None);
         let message = crate::transaction_v1::Message::try_compile(
             &self.get_payer(),
@@ -584,12 +585,12 @@ impl<'a, C: Deref<Target = impl Signer> + Clone, T> TransactionBuilder<'a, C, T>
     pub async fn send_v1_with_options(
         &self,
         recent_blockhash: Hash,
-        transaction_config: crate::transaction_v1::TransactionConfig,
+        transaction_options: crate::transaction_v1::TransactionOptions,
         send_config: RpcSendTransactionConfig,
         before_sign: impl FnOnce(&crate::transaction_v1::Message) -> crate::Result<()>,
     ) -> crate::Result<WithSlot<Signature>> {
         let tx =
-            self.v1_transaction_with_blockhash(recent_blockhash, transaction_config, before_sign)?;
+            self.v1_transaction_with_blockhash(recent_blockhash, transaction_options, before_sign)?;
         tx.send_and_confirm(&self.cfg.rpc(), send_config).await
     }
 
@@ -765,7 +766,7 @@ mod v1_tests {
     use solana_sdk::signature::{Keypair, Signature};
 
     use super::*;
-    use crate::transaction_v1::TransactionConfig;
+    use crate::transaction_v1::{TransactionConfig, TransactionOptions};
 
     fn config(payer: Rc<Keypair>) -> Config<Rc<Keypair>> {
         Config::new(Cluster::Localnet, payer, CommitmentConfig::confirmed())
@@ -793,6 +794,12 @@ mod v1_tests {
             loaded_accounts_data_size_limit: 65_536,
             heap_size: Some(65_536),
         };
+        let options = TransactionOptions {
+            priority_fee_lamports: Some(123),
+            loaded_accounts_data_size_limit: Some(65_536),
+            heap_size: Some(65_536),
+            ..Default::default()
+        };
         let builder = TransactionBuilder::new(program, &config(payer.clone()))
             .pre_instruction(instruction(program, 1), true)
             .pre_instruction(instruction(program, 2), true)
@@ -805,13 +812,13 @@ mod v1_tests {
             .signer(&*payer)
             .signer(&borrowed)
             .owned_signer(owned.clone())
-            .compute_budget(ComputeBudget::default().with_limit(999_000))
+            .compute_budget(ComputeBudget::default().with_limit(321_000))
             .lookup_table(AddressLookupTableAccount {
                 key: Pubkey::new_unique(),
                 addresses: vec![account],
             });
         let tx = builder
-            .v1_transaction_with_blockhash(blockhash, limits, |message| {
+            .v1_transaction_with_blockhash(blockhash, options, |message| {
                 assert_eq!(message.config(), &limits);
                 assert_eq!(message.recent_blockhash(), &blockhash);
                 assert_eq!(message.instructions().len(), 3);
@@ -843,7 +850,7 @@ mod v1_tests {
         assert_eq!(
             tx,
             without_luts
-                .v1_transaction_with_blockhash(blockhash, limits, |_| Ok(()))
+                .v1_transaction_with_blockhash(blockhash, options, |_| Ok(()))
                 .unwrap(),
         );
     }

@@ -198,7 +198,7 @@ impl<C: Deref<Target = impl Signer + ?Sized>> TransactionSigners<C> {
         ag: &AtomicGroup,
         recent_blockhash: Hash,
         options: GetInstructionsOptions,
-        config: crate::transaction_v1::TransactionConfig,
+        config: &crate::transaction_v1::TransactionOptions,
         before_sign: impl FnOnce(&crate::transaction_v1::Message) -> crate::Result<()>,
     ) -> crate::Result<crate::transaction_v1::Transaction> {
         let signers = self.project(ag, options.memo_signers.as_deref().unwrap_or_default());

@@ -45,7 +45,10 @@ impl Default for TransactionGroupOptions {
 }
 
 impl TransactionGroupOptions {
-    fn instruction_options(&self, compute_budget: &ComputeBudgetOptions) -> GetInstructionsOptions {
+    pub(crate) fn instruction_options(
+        &self,
+        compute_budget: &ComputeBudgetOptions,
+    ) -> GetInstructionsOptions {
         GetInstructionsOptions {
             compute_budget: compute_budget.clone(),
             memo: self.memo.clone(),
@@ -148,7 +151,7 @@ impl TransactionGroupOptions {
         merged
     }
 
-    fn extra_compute_units(&self) -> u32 {
+    pub(crate) fn extra_compute_units(&self) -> u32 {
         let default_extra_compute_units = match self.memo {
             Some(_) => {
                 // TODO: estimate the default extra compute units based on the length of memo.
@@ -167,6 +170,7 @@ pub struct TransactionGroup {
     options: TransactionGroupOptions,
     luts: AddressLookupTables,
     groups: Vec<ParallelGroup>,
+    v1: Option<crate::transaction_v1::TransactionOptions>,
 }
 
 impl TransactionGroup {
@@ -179,10 +183,47 @@ impl TransactionGroup {
             options,
             luts,
             groups: Default::default(),
+            v1: None,
         }
     }
 
+    /// Create a group whose validation and packing use native v1 rules.
+    pub(crate) fn with_v1_options_and_luts(
+        options: TransactionGroupOptions,
+        luts: AddressLookupTables,
+        v1: crate::transaction_v1::TransactionOptions,
+    ) -> Self {
+        Self {
+            options,
+            luts,
+            groups: Vec::new(),
+            v1: Some(v1),
+        }
+    }
+
+    pub(crate) fn v1_options(&self) -> Option<&crate::transaction_v1::TransactionOptions> {
+        self.v1.as_ref()
+    }
+
     fn validate_one(&self, group: &AtomicGroup) -> crate::Result<()> {
+        if let Some(v1) = &self.v1 {
+            let message = group.v1_message_with_blockhash_and_options(
+                Hash::default(),
+                v1,
+                self.options.instruction_options(&Default::default()),
+            )?;
+            if message.instructions().len() > self.options.max_instructions_per_tx {
+                return Err(crate::Error::AddTransaction(
+                    "Too many instructions for a single v1 transaction",
+                ));
+            }
+            if message.serialized_size() > self.options.max_transaction_size {
+                return Err(crate::Error::AddTransaction(
+                    "v1 transaction size exceeds the configured maximum",
+                ));
+            }
+            return Ok(());
+        }
         if group.len() > self.options.max_instructions_per_tx {
             return Err(crate::Error::AddTransaction(
                 "Too many instructions for a signle transaction",
@@ -200,6 +241,9 @@ impl TransactionGroup {
     /// Returns [`Ok`] if the given [`ParallelGroup`] can be added without error.
     pub fn validate_instruction_group(&self, group: &ParallelGroup) -> crate::Result<()> {
         for insts in group.iter() {
+            if self.v1.is_some() && insts.is_empty() {
+                continue;
+            }
             self.validate_one(insts)?;
         }
         Ok(())
@@ -209,6 +253,9 @@ impl TransactionGroup {
     pub fn add(&mut self, group: impl Into<ParallelGroup>) -> crate::Result<&mut Self> {
         let group = group.into();
         if group.is_empty() {
+            if self.v1.is_some() && !group.is_mergeable() {
+                self.groups.push(group);
+            }
             return Ok(self);
         }
         self.validate_instruction_group(&group)?;
@@ -218,6 +265,9 @@ impl TransactionGroup {
 
     /// Optimize the transactions by repacking instructions to maximize space efficiency.
     pub fn optimize(&mut self, allow_payer_change: bool) -> &mut Self {
+        if self.v1.is_some() {
+            return self.optimize_v1(allow_payer_change);
+        }
         for group in self.groups.iter_mut() {
             group.optimize(&self.options, &self.luts, allow_payer_change);
         }
@@ -266,6 +316,101 @@ impl TransactionGroup {
         self
     }
 
+    fn merge_v1_candidate(
+        &self,
+        first: &AtomicGroup,
+        second: &AtomicGroup,
+        allow_payer_change: bool,
+    ) -> Option<AtomicGroup> {
+        if !first.is_mergeable()
+            || !second.is_mergeable()
+            || (!allow_payer_change && first.payer() != second.payer())
+        {
+            return None;
+        }
+        // Check before merge: ComputeBudget's legacy addition is u32 and its
+        // legacy instruction builder clamps excessive limits.
+        let units = u64::from(first.compute_budget().limit())
+            + u64::from(second.compute_budget().limit())
+            + u64::from(self.options.extra_compute_units());
+        if units == 0 || units > u64::from(crate::compute_budget::ComputeBudget::MAX_COMPUTE_UNIT) {
+            return None;
+        }
+        let mut candidate = first.clone();
+        candidate.merge(second.clone());
+        self.validate_one(&candidate).ok()?;
+        Some(candidate)
+    }
+
+    fn optimize_v1(&mut self, allow_payer_change: bool) -> &mut Self {
+        let mut batches: Vec<ParallelGroup> = Vec::new();
+        // Empty groups have no transaction. Carry any explicit barrier to the
+        // next populated group rather than silently permitting a merge across it.
+        let mut pending_batch_barrier = false;
+        for batch in std::mem::take(&mut self.groups) {
+            let mut options = batch.options().clone();
+            options.is_mergeable &= !pending_batch_barrier;
+            let mut packed: Vec<AtomicGroup> = Vec::new();
+            let mut atomic_barrier = false;
+            for atomic in batch.iter() {
+                if atomic.is_empty() {
+                    atomic_barrier |= !atomic.is_mergeable();
+                    continue;
+                }
+                if !atomic_barrier {
+                    if let Some(previous) = packed.last() {
+                        if let Some(candidate) =
+                            self.merge_v1_candidate(previous, atomic, allow_payer_change)
+                        {
+                            *packed.last_mut().unwrap() = candidate;
+                            continue;
+                        }
+                    }
+                }
+                let mut atomic = atomic.clone();
+                if atomic_barrier {
+                    atomic.set_is_mergeable(false);
+                }
+                packed.push(atomic);
+                atomic_barrier = false;
+            }
+            if packed.is_empty() {
+                pending_batch_barrier |= !options.is_mergeable || atomic_barrier;
+                continue;
+            }
+            // A trailing explicit empty atomic barrier also blocks the next batch.
+            pending_batch_barrier = atomic_barrier;
+            let current = ParallelGroup::with_options(packed, options);
+            if let Some(previous) = batches.last() {
+                if previous.is_mergeable() && current.is_mergeable() {
+                    if let (Some(first), Some(second)) = (previous.single(), current.single()) {
+                        if let Some(candidate) =
+                            self.merge_v1_candidate(first, second, allow_payer_change)
+                        {
+                            let merged_options = previous.options().clone();
+                            *batches.last_mut().unwrap() =
+                                ParallelGroup::with_options([candidate], merged_options);
+                            continue;
+                        }
+                    }
+                }
+            }
+            batches.push(current);
+        }
+        if pending_batch_barrier {
+            // Retain a trailing barrier as an empty batch, which has no fee or
+            // transaction, so a later add/optimize cannot merge across it.
+            batches.push(ParallelGroup::with_options(
+                [],
+                crate::instruction_group::ParallelGroupOptions {
+                    is_mergeable: false,
+                },
+            ));
+        }
+        self.groups = batches;
+        self
+    }
+
     /// Build transactions.
     pub fn to_transactions<'a, C: Deref<Target = impl Signer + ?Sized>>(
         &'a self,
@@ -303,17 +448,30 @@ impl TransactionGroup {
             iter: self.groups.iter(),
             allow_partial_sign,
             before_sign,
+            v1: self.v1.is_some(),
         }
     }
 
     /// Returns whether the transaction group is empty.
     pub fn is_empty(&self) -> bool {
-        self.groups.is_empty()
+        if self.v1.is_some() {
+            self.len() == 0
+        } else {
+            self.groups.is_empty()
+        }
     }
 
     /// Returns the total number of transactions.
     pub fn len(&self) -> usize {
-        self.groups.iter().map(|pg| pg.len()).sum()
+        if self.v1.is_some() {
+            self.groups
+                .iter()
+                .flat_map(|pg| pg.iter())
+                .filter(|ag| !ag.is_empty())
+                .count()
+        } else {
+            self.groups.iter().map(|pg| pg.len()).sum()
+        }
     }
 
     /// Returns the options.
@@ -321,14 +479,66 @@ impl TransactionGroup {
         &self.options
     }
 
-    /// Estimates the execution fee of the result transaction.
+    /// Estimates the execution fee using this group's selected packing policy.
+    ///
+    /// For v1, fees come from the stored native settings; legacy overrides are
+    /// ignored. Returns `u64::MAX` if the native total cannot be represented.
+    /// Use [`Self::try_estimate_execution_fee`] for checked v1 estimation.
     pub fn estimate_execution_fee(
         &self,
         compute_unit_price_micro_lamports: Option<u64>,
         compute_unit_min_priority_lamports: Option<u64>,
     ) -> u64 {
+        let (price, minimum) = if self.v1.is_some() {
+            (None, None)
+        } else {
+            (
+                compute_unit_price_micro_lamports,
+                compute_unit_min_priority_lamports,
+            )
+        };
+        self.try_estimate_execution_fee(price, minimum)
+            .unwrap_or(u64::MAX)
+    }
+
+    /// Estimates the execution fee with checked native v1 arithmetic.
+    ///
+    /// V1 fee overrides must be selected before packing; passing either legacy
+    /// override for a v1 group returns an error.
+    pub fn try_estimate_execution_fee(
+        &self,
+        compute_unit_price_micro_lamports: Option<u64>,
+        compute_unit_min_priority_lamports: Option<u64>,
+    ) -> crate::Result<u64> {
+        if let Some(v1) = self.v1_options() {
+            if compute_unit_price_micro_lamports.is_some()
+                || compute_unit_min_priority_lamports.is_some()
+            {
+                return Err(crate::Error::custom(
+                    "v1 fee settings must be selected before packing",
+                ));
+            }
+            return self
+                .groups
+                .iter()
+                .flat_map(|pg| pg.iter())
+                .filter(|ag| !ag.is_empty())
+                .try_fold(0u64, |total, ag| {
+                    let message = ag.v1_message_with_blockhash_and_options(
+                        Hash::default(),
+                        v1,
+                        self.options.instruction_options(&Default::default()),
+                    )?;
+                    u64::from(message.header().num_required_signatures)
+                        .checked_mul(5_000)
+                        .and_then(|base| base.checked_add(message.config().priority_fee_lamports))
+                        .and_then(|fee| total.checked_add(fee))
+                        .ok_or_else(|| crate::Error::custom("v1 execution fee overflow"))
+                });
+        }
         let extra_compute_units = self.options.extra_compute_units();
-        self.groups
+        Ok(self
+            .groups
             .iter()
             .map(|pg| {
                 pg.estimate_execution_fee_with_extra_units(
@@ -337,7 +547,7 @@ impl TransactionGroup {
                     extra_compute_units,
                 )
             })
-            .sum()
+            .sum())
     }
 
     /// Returns [`ParallelGroup`]s.
@@ -361,6 +571,7 @@ pub struct TransactionGroupIter<'a, C, F> {
     iter: std::slice::Iter<'a, ParallelGroup>,
     allow_partial_sign: bool,
     before_sign: F,
+    v1: bool,
 }
 
 impl<C: Deref<Target = impl Signer + ?Sized>, F> Iterator for TransactionGroupIter<'_, C, F>
@@ -371,6 +582,11 @@ where
 
     fn next(&mut self) -> Option<Self::Item> {
         let group = self.iter.next()?;
+        if self.v1 {
+            return Some(Err(crate::Error::custom(
+                "v1-packed groups require native v1 serialization",
+            )));
+        }
         Some(self.options.build_transaction_batch(
             self.recent_blockhash,
             self.luts,
@@ -667,6 +883,267 @@ mod tests {
                 .expect("should be fully signed");
         }
 
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod v1_tests {
+    use super::*;
+    use solana_sdk::instruction::{AccountMeta, Instruction};
+
+    fn options() -> TransactionGroupOptions {
+        TransactionGroupOptions {
+            max_transaction_size: 4096,
+            max_instructions_per_tx: 64,
+            ..Default::default()
+        }
+    }
+
+    fn native(options: TransactionGroupOptions) -> TransactionGroup {
+        TransactionGroup::with_v1_options_and_luts(options, Default::default(), Default::default())
+    }
+
+    fn atomic(payer: &Pubkey, count: usize, data_len: usize, units: u32) -> AtomicGroup {
+        let ix = Instruction {
+            program_id: Pubkey::new_unique(),
+            accounts: vec![],
+            data: vec![7; data_len],
+        };
+        let mut group = AtomicGroup::with_instructions(payer, vec![ix; count]);
+        group.compute_budget_mut().set_limit(units);
+        group
+    }
+
+    #[test]
+    fn packs_using_native_size_and_instruction_limits() -> crate::Result<()> {
+        let payer = Pubkey::new_unique();
+        let mut group = native(options());
+        group.add(atomic(&payer, 1, 700, 200_000))?;
+        group.add(atomic(&payer, 1, 700, 200_000))?;
+        group.optimize(false);
+        assert_eq!(group.len(), 1);
+        let message = group.groups()[0][0].v1_message_with_blockhash_and_options(
+            Hash::default(),
+            group.v1_options().unwrap(),
+            Default::default(),
+        )?;
+        assert!(message.serialized_size() > PACKET_DATA_SIZE);
+        assert_eq!(message.config().compute_unit_limit, 400_000);
+
+        let mut group = native(options());
+        group.add(atomic(&payer, 32, 0, 100_000))?;
+        group.add(atomic(&payer, 32, 0, 100_000))?;
+        group.add(atomic(&payer, 1, 0, 100_000))?;
+        group.optimize(false);
+        assert_eq!(group.len(), 2);
+        assert_eq!(group.groups()[0][0].len(), 64);
+        Ok(())
+    }
+
+    #[test]
+    fn validates_cu_before_merge_and_keeps_parallel_topology() -> crate::Result<()> {
+        let payer = Pubkey::new_unique();
+        let mut group = native(options());
+        group.add(ParallelGroup::from_iter([
+            atomic(&payer, 1, 0, 800_000),
+            atomic(&payer, 1, 0, 800_000),
+        ]))?;
+        group.add(atomic(&payer, 1, 0, 100_000))?;
+        group.optimize(false);
+        assert_eq!(group.groups().len(), 2);
+        assert_eq!(group.groups()[0].len(), 2);
+        assert_eq!(group.groups()[1].len(), 1);
+        assert!(native(options())
+            .add(atomic(&payer, 1, 0, 1_400_001))
+            .is_err());
+        assert!(native(options()).add(atomic(&payer, 1, 0, 0)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn honors_exact_signed_size_and_custom_lower_caps() -> crate::Result<()> {
+        let payer = Pubkey::new_unique();
+        let mut ag = atomic(&payer, 1, 0, 100_000);
+        let overhead = ag
+            .v1_message_with_blockhash_and_options(
+                Hash::default(),
+                &Default::default(),
+                Default::default(),
+            )?
+            .serialized_size();
+        // Use the same program account so only instruction data grows.
+        let mut ix = ag[0].clone();
+        ix.data.resize(4096 - overhead, 7);
+        ag = AtomicGroup::with_instructions(&payer, [ix.clone()]);
+        let mut group = native(options());
+        group.add(ag)?;
+        ix.data.push(7);
+        assert!(native(options())
+            .add(AtomicGroup::with_instructions(&payer, [ix]))
+            .is_err());
+        let mut lower = options();
+        lower.max_transaction_size = 200;
+        assert!(native(lower).add(atomic(&payer, 1, 200, 100_000)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn inline_accounts_and_signatures_ignore_lookup_tables() -> crate::Result<()> {
+        let payer = Pubkey::new_unique();
+        let keys = (0..63).map(|_| Pubkey::new_unique()).collect::<Vec<_>>();
+        let luts = AddressLookupTables::from_iter([(Pubkey::new_unique(), keys.clone())]);
+        let mut group =
+            TransactionGroup::with_v1_options_and_luts(options(), luts, Default::default());
+        let mut ix = Instruction {
+            program_id: Pubkey::new_unique(),
+            accounts: keys[..62]
+                .iter()
+                .map(|key| AccountMeta::new_readonly(*key, false))
+                .collect(),
+            data: vec![],
+        };
+        group.add(AtomicGroup::with_instructions(&payer, [ix.clone()]))?;
+        ix.accounts.push(AccountMeta::new_readonly(keys[62], false));
+        assert!(group
+            .add(AtomicGroup::with_instructions(&payer, [ix.clone()]))
+            .is_err());
+        ix.accounts = keys[..11]
+            .iter()
+            .map(|key| AccountMeta::new_readonly(*key, true))
+            .collect();
+        native(options()).add(AtomicGroup::with_instructions(&payer, [ix.clone()]))?;
+        ix.accounts.push(AccountMeta::new_readonly(keys[11], true));
+        assert!(native(options())
+            .add(AtomicGroup::with_instructions(&payer, [ix]))
+            .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn memo_is_included_in_packing_budget_and_order() -> crate::Result<()> {
+        let payer = Pubkey::new_unique();
+        let memo_signer = Pubkey::new_unique();
+        let mut opts = options();
+        opts.memo = Some("native packing".to_owned());
+        opts.memo_signers = Some(vec![memo_signer]);
+        assert!(native(opts.clone())
+            .add(atomic(&payer, 1, 0, 1_360_000))
+            .is_err());
+        assert!(native(opts.clone())
+            .add(atomic(&payer, 64, 0, 100_000))
+            .is_err());
+        let mut group = native(opts);
+        group.add(atomic(&payer, 1, 10, 100_000))?;
+        group.add(atomic(&payer, 1, 20, 200_000))?;
+        group.optimize(false);
+        let ag = &group.groups()[0][0];
+        let message = ag.v1_message_with_blockhash_and_options(
+            Hash::default(),
+            group.v1_options().unwrap(),
+            group.options.instruction_options(&Default::default()),
+        )?;
+        assert_eq!(message.config().compute_unit_limit, 350_000);
+        assert_eq!(message.instructions().len(), 3);
+        assert_eq!(message.instructions()[0].data, b"native packing");
+        assert_eq!(message.instructions()[1].data.len(), 10);
+        assert_eq!(message.instructions()[2].data.len(), 20);
+        assert_eq!(message.header().num_required_signatures, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn native_fee_uses_resolved_priority_and_checks_overflow() -> crate::Result<()> {
+        use crate::transaction_v1::TransactionOptions;
+        let payer = Pubkey::new_unique();
+        let make = |priority_fee_lamports| {
+            TransactionGroup::with_v1_options_and_luts(
+                options(),
+                Default::default(),
+                TransactionOptions {
+                    priority_fee_lamports: Some(priority_fee_lamports),
+                    ..Default::default()
+                },
+            )
+        };
+        let mut group = make(123);
+        group.add(atomic(&payer, 1, 0, 100_000))?;
+        assert_eq!(group.estimate_execution_fee(None, None), 5_123);
+        assert_eq!(group.try_estimate_execution_fee(None, None)?, 5_123);
+        assert!(group.try_estimate_execution_fee(Some(1), None).is_err());
+        assert!(group.try_estimate_execution_fee(None, Some(1)).is_err());
+        let mut group = make(u64::MAX);
+        group.add(atomic(&payer, 1, 0, 100_000))?;
+        assert!(group.try_estimate_execution_fee(None, None).is_err());
+        let mut group = make(u64::MAX / 2);
+        group.add(atomic(&payer, 1, 0, 100_000))?;
+        group.add(atomic(&payer, 1, 0, 100_000))?;
+        assert!(group.try_estimate_execution_fee(None, None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn native_group_cannot_use_v0_serializer() -> crate::Result<()> {
+        use solana_sdk::signature::Keypair;
+        use std::sync::Arc;
+        let payer = Arc::new(Keypair::new());
+        let mut group = native(options());
+        group.add(atomic(&payer.pubkey(), 1, 1500, 100_000))?;
+        let signers = TransactionSigners::from_iter([payer]);
+        let mut called = false;
+        let result = group
+            .to_transactions_with_options(
+                &signers,
+                Hash::default(),
+                false,
+                Default::default(),
+                |_| {
+                    called = true;
+                    Ok(())
+                },
+            )
+            .next()
+            .unwrap();
+        assert!(result.is_err());
+        assert!(!called);
+        Ok(())
+    }
+
+    #[test]
+    fn respects_both_sides_flags_payers_and_empty_barriers() -> crate::Result<()> {
+        let payer = Pubkey::new_unique();
+        for blocked in 0..2 {
+            let mut group = native(options());
+            for idx in 0..2 {
+                let mut ag = atomic(&payer, 1, 0, 100_000);
+                ag.set_is_mergeable(idx != blocked);
+                group.add(ag)?;
+            }
+            group.optimize(false);
+            assert_eq!(group.len(), 2);
+            let mut group = native(options());
+            for idx in 0..2 {
+                let mut pg = ParallelGroup::from(atomic(&payer, 1, 0, 100_000));
+                pg.set_is_mergeable(idx != blocked);
+                group.add(pg)?;
+            }
+            group.optimize(false);
+            assert_eq!(group.len(), 2);
+        }
+        let mut group = native(options());
+        group.add(atomic(&payer, 1, 0, 100_000))?;
+        let mut empty = AtomicGroup::new(&payer);
+        empty.set_is_mergeable(false);
+        group.add(empty)?;
+        group.optimize(false);
+        group.add(atomic(&payer, 1, 0, 100_000))?;
+        group.optimize(false);
+        assert_eq!(group.len(), 2);
+        let mut group = native(options());
+        group.add(atomic(&payer, 1, 0, 100_000))?;
+        group.add(atomic(&Pubkey::new_unique(), 1, 0, 100_000))?;
+        group.optimize(false);
+        assert_eq!(group.len(), 2);
         Ok(())
     }
 }

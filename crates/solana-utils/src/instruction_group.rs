@@ -104,6 +104,10 @@ impl AtomicGroup {
         self.options().is_mergeable
     }
 
+    pub(crate) fn set_is_mergeable(&mut self, is_mergeable: bool) {
+        self.options.is_mergeable = is_mergeable;
+    }
+
     /// Returns the options of the group.
     pub fn options(&self) -> &AtomicGroupOptions {
         &self.options
@@ -305,25 +309,42 @@ impl AtomicGroup {
         ))
     }
 
-    #[cfg(client)]
-    pub(crate) fn signed_v1_transaction_with_blockhash_and_options<'a>(
-        &'a self,
+    /// Compile a native v1 message using this group's compute budget.
+    pub(crate) fn v1_message_with_blockhash_and_options(
+        &self,
         recent_blockhash: Hash,
-        config: crate::transaction_v1::TransactionConfig,
+        transaction_options: &crate::transaction_v1::TransactionOptions,
         mut options: GetInstructionsOptions,
-        external_signers: impl IntoIterator<Item = &'a dyn Signer>,
-        before_sign: impl FnOnce(&crate::transaction_v1::Message) -> crate::Result<()>,
-    ) -> crate::Result<crate::transaction_v1::Transaction> {
+    ) -> crate::Result<crate::transaction_v1::Message> {
+        let config = self
+            .compute_budget
+            .v1_transaction_config(transaction_options, options.extra_compute_units)?;
         options.compute_budget.without_compute_budget = true;
         let instructions = self
             .instructions_with_options(options)
             .map(|ix| ix.into_owned())
             .collect::<Vec<_>>();
-        let message = crate::transaction_v1::Message::try_compile(
+        crate::transaction_v1::Message::try_compile(
             self.payer(),
             &instructions,
             recent_blockhash,
             config,
+        )
+    }
+
+    #[cfg(client)]
+    pub(crate) fn signed_v1_transaction_with_blockhash_and_options<'a>(
+        &'a self,
+        recent_blockhash: Hash,
+        transaction_options: &crate::transaction_v1::TransactionOptions,
+        options: GetInstructionsOptions,
+        external_signers: impl IntoIterator<Item = &'a dyn Signer>,
+        before_sign: impl FnOnce(&crate::transaction_v1::Message) -> crate::Result<()>,
+    ) -> crate::Result<crate::transaction_v1::Transaction> {
+        let message = self.v1_message_with_blockhash_and_options(
+            recent_blockhash,
+            transaction_options,
+            options,
         )?;
         before_sign(&message)?;
         let signers = crate::signer::unique_signers(

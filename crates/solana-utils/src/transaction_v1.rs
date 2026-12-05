@@ -16,10 +16,29 @@ use solana_sdk::{
 #[cfg(client)]
 mod client;
 
-const MAX_TRANSACTION_SIZE: usize = 4096;
-const MAX_ACCOUNTS: usize = 64;
-const MAX_INSTRUCTIONS: usize = 64;
-const MAX_SIGNERS: usize = 12;
+/// Maximum signed v1 wire size in bytes.
+pub const MAX_TRANSACTION_SIZE: usize = 4096;
+/// Maximum unique inline accounts, including payer and program accounts.
+pub const MAX_ACCOUNTS: usize = 64;
+/// Maximum top-level instructions.
+pub const MAX_INSTRUCTIONS: usize = 64;
+/// Maximum required signatures.
+pub const MAX_SIGNERS: usize = 12;
+
+/// Overrides for v1 execution limits and fees derived from a compute budget.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TransactionOptions {
+    /// Compute unit price in micro-lamports; otherwise use the compute budget price.
+    pub compute_unit_price_micro_lamports: Option<u64>,
+    /// Minimum total priority fee; otherwise use the compute budget minimum.
+    pub compute_unit_min_priority_lamports: Option<u64>,
+    /// Explicit total priority fee in lamports, overriding price and minimum.
+    pub priority_fee_lamports: Option<u64>,
+    /// Loaded account data limit in bytes; defaults to 64 MiB.
+    pub loaded_accounts_data_size_limit: Option<u32>,
+    /// Optional heap size in bytes.
+    pub heap_size: Option<u32>,
+}
 
 /// Explicit inline execution limits and total priority fee for a v1 transaction.
 ///
@@ -50,7 +69,7 @@ impl Default for TransactionConfig {
 }
 
 impl TransactionConfig {
-    fn validate(&self) -> crate::Result<()> {
+    pub(crate) fn validate(&self) -> crate::Result<()> {
         if !(1..=1_400_000).contains(&self.compute_unit_limit) {
             return Err(crate::Error::custom(
                 "v1 compute unit limit must be in 1..=1400000",
@@ -143,14 +162,17 @@ impl Message {
             recent_blockhash,
             config,
         };
-        if message.serialize().len() + usize::from(message.header.num_required_signatures) * 64
-            > MAX_TRANSACTION_SIZE
-        {
+        if message.serialized_size() > MAX_TRANSACTION_SIZE {
             return Err(crate::Error::custom(
                 "v1 transaction exceeds 4096 bytes including signatures",
             ));
         }
         Ok(message)
+    }
+
+    /// Signed wire size, including all required signatures.
+    pub fn serialized_size(&self) -> usize {
+        self.serialize().len() + usize::from(self.header.num_required_signatures) * 64
     }
 
     /// Signer and read-only account counts.

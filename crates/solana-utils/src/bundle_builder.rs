@@ -16,15 +16,14 @@ use crate::{
     address_lookup_table::AddressLookupTables,
     client::SendAndConfirm,
     cluster::Cluster,
-    instruction_group::{
-        AtomicGroupOptions, ComputeBudgetOptions, GetInstructionsOptions, ParallelGroupOptions,
-    },
+    instruction_group::{AtomicGroupOptions, ComputeBudgetOptions, ParallelGroupOptions},
     signer::TransactionSigners,
     transaction_builder::{default_before_sign, TransactionBuilder},
     transaction_group::TransactionGroupOptions,
     transaction_v1::{
         Message as V1Message, Transaction as V1Transaction,
-        TransactionConfig as V1TransactionConfig,
+        TransactionOptions as V1TransactionOptions, MAX_INSTRUCTIONS as V1_MAX_INSTRUCTIONS,
+        MAX_TRANSACTION_SIZE as V1_MAX_TRANSACTION_SIZE,
     },
     utils::{inspect_transaction, WithSlot},
     AtomicGroup, ParallelGroup, TransactionGroup,
@@ -43,6 +42,9 @@ pub struct BundleOptions {
     pub max_packet_size: Option<usize>,
     /// Max number of instructions for one transaction.
     pub max_instructions_for_one_tx: usize,
+    /// Select native v1 validation, packing and inline budget derivation.
+    /// Use [`Self::v1`] to also select v1's default size/instruction limits.
+    pub v1: Option<V1TransactionOptions>,
 }
 
 impl Default for BundleOptions {
@@ -51,6 +53,19 @@ impl Default for BundleOptions {
             force_one_transaction: false,
             max_packet_size: None,
             max_instructions_for_one_tx: DEFAULT_MAX_INSTRUCTIONS_FOR_ONE_TX,
+            v1: None,
+        }
+    }
+}
+
+impl BundleOptions {
+    /// Native v1 packing with inline accounts and inherited compute budgets.
+    pub fn v1(options: V1TransactionOptions) -> Self {
+        Self {
+            max_packet_size: Some(V1_MAX_TRANSACTION_SIZE),
+            max_instructions_for_one_tx: V1_MAX_INSTRUCTIONS,
+            v1: Some(options),
+            ..Default::default()
         }
     }
 }
@@ -145,7 +160,11 @@ impl<C> BundleBuilder<'_, C> {
     pub fn packet_size(&self) -> usize {
         self.options
             .max_packet_size
-            .unwrap_or(TRANSACTION_SIZE_LIMIT)
+            .unwrap_or(if self.options.v1.is_some() {
+                V1_MAX_TRANSACTION_SIZE
+            } else {
+                TRANSACTION_SIZE_LIMIT
+            })
     }
 
     /// Get the client.
@@ -176,7 +195,7 @@ impl<C> BundleBuilder<'_, C> {
 
     /// Push a [`ParallelGroup`].
     pub fn push_parallel_group(&mut self, group: ParallelGroup) -> &mut Self {
-        if !group.is_empty() {
+        if !group.is_empty() || (self.options.v1.is_some() && !group.is_mergeable()) {
             self.groups.push(group);
         }
         self
@@ -307,7 +326,11 @@ impl<'a, C: Deref<Target = impl Signer> + Clone> BundleBuilder<'a, C> {
     pub fn build(self) -> crate::Result<Bundle<'a, C>> {
         self.build_with_options(|options| {
             Ok(TransactionGroupOptions {
-                max_transaction_size: options.max_packet_size.unwrap_or(TRANSACTION_SIZE_LIMIT),
+                max_transaction_size: options.max_packet_size.unwrap_or(if options.v1.is_some() {
+                    V1_MAX_TRANSACTION_SIZE
+                } else {
+                    TRANSACTION_SIZE_LIMIT
+                }),
                 max_instructions_per_tx: options.max_instructions_for_one_tx,
                 memo: None,
                 memo_signers: None,
@@ -327,11 +350,21 @@ impl<'a, C: Deref<Target = impl Signer> + Clone> BundleBuilder<'a, C> {
             ctx,
             luts,
         } = self;
-        let mut group = TransactionGroup::with_options_and_luts(f(options)?, luts);
+        let v1 = options.v1;
+        let force_one = options.force_one_transaction;
+        let mut group = match v1 {
+            Some(v1) => TransactionGroup::with_v1_options_and_luts(f(options)?, luts, v1),
+            None => TransactionGroup::with_options_and_luts(f(options)?, luts),
+        };
         for pg in groups {
             group.add(pg)?;
         }
         group.optimize(false);
+        if v1.is_some() && force_one && group.len() > 1 {
+            return Err(crate::Error::custom(
+                "v1 bundle cannot fit in one transaction within its boundaries and limits",
+            ));
+        }
         Ok(Bundle { ctx, group })
     }
 }
@@ -422,21 +455,23 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
         f(client, group, transaction_signers)
     }
 
-    /// Sign each existing transaction as v1, preserving serial/parallel batches.
+    /// Sign transactions packed with [`BundleOptions::v1`].
     ///
-    /// This does not repack or combine transactions. Existing bundle construction
-    /// remains unchanged; each resulting transaction must fit v1's inline-account
-    /// and signed-size limits, even if it previously fit v0 with lookup tables.
-    /// `transaction_config` supplies explicit inline limits and total priority fee
-    /// for each group. Generated Compute Budget instructions are omitted; memo,
-    /// instruction order and all configured/owned signers are preserved.
+    /// Packing, fee estimation and signing use the same stored v1 options and
+    /// each final group's compute budget. Limits and fees are encoded inline;
+    /// memo, instruction order and configured/owned signers are preserved.
+    /// A bundle previously packed as v0 must be rebuilt using v1 options.
     pub fn v1_transactions_with_blockhash(
         &self,
         recent_blockhash: Hash,
-        mut transaction_config: impl FnMut(&AtomicGroup) -> crate::Result<V1TransactionConfig>,
         mut before_sign: impl FnMut(&V1Message) -> crate::Result<()>,
     ) -> crate::Result<Vec<Vec<V1Transaction>>> {
         self.with_inner(|_, group, signers| {
+            let v1 = group.v1_options().ok_or_else(|| {
+                crate::Error::custom(
+                    "v1 transactions require native packing with BundleOptions::v1",
+                )
+            })?;
             let options = group.options();
             group
                 .groups()
@@ -448,12 +483,8 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
                             signers.sign_v1_atomic_instruction_group(
                                 ag,
                                 recent_blockhash,
-                                GetInstructionsOptions {
-                                    memo: options.memo.clone(),
-                                    memo_signers: options.memo_signers.clone(),
-                                    ..Default::default()
-                                },
-                                transaction_config(ag)?,
+                                options.instruction_options(&Default::default()),
+                                v1,
                                 &mut before_sign,
                             )
                         })
@@ -473,13 +504,11 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
     pub async fn send_all_v1_with_options(
         &self,
         recent_blockhash: Hash,
-        transaction_config: impl FnMut(&AtomicGroup) -> crate::Result<V1TransactionConfig>,
         mut config: RpcSendTransactionConfig,
         continue_on_error: bool,
         before_sign: impl FnMut(&V1Message) -> crate::Result<()>,
     ) -> crate::Result<Vec<crate::Result<WithSlot<Signature>>>> {
-        let txns =
-            self.v1_transactions_with_blockhash(recent_blockhash, transaction_config, before_sign)?;
+        let txns = self.v1_transactions_with_blockhash(recent_blockhash, before_sign)?;
         config.encoding = Some(UiTransactionEncoding::Base64);
         config.preflight_commitment = config
             .preflight_commitment
@@ -499,13 +528,31 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
         .await)
     }
 
-    /// Estimate execution fee.
+    /// Estimate fees, saturating unrepresentable v1 totals at `u64::MAX`.
+    ///
+    /// V1 uses its stored pricing policy. Prefer [`Self::try_estimate_execution_fee`]
+    /// when callers need errors rather than a conservative upper bound.
     pub fn estimate_execution_fee(
         &self,
         compute_unit_price_micro_lamports: Option<u64>,
         compute_unit_min_priority_lamports: Option<u64>,
     ) -> u64 {
         self.group.estimate_execution_fee(
+            compute_unit_price_micro_lamports,
+            compute_unit_min_priority_lamports,
+        )
+    }
+
+    /// Estimate checked fees for the selected version and packed groups.
+    ///
+    /// V1 pricing is fixed before packing through [`BundleOptions::v1`]; pass
+    /// `None` for both legacy pricing arguments when estimating a v1 bundle.
+    pub fn try_estimate_execution_fee(
+        &self,
+        compute_unit_price_micro_lamports: Option<u64>,
+        compute_unit_min_priority_lamports: Option<u64>,
+    ) -> crate::Result<u64> {
+        self.group.try_estimate_execution_fee(
             compute_unit_price_micro_lamports,
             compute_unit_min_priority_lamports,
         )
@@ -569,6 +616,11 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
         opts: SendBundleOptions,
         before_sign: impl FnMut(&VersionedMessage) -> crate::Result<()>,
     ) -> Result<Vec<Result<WithSlot<Signature>, crate::Error>>, crate::Error> {
+        if self.group.v1_options().is_some() {
+            return Err(crate::Error::custom(
+                "use the v1 sender for a v1-packed bundle",
+            ));
+        }
         let SendBundleOptions {
             without_compute_budget,
             compute_unit_price_micro_lamports,
@@ -1031,6 +1083,12 @@ mod tests {
     }
 
     fn v1_test_bundle() -> Bundle<'static, std::sync::Arc<solana_sdk::signature::Keypair>> {
+        v1_test_bundle_with_options(Default::default())
+    }
+
+    fn v1_test_bundle_with_options(
+        v1: V1TransactionOptions,
+    ) -> Bundle<'static, std::sync::Arc<solana_sdk::signature::Keypair>> {
         use crate::transaction_builder::Config;
         use solana_sdk::{instruction::AccountMeta, signature::Keypair};
         use std::sync::Arc;
@@ -1042,7 +1100,10 @@ mod tests {
         );
         let owned = Arc::new(Keypair::new());
         let txn = |marker| TransactionBuilder::new(Pubkey::new_unique(), &cfg).args(vec![marker]);
-        let mut bundle = BundleBuilder::from_rpc_client(RpcClient::new_mock("succeeds".into()));
+        let mut bundle = BundleBuilder::from_rpc_client_with_options(
+            RpcClient::new_mock("succeeds".into()),
+            BundleOptions::v1(v1),
+        );
         {
             let mut parallel = bundle.push_parallel();
             parallel.add_with_options(
@@ -1065,8 +1126,10 @@ mod tests {
             .map_err(|(_, err)| err)
             .unwrap();
         bundle
-            .build_with_options(|_| {
+            .build_with_options(|options| {
                 Ok(TransactionGroupOptions {
+                    max_transaction_size: options.max_packet_size.unwrap(),
+                    max_instructions_per_tx: options.max_instructions_for_one_tx,
                     memo: Some("keeper-v1".into()),
                     ..Default::default()
                 })
@@ -1076,23 +1139,22 @@ mod tests {
 
     #[test]
     fn v1_bundle_preserves_batches_memos_and_owned_signers() {
-        let bundle = v1_test_bundle();
+        let bundle = v1_test_bundle_with_options(V1TransactionOptions {
+            priority_fee_lamports: Some(123),
+            ..Default::default()
+        });
         let hash = Hash::new_unique();
-        let config = V1TransactionConfig {
-            compute_unit_limit: 321_000,
+        let config = crate::transaction_v1::TransactionConfig {
+            compute_unit_limit: 250_000,
             priority_fee_lamports: 123,
             ..Default::default()
         };
         let mut callbacks = 0;
         let txns = bundle
-            .v1_transactions_with_blockhash(
-                hash,
-                |_| Ok(config),
-                |_| {
-                    callbacks += 1;
-                    Ok(())
-                },
-            )
+            .v1_transactions_with_blockhash(hash, |_| {
+                callbacks += 1;
+                Ok(())
+            })
             .unwrap();
         assert_eq!(txns.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1]);
         assert_eq!(callbacks, 3);
@@ -1109,6 +1171,78 @@ mod tests {
                 .contains(&solana_sdk::compute_budget::id()));
             for (key, signature) in message.account_keys().iter().zip(tx.signatures()) {
                 assert!(signature.verify(key.as_ref(), &message.serialize()));
+            }
+        }
+        // Memo signatures and the payer are included in the compiled header.
+        assert_eq!(
+            bundle.try_estimate_execution_fee(None, None).unwrap(),
+            20_369
+        );
+        assert!(bundle.try_estimate_execution_fee(Some(1), None).is_err());
+    }
+
+    #[test]
+    fn v1_fee_overflow_is_reported_and_v0_packing_cannot_be_reused() {
+        let bundle = v1_test_bundle_with_options(V1TransactionOptions {
+            priority_fee_lamports: Some(u64::MAX),
+            ..Default::default()
+        });
+        assert!(bundle
+            .try_estimate_execution_fee(None, None)
+            .unwrap_err()
+            .to_string()
+            .contains("overflow"));
+        let v0 = BundleBuilder::<std::sync::Arc<solana_sdk::signature::Keypair>>::from_rpc_client(
+            RpcClient::new_mock("succeeds".into()),
+        )
+        .build()
+        .unwrap();
+        assert!(v0
+            .v1_transactions_with_blockhash(Hash::new_unique(), |_| panic!("not v1 packed"))
+            .unwrap_err()
+            .to_string()
+            .contains("native packing"));
+    }
+
+    #[test]
+    fn v1_builder_keeps_empty_explicit_barriers_and_checks_force_one() {
+        use crate::transaction_builder::Config;
+        use solana_sdk::signature::Keypair;
+        use std::sync::Arc;
+        for force_one_transaction in [false, true] {
+            let cfg = Config::new(
+                Cluster::Devnet,
+                Arc::new(Keypair::new()),
+                CommitmentConfig::confirmed(),
+            );
+            let mut builder = BundleBuilder::from_rpc_client_with_options(
+                RpcClient::new_mock("succeeds".into()),
+                BundleOptions {
+                    force_one_transaction,
+                    ..BundleOptions::v1(Default::default())
+                },
+            );
+            builder
+                .push(TransactionBuilder::new(Pubkey::new_unique(), &cfg).args(vec![1]))
+                .unwrap();
+            builder.push_parallel_group(ParallelGroup::with_options(
+                [],
+                ParallelGroupOptions {
+                    is_mergeable: false,
+                },
+            ));
+            builder
+                .push(TransactionBuilder::new(Pubkey::new_unique(), &cfg).args(vec![2]))
+                .unwrap();
+            if force_one_transaction {
+                assert!(builder
+                    .build()
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("one transaction"));
+            } else {
+                assert_eq!(builder.build().unwrap().len(), 2);
             }
         }
     }
@@ -1206,7 +1340,7 @@ mod tests {
             let mut bundle = v1_test_bundle();
             let hash = Hash::new_unique();
             let signed = bundle
-                .v1_transactions_with_blockhash(hash, |_| Ok(Default::default()), |_| Ok(()))
+                .v1_transactions_with_blockhash(hash, |_| Ok(()))
                 .unwrap();
             let first = *signed[0][0].signature();
             let submitted = Arc::new(Mutex::new(vec![]));
@@ -1229,7 +1363,6 @@ mod tests {
             let results = bundle
                 .send_all_v1_with_options(
                     hash,
-                    |_| Ok(Default::default()),
                     RpcSendTransactionConfig {
                         encoding: Some(UiTransactionEncoding::Base58),
                         ..Default::default()
@@ -1283,7 +1416,7 @@ mod tests {
                 ),
                 BundleOptions {
                     max_packet_size: Some(8192),
-                    ..Default::default()
+                    ..BundleOptions::v1(Default::default())
                 },
             );
             builder
@@ -1305,18 +1438,20 @@ mod tests {
                 .try_push_with_opts(invalid, true)
                 .map_err(|(_, err)| err)
                 .unwrap();
-            let error = builder
-                .build()
-                .unwrap()
-                .send_all_v1_with_options(
-                    Hash::new_unique(),
-                    |_| Ok(Default::default()),
-                    Default::default(),
-                    false,
-                    |_| Ok(()),
-                )
-                .await
-                .unwrap_err();
+            let result = match builder.build() {
+                Ok(bundle) => {
+                    bundle
+                        .send_all_v1_with_options(
+                            Hash::new_unique(),
+                            Default::default(),
+                            false,
+                            |_| Ok(()),
+                        )
+                        .await
+                }
+                Err(err) => Err(err),
+            };
+            let error = result.unwrap_err();
             assert!(
                 error
                     .to_string()
