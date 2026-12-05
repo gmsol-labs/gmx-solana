@@ -321,6 +321,7 @@ impl Config {
                 .max_transaction_instructions
                 .map(|m| m.get())
                 .unwrap_or(DEFAULT_MAX_INSTRUCTIONS_FOR_ONE_TX),
+            ..Default::default()
         }
     }
 

@@ -1,4 +1,10 @@
-use std::{collections::HashMap, fmt, ops::Deref, rc::Rc, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    ops::Deref,
+    rc::Rc,
+    sync::Arc,
+};
 
 use dyn_clone::{clone_trait_object, DynClone};
 use solana_sdk::{
@@ -14,6 +20,20 @@ use crate::{
     address_lookup_table::AddressLookupTables, instruction_group::GetInstructionsOptions,
     AtomicGroup,
 };
+
+// Builders can accumulate the same real signer through payer, borrowed and owned paths.
+pub(crate) fn unique_signers<'a>(
+    signers: impl IntoIterator<Item = &'a dyn Signer>,
+) -> crate::Result<Vec<&'a dyn Signer>> {
+    let mut keys = HashSet::new();
+    let mut unique = Vec::new();
+    for signer in signers {
+        if keys.insert(signer.try_pubkey()?) {
+            unique.push(signer);
+        }
+    }
+    Ok(unique)
+}
 
 /// Boxed Signer.
 pub type LocalBoxSigner = Box<dyn Signer>;
@@ -170,6 +190,25 @@ impl<C: Deref<Target = impl Signer + ?Sized>> TransactionSigners<C> {
             }
         }
         Ok(tx)
+    }
+
+    #[cfg(client)]
+    pub(crate) fn sign_v1_atomic_instruction_group(
+        &self,
+        ag: &AtomicGroup,
+        recent_blockhash: Hash,
+        options: GetInstructionsOptions,
+        config: &crate::transaction_v1::TransactionOptions,
+        before_sign: impl FnOnce(&crate::transaction_v1::Message) -> crate::Result<()>,
+    ) -> crate::Result<crate::transaction_v1::Transaction> {
+        let signers = self.project(ag, options.memo_signers.as_deref().unwrap_or_default());
+        ag.signed_v1_transaction_with_blockhash_and_options(
+            recent_blockhash,
+            config,
+            options,
+            signers.values().map(|signer| *signer as &dyn Signer),
+            before_sign,
+        )
     }
 
     /// Merge two [`TransactionSigners`]s.
