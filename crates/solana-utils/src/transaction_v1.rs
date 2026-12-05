@@ -354,7 +354,7 @@ mod tests {
             signatures: (10..=12).map(|byte| Signature::from([byte; 64])).collect(),
         };
         let expected = base64::engine::general_purpose::STANDARD
-            .decode(include_str!("transaction_v1_reference.b64").trim())
+            .decode(include_str!("../fixtures/transaction_v1_reference.b64").trim())
             .unwrap();
         assert_eq!(transaction.serialize(), expected);
         assert_eq!(
