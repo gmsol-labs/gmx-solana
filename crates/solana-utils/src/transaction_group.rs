@@ -188,6 +188,7 @@ impl TransactionGroup {
     }
 
     /// Create a group whose validation and packing use native v1 rules.
+    #[cfg(any(client, test))]
     pub(crate) fn with_v1_options_and_luts(
         options: TransactionGroupOptions,
         luts: AddressLookupTables,
