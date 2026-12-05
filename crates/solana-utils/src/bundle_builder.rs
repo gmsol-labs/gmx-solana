@@ -1,21 +1,31 @@
 use std::{collections::HashMap, ops::Deref};
 
 use futures_util::{stream::FuturesOrdered, FutureExt, StreamExt};
-use solana_client::{nonblocking::rpc_client::RpcClient, rpc_config::RpcSendTransactionConfig};
+use solana_client::{
+    nonblocking::rpc_client::RpcClient, rpc_client::SerializableTransaction,
+    rpc_config::RpcSendTransactionConfig,
+};
 use solana_sdk::{
     commitment_config::CommitmentConfig, hash::Hash, message::VersionedMessage,
     packet::PACKET_DATA_SIZE, pubkey::Pubkey, signature::Signature, signer::Signer,
     transaction::VersionedTransaction,
 };
+use solana_transaction_status::UiTransactionEncoding;
 
 use crate::{
     address_lookup_table::AddressLookupTables,
     client::SendAndConfirm,
     cluster::Cluster,
-    instruction_group::{AtomicGroupOptions, ComputeBudgetOptions, ParallelGroupOptions},
+    instruction_group::{
+        AtomicGroupOptions, ComputeBudgetOptions, GetInstructionsOptions, ParallelGroupOptions,
+    },
     signer::TransactionSigners,
     transaction_builder::{default_before_sign, TransactionBuilder},
     transaction_group::TransactionGroupOptions,
+    transaction_v1::{
+        Message as V1Message, Transaction as V1Transaction,
+        TransactionConfig as V1TransactionConfig,
+    },
     utils::{inspect_transaction, WithSlot},
     AtomicGroup, ParallelGroup, TransactionGroup,
 };
@@ -412,6 +422,83 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
         f(client, group, transaction_signers)
     }
 
+    /// Sign each existing transaction as v1, preserving serial/parallel batches.
+    ///
+    /// This does not repack or combine transactions. Existing bundle construction
+    /// remains unchanged; each resulting transaction must fit v1's inline-account
+    /// and signed-size limits, even if it previously fit v0 with lookup tables.
+    /// `transaction_config` supplies explicit inline limits and total priority fee
+    /// for each group. Generated Compute Budget instructions are omitted; memo,
+    /// instruction order and all configured/owned signers are preserved.
+    pub fn v1_transactions_with_blockhash(
+        &self,
+        recent_blockhash: Hash,
+        mut transaction_config: impl FnMut(&AtomicGroup) -> crate::Result<V1TransactionConfig>,
+        mut before_sign: impl FnMut(&V1Message) -> crate::Result<()>,
+    ) -> crate::Result<Vec<Vec<V1Transaction>>> {
+        self.with_inner(|_, group, signers| {
+            let options = group.options();
+            group
+                .groups()
+                .iter()
+                .map(|batch| {
+                    batch
+                        .iter()
+                        .map(|ag| {
+                            signers.sign_v1_atomic_instruction_group(
+                                ag,
+                                recent_blockhash,
+                                GetInstructionsOptions {
+                                    memo: options.memo.clone(),
+                                    memo_signers: options.memo_signers.clone(),
+                                    ..Default::default()
+                                },
+                                transaction_config(ag)?,
+                                &mut before_sign,
+                            )
+                        })
+                        .collect()
+                })
+                .collect()
+        })
+    }
+
+    /// Build, submit and confirm v1 transactions using the existing batch order.
+    ///
+    /// All transactions are built before any RPC submission. Build errors cause
+    /// no sends and never fall back to v0 or split transactions. Results retain
+    /// the same per-index, unresolved-send and abort semantics as
+    /// [`Self::send_all_with_opts_detailed`]. The caller supplies the blockhash so
+    /// its lifetime can be tracked when reconciling an unresolved signature.
+    pub async fn send_all_v1_with_options(
+        &self,
+        recent_blockhash: Hash,
+        transaction_config: impl FnMut(&AtomicGroup) -> crate::Result<V1TransactionConfig>,
+        mut config: RpcSendTransactionConfig,
+        continue_on_error: bool,
+        before_sign: impl FnMut(&V1Message) -> crate::Result<()>,
+    ) -> crate::Result<Vec<crate::Result<WithSlot<Signature>>>> {
+        let txns =
+            self.v1_transactions_with_blockhash(recent_blockhash, transaction_config, before_sign)?;
+        config.encoding = Some(UiTransactionEncoding::Base64);
+        config.preflight_commitment = config
+            .preflight_commitment
+            .or(Some(self.ctx.client.commitment().commitment));
+        Ok(send_transaction_batches_detailed(
+            &self.ctx.client,
+            txns,
+            config,
+            continue_on_error,
+            |batch_idx, idx, txn, err| {
+                let hash = txn.message().recent_blockhash();
+                let signature = txn.signature();
+                tracing::error!(%err, %hash, %signature, ?config,
+                    "[batch {batch_idx}] v1 transaction {idx} failed");
+            },
+        )
+        .await)
+    }
+
     /// Estimate execution fee.
     pub fn estimate_execution_fee(
         &self,
@@ -617,6 +704,31 @@ async fn send_all_txns_detailed(
     enable_tracing: bool,
     inspector_cluster: Option<Cluster>,
 ) -> Vec<Result<WithSlot<Signature>, crate::Error>> {
+    send_transaction_batches_detailed(
+        client,
+        txns,
+        config,
+        continue_on_error,
+        |batch_idx, idx, txn, err| {
+            if enable_tracing {
+                let inspector_url =
+                    inspect_transaction(&txn.message, inspector_cluster.as_ref(), false);
+                let hash = txn.message.recent_blockhash();
+                tracing::error!(%err, %hash, ?config,
+                    "[batch {batch_idx}] transaction {idx} failed: {inspector_url}");
+            }
+        },
+    )
+    .await
+}
+
+async fn send_transaction_batches_detailed<T: SerializableTransaction>(
+    client: &impl SendAndConfirm,
+    txns: Vec<Vec<T>>,
+    config: RpcSendTransactionConfig,
+    continue_on_error: bool,
+    on_error: impl Fn(usize, usize, &T, &crate::Error),
+) -> Vec<Result<WithSlot<Signature>, crate::Error>> {
     let size = txns.iter().map(|txns| txns.len()).sum();
     let mut results = Vec::with_capacity(size);
     let mut failed_at = None;
@@ -626,21 +738,13 @@ async fn send_all_txns_detailed(
             .enumerate()
             .map(|(idx, txn)| {
                 tracing::debug!(%batch_idx, "sending transaction {idx}");
-                let inspector_cluster = inspector_cluster.clone();
+                let on_error = &on_error;
                 client
                     .send_and_confirm_transaction_detailed(txn, config)
                     .then(move |res| match res {
                         Ok(signature) => std::future::ready(Ok(signature)),
                         Err(err) => {
-                            if enable_tracing {
-                                let inspector_url = inspect_transaction(
-                                    &txn.message,
-                                    inspector_cluster.as_ref(),
-                                    false,
-                                );
-                                let hash = txn.message.recent_blockhash();
-                                tracing::error!(%err, %hash, ?config, "[batch {batch_idx}] transaction {idx} failed: {inspector_url}");
-                            }
+                            on_error(batch_idx, idx, txn, &err);
                             std::future::ready(Err(err))
                         }
                     })
@@ -924,5 +1028,301 @@ mod tests {
 
         assert!(results.iter().all(Result::is_ok), "{results:?}");
         assert_eq!(signed_with, [given]);
+    }
+
+    fn v1_test_bundle() -> Bundle<'static, std::sync::Arc<solana_sdk::signature::Keypair>> {
+        use crate::transaction_builder::Config;
+        use solana_sdk::{instruction::AccountMeta, signature::Keypair};
+        use std::sync::Arc;
+
+        let cfg = Config::new(
+            Cluster::Devnet,
+            Arc::new(Keypair::new()),
+            CommitmentConfig::confirmed(),
+        );
+        let owned = Arc::new(Keypair::new());
+        let txn = |marker| TransactionBuilder::new(Pubkey::new_unique(), &cfg).args(vec![marker]);
+        let mut bundle = BundleBuilder::from_rpc_client(RpcClient::new_mock("succeeds".into()));
+        {
+            let mut parallel = bundle.push_parallel();
+            parallel.add_with_options(
+                txn(1)
+                    .accounts(vec![AccountMeta::new_readonly(owned.pubkey(), true)])
+                    .owned_signer(owned),
+                AtomicGroupOptions {
+                    is_mergeable: false,
+                },
+            );
+            parallel.add_with_options(
+                txn(2),
+                AtomicGroupOptions {
+                    is_mergeable: false,
+                },
+            );
+        }
+        bundle
+            .try_push_with_opts(txn(3), true)
+            .map_err(|(_, err)| err)
+            .unwrap();
+        bundle
+            .build_with_options(|_| {
+                Ok(TransactionGroupOptions {
+                    memo: Some("keeper-v1".into()),
+                    ..Default::default()
+                })
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn v1_bundle_preserves_batches_memos_and_owned_signers() {
+        let bundle = v1_test_bundle();
+        let hash = Hash::new_unique();
+        let config = V1TransactionConfig {
+            compute_unit_limit: 321_000,
+            priority_fee_lamports: 123,
+            ..Default::default()
+        };
+        let mut callbacks = 0;
+        let txns = bundle
+            .v1_transactions_with_blockhash(
+                hash,
+                |_| Ok(config),
+                |_| {
+                    callbacks += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(txns.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1]);
+        assert_eq!(callbacks, 3);
+        assert_eq!(txns[0][0].signatures().len(), 2);
+        for (index, tx) in txns.iter().flatten().enumerate() {
+            let message = tx.message();
+            assert_eq!(message.recent_blockhash(), &hash);
+            assert_eq!(message.config(), &config);
+            assert_eq!(message.instructions().len(), 2);
+            assert_eq!(message.instructions()[0].data, b"keeper-v1");
+            assert_eq!(message.instructions()[1].data, [index as u8 + 1]);
+            assert!(!message
+                .account_keys()
+                .contains(&solana_sdk::compute_budget::id()));
+            for (key, signature) in message.account_keys().iter().zip(tx.signatures()) {
+                assert!(signature.verify(key.as_ref(), &message.serialize()));
+            }
+        }
+    }
+
+    struct V1Sender {
+        expected: HashMap<Signature, Vec<u8>>,
+        first: Signature,
+        outcome: Outcome,
+        submitted: std::sync::Arc<std::sync::Mutex<Vec<Signature>>>,
+    }
+
+    impl solana_client::rpc_sender::RpcSender for V1Sender {
+        fn send<'a, 'b>(
+            &'a self,
+            request: solana_client::rpc_request::RpcRequest,
+            params: serde_json::Value,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = solana_client::client_error::Result<serde_json::Value>,
+                    > + Send
+                    + 'b,
+            >,
+        >
+        where
+            'a: 'b,
+            Self: 'b,
+        {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            use serde_json::json;
+            use solana_client::rpc_request::RpcRequest;
+            Box::pin(async move {
+                match request {
+                    RpcRequest::SendTransaction => {
+                        assert_eq!(params[1]["encoding"], "base64");
+                        assert_eq!(params[1]["preflightCommitment"], "confirmed");
+                        let wire = STANDARD.decode(params[0].as_str().unwrap()).unwrap();
+                        assert_eq!(wire[0], 0x81);
+                        let signature = *self
+                            .expected
+                            .iter()
+                            .find(|(_, expected)| **expected == wire)
+                            .expect("unexpected signed v1 wire bytes")
+                            .0;
+                        self.submitted.lock().unwrap().push(signature);
+                        if signature == self.first && matches!(self.outcome, Outcome::Unresolved) {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "mock send timeout",
+                            )
+                            .into());
+                        }
+                        Ok(json!(signature.to_string()))
+                    }
+                    RpcRequest::GetSignatureStatuses => {
+                        let signature: Signature = params[0][0].as_str().unwrap().parse().unwrap();
+                        let err =
+                            if signature == self.first && matches!(self.outcome, Outcome::Failed) {
+                                json!("AccountNotFound")
+                            } else {
+                                serde_json::Value::Null
+                            };
+                        let status = if err.is_null() {
+                            json!({"Ok": null})
+                        } else {
+                            json!({"Err": err})
+                        };
+                        Ok(json!({"context": {"slot": 42}, "value": [{
+                            "slot": 42, "confirmations": null, "err": err,
+                            "status": status, "confirmationStatus": "finalized"
+                        }]}))
+                    }
+                    _ => panic!("unexpected RPC request: {request:?}"),
+                }
+            })
+        }
+
+        fn get_transport_stats(&self) -> solana_client::rpc_sender::RpcTransportStats {
+            Default::default()
+        }
+        fn url(&self) -> String {
+            "mock-v1-bundle".into()
+        }
+    }
+
+    #[tokio::test]
+    async fn v1_bundle_sends_exact_wire_with_stable_outcomes_and_abort_indices() {
+        use solana_client::rpc_client::RpcClientConfig;
+        use std::sync::{Arc, Mutex};
+        for (outcome, continue_on_error, expected_tags) in [
+            (Outcome::Failed, false, ["failed", "ok", "aborted"]),
+            (Outcome::Failed, true, ["failed", "ok", "ok"]),
+            (Outcome::Unresolved, false, ["unresolved", "ok", "aborted"]),
+        ] {
+            let mut bundle = v1_test_bundle();
+            let hash = Hash::new_unique();
+            let signed = bundle
+                .v1_transactions_with_blockhash(hash, |_| Ok(Default::default()), |_| Ok(()))
+                .unwrap();
+            let first = *signed[0][0].signature();
+            let submitted = Arc::new(Mutex::new(vec![]));
+            bundle.ctx.client = RpcClient::new_sender(
+                V1Sender {
+                    expected: signed
+                        .iter()
+                        .flatten()
+                        .map(|tx| (*tx.signature(), tx.serialize()))
+                        .collect(),
+                    first,
+                    outcome,
+                    submitted: submitted.clone(),
+                },
+                RpcClientConfig {
+                    commitment_config: CommitmentConfig::confirmed(),
+                    ..Default::default()
+                },
+            );
+            let results = bundle
+                .send_all_v1_with_options(
+                    hash,
+                    |_| Ok(Default::default()),
+                    RpcSendTransactionConfig {
+                        encoding: Some(UiTransactionEncoding::Base58),
+                        ..Default::default()
+                    },
+                    continue_on_error,
+                    |_| Ok(()),
+                )
+                .await
+                .unwrap();
+            assert_eq!(tags(&results), expected_tags);
+            assert_eq!(
+                submitted.lock().unwrap().len(),
+                if continue_on_error { 3 } else { 2 }
+            );
+            if matches!(outcome, Outcome::Unresolved) {
+                assert_eq!(
+                    results[0].as_ref().unwrap_err().unresolved_signature(),
+                    Some(&first)
+                );
+            }
+            if !continue_on_error {
+                assert!(matches!(
+                    results[2],
+                    Err(crate::Error::SendAborted { failed_at: 0 })
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn v1_bundle_build_failure_submits_nothing() {
+        use crate::transaction_builder::Config;
+        use solana_sdk::{instruction::AccountMeta, signature::Keypair};
+        use std::sync::Arc;
+
+        for oversized in [false, true] {
+            let cfg = Config::new(
+                Cluster::Devnet,
+                Arc::new(Keypair::new()),
+                CommitmentConfig::confirmed(),
+            );
+            let mut builder = BundleBuilder::from_rpc_client_with_options(
+                RpcClient::new_sender(
+                    V1Sender {
+                        expected: HashMap::new(),
+                        first: Signature::default(),
+                        outcome: Outcome::Landed,
+                        submitted: Default::default(),
+                    },
+                    Default::default(),
+                ),
+                BundleOptions {
+                    max_packet_size: Some(8192),
+                    ..Default::default()
+                },
+            );
+            builder
+                .try_push_with_opts(
+                    TransactionBuilder::new(Pubkey::new_unique(), &cfg).args(vec![1]),
+                    true,
+                )
+                .map_err(|(_, err)| err)
+                .unwrap();
+            let invalid = TransactionBuilder::new(Pubkey::new_unique(), &cfg);
+            let invalid = if oversized {
+                invalid.args(vec![0; 4096])
+            } else {
+                invalid
+                    .args(vec![2])
+                    .accounts(vec![AccountMeta::new_readonly(Pubkey::new_unique(), true)])
+            };
+            builder
+                .try_push_with_opts(invalid, true)
+                .map_err(|(_, err)| err)
+                .unwrap();
+            let error = builder
+                .build()
+                .unwrap()
+                .send_all_v1_with_options(
+                    Hash::new_unique(),
+                    |_| Ok(Default::default()),
+                    Default::default(),
+                    false,
+                    |_| Ok(()),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(if oversized { "4096" } else { "missing signer" }),
+                "{error}"
+            );
+        }
     }
 }

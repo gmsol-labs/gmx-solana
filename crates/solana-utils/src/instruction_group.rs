@@ -305,6 +305,37 @@ impl AtomicGroup {
         ))
     }
 
+    #[cfg(client)]
+    pub(crate) fn signed_v1_transaction_with_blockhash_and_options<'a>(
+        &'a self,
+        recent_blockhash: Hash,
+        config: crate::transaction_v1::TransactionConfig,
+        mut options: GetInstructionsOptions,
+        external_signers: impl IntoIterator<Item = &'a dyn Signer>,
+        before_sign: impl FnOnce(&crate::transaction_v1::Message) -> crate::Result<()>,
+    ) -> crate::Result<crate::transaction_v1::Transaction> {
+        options.compute_budget.without_compute_budget = true;
+        let instructions = self
+            .instructions_with_options(options)
+            .map(|ix| ix.into_owned())
+            .collect::<Vec<_>>();
+        let message = crate::transaction_v1::Message::try_compile(
+            self.payer(),
+            &instructions,
+            recent_blockhash,
+            config,
+        )?;
+        before_sign(&message)?;
+        let signers = crate::signer::unique_signers(
+            external_signers.into_iter().chain(
+                self.owned_signers
+                    .values()
+                    .map(|signer| signer as &dyn Signer),
+            ),
+        )?;
+        message.try_sign(&signers)
+    }
+
     /// Create partially signed transaction with the given blockhash and options.
     pub fn partially_signed_transaction_with_blockhash_and_options(
         &self,
