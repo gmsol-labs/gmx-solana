@@ -1048,19 +1048,6 @@ where
     }
 
     async fn build_txns(&mut self, options: BundleOptions) -> crate::Result<BundleBuilder<'a, C>> {
-        let [pre_builder, execute_order, post_builder] = self.build_parts().await?;
-        let mut bundle = self.client.bundle_with_options(options);
-        bundle
-            .try_push(pre_builder)
-            .map_err(|(_, err)| err)?
-            .try_push(execute_order)
-            .map_err(|(_, err)| err)?
-            .try_push(post_builder)
-            .map_err(|(_, err)| err)?;
-        Ok(bundle)
-    }
-
-    pub(crate) async fn build_parts(&mut self) -> crate::Result<[TransactionBuilder<'a, C>; 3]> {
         let hint = self.prepare_hint().await?;
         let [claimable_long_token_account_for_user, claimable_short_token_account_for_user, claimable_pnl_token_account_for_holding] =
             self.claimable_accounts().await?;
@@ -1362,7 +1349,15 @@ where
             );
         }
 
-        Ok([pre_builder, execute_order, post_builder])
+        let mut bundle = self.client.bundle_with_options(options);
+        bundle
+            .try_push(pre_builder)
+            .map_err(|(_, err)| err)?
+            .try_push(execute_order)
+            .map_err(|(_, err)| err)?
+            .try_push(post_builder)
+            .map_err(|(_, err)| err)?;
+        Ok(bundle)
     }
 }
 
@@ -2401,74 +2396,4 @@ impl<C> SetExecutionFee for UpdateAdlBuilder<'_, C> {
     fn set_execution_fee(&mut self, _lamports: u64) -> &mut Self {
         self
     }
-}
-
-#[cfg(all(test, feature = "pyth"))]
-pub(crate) fn pyth_order_fixture<'a>(
-    client: &'a crate::Client<Arc<solana_sdk::signature::Keypair>>,
-    kind: OrderKind,
-) -> ExecuteOrderBuilder<'a, Arc<solana_sdk::signature::Keypair>> {
-    use gmsol_programs::bytemuck::Zeroable;
-    use gmsol_utils::token_config::TokenRecord;
-
-    let store_address = Pubkey::new_unique();
-    let long = Pubkey::new_unique();
-    let short = Pubkey::new_unique();
-    let market_token = Pubkey::new_unique();
-    let mut store: Store = Zeroable::zeroed();
-    store.amount.claimable_time_window = 3600;
-    store.address.holding = Pubkey::new_unique();
-    let feeds = TokensWithFeed::try_from_records(vec![
-        TokenRecord::new(
-            long,
-            Pubkey::new_from_array([1; 32]),
-            PriceProviderKind::Pyth,
-        ),
-        TokenRecord::new(
-            short,
-            Pubkey::new_from_array([2; 32]),
-            PriceProviderKind::Pyth,
-        ),
-    ])
-    .unwrap();
-    let mut builder = ExecuteOrderBuilder::try_new(
-        client,
-        &store_address,
-        &Pubkey::new_unique(),
-        &Pubkey::new_unique(),
-        true,
-    )
-    .unwrap();
-    builder
-        .token_map(Pubkey::new_unique())
-        .recent_timestamp(1_700_000_000);
-    builder.hint = Some(ExecuteOrderHint {
-        kind,
-        store_program_id: *client.store_program_id(),
-        store: Arc::new(store),
-        market_token,
-        position: Some(Pubkey::new_unique()),
-        builder_fee_factor: 0,
-        owner: Pubkey::new_unique(),
-        receiver: Pubkey::new_unique(),
-        rent_receiver: Pubkey::new_unique(),
-        user: Pubkey::new_unique(),
-        referrer: None,
-        initial_collateral_token_and_account: Some((long, Pubkey::new_unique())),
-        final_output_token_and_account: Some((short, Pubkey::new_unique())),
-        long_token_and_account: Some((long, Pubkey::new_unique())),
-        short_token_and_account: Some((short, Pubkey::new_unique())),
-        long_token_mint: long,
-        short_token_mint: short,
-        pnl_token: long,
-        feeds,
-        swap: SwapActionParams {
-            current_market_token: market_token,
-            ..Default::default()
-        },
-        should_unwrap_native_token: false,
-        callback: None,
-        virtual_inventories: Default::default(),
-    });
-    builder
 }
