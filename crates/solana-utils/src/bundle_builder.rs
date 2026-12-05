@@ -317,6 +317,71 @@ impl<'a, C: Deref<Target = impl Signer> + Clone> BundleBuilder<'a, C> {
         &self.luts
     }
 
+    /// Require this native v1 bundle's nonempty instructions to execute atomically.
+    ///
+    /// Preserves instruction order and rejects existing nonmergeable boundaries or
+    /// different payers. Empty groups contribute neither instructions nor compute
+    /// budget. The resulting batch cannot merge with surrounding batches; normal
+    /// [`Self::build`] validation rejects it if it exceeds native transaction limits.
+    pub fn try_into_v1_atomic(mut self) -> crate::Result<Self> {
+        if self.options.v1.is_none() {
+            return Err(crate::Error::custom(
+                "atomic v1 composition requires native v1 bundle options",
+            ));
+        }
+        let mut merged: Option<AtomicGroup> = None;
+        let mut previous_batch: Option<&ParallelGroup> = None;
+        let mut units = 0u64;
+        for batch in &self.groups {
+            if batch.iter().all(|atomic| atomic.is_empty()) {
+                continue;
+            }
+            if let Some(previous) = previous_batch {
+                if !previous.is_mergeable() || !batch.is_mergeable() {
+                    return Err(crate::Error::custom(
+                        "atomic v1 composition cannot cross a nonmergeable boundary",
+                    ));
+                }
+            }
+            previous_batch = Some(batch);
+            for atomic in batch.iter().filter(|atomic| !atomic.is_empty()) {
+                units += u64::from(atomic.compute_budget().limit());
+                if units > u64::from(crate::compute_budget::ComputeBudget::MAX_COMPUTE_UNIT) {
+                    return Err(crate::Error::custom(
+                        "atomic v1 composition exceeds the compute unit limit",
+                    ));
+                }
+                if let Some(first) = &mut merged {
+                    if !first.is_mergeable() || !atomic.is_mergeable() {
+                        return Err(crate::Error::custom(
+                            "atomic v1 composition cannot cross a nonmergeable boundary",
+                        ));
+                    }
+                    if first.payer() != atomic.payer() {
+                        return Err(crate::Error::custom(
+                            "atomic v1 composition requires the same payer",
+                        ));
+                    }
+                    first.merge(atomic.clone());
+                } else {
+                    merged = Some(atomic.clone());
+                }
+            }
+        }
+        self.groups = merged
+            .map(|atomic| {
+                ParallelGroup::with_options(
+                    [atomic],
+                    ParallelGroupOptions {
+                        is_mergeable: false,
+                    },
+                )
+            })
+            .into_iter()
+            .collect();
+        Ok(self)
+    }
+
     /// Get the mutable reference of the address lookup table cache.
     pub fn luts_mut(&mut self) -> &mut AddressLookupTables {
         &mut self.luts
@@ -1202,6 +1267,80 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("native packing"));
+    }
+
+    #[test]
+    fn v1_atomic_composition_preserves_order_and_ignores_empty_budgets() {
+        use crate::{compute_budget::ComputeBudget, transaction_builder::Config};
+        use solana_sdk::signature::Keypair;
+        use std::sync::Arc;
+
+        let cfg = Config::new(
+            Cluster::Devnet,
+            Arc::new(Keypair::new()),
+            CommitmentConfig::confirmed(),
+        );
+        let mut builder = BundleBuilder::from_rpc_client_with_options(
+            RpcClient::new_mock("succeeds".into()),
+            BundleOptions::v1(Default::default()),
+        );
+        for tag in [1, 2] {
+            builder
+                .try_push(
+                    TransactionBuilder::new(Pubkey::new_unique(), &cfg)
+                        .args(vec![tag])
+                        .compute_budget(ComputeBudget::default().with_limit(700_000)),
+                )
+                .map_err(|(_, err)| err)
+                .unwrap();
+            builder.push_parallel_group(ParallelGroup::from(AtomicGroup::new(&cfg.payer())));
+        }
+        let builder = builder.try_into_v1_atomic().unwrap();
+        assert_eq!(builder.groups.len(), 1);
+        assert!(!builder.groups[0].is_mergeable());
+        let atomic = builder.groups[0].single().unwrap();
+        assert_eq!(atomic.compute_budget().limit(), 1_400_000);
+        assert_eq!(
+            atomic.iter().map(|ix| ix.data[0]).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert_eq!(builder.build().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn v1_atomic_composition_rejects_oversized_transactions_without_splitting() {
+        use crate::{compute_budget::ComputeBudget, transaction_builder::Config};
+        use solana_sdk::signature::Keypair;
+        use std::sync::Arc;
+
+        let cfg = Config::new(
+            Cluster::Localnet,
+            Arc::new(Keypair::new()),
+            CommitmentConfig::confirmed(),
+        );
+        for (units, bytes, expected) in
+            [(800_000, 0, "compute unit limit"), (400_000, 2200, "4096")]
+        {
+            let mut builder = BundleBuilder::from_rpc_client_with_options(
+                RpcClient::new_mock("succeeds".into()),
+                BundleOptions::v1(Default::default()),
+            );
+            for _ in 0..2 {
+                builder
+                    .push(
+                        TransactionBuilder::new(Pubkey::new_unique(), &cfg)
+                            .args(vec![1; bytes])
+                            .compute_budget(ComputeBudget::default().with_limit(units)),
+                    )
+                    .unwrap();
+            }
+            let error = builder
+                .try_into_v1_atomic()
+                .and_then(BundleBuilder::build)
+                .err()
+                .expect("an oversized atomic transaction must fail construction");
+            assert!(error.to_string().contains(expected), "{error}");
+        }
     }
 
     #[test]

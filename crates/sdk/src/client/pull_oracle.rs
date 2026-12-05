@@ -10,7 +10,7 @@ use gmsol_utils::{oracle::PriceProviderKind, token_config::TokensWithFeed};
 use solana_sdk::{pubkey::Pubkey, signer::Signer};
 use time::OffsetDateTime;
 
-use super::{feeds_parser::FeedAddressMap, Client};
+use super::{feeds_parser::FeedAddressMap, ops::exchange::order::ExecuteOrderBuilder, Client};
 
 /// Build with pull oracle instructions.
 pub struct WithPullOracle<O, T>
@@ -84,6 +84,94 @@ impl<O: PullOracle, T> WithPullOracle<O, T> {
         T: PullOraclePriceConsumer,
     {
         Ok(Self::from_consumer(pull_oracle, builder, after).await?.0)
+    }
+}
+
+/// Pull-oracle order execution with the supplied price updates in one v1 transaction.
+///
+/// Claimable account preparation and cleanup remain outside that transaction.
+/// Build with [`MakeBundleBuilder::build_v1`], including when using
+/// [`EstimateFee`](gmsol_solana_utils::make_bundle_builder::EstimateFee).
+pub struct AtomicOrderWithPullOracle<'a, C, O: PullOracle>(
+    WithPullOracle<O, ExecuteOrderBuilder<'a, C>>,
+);
+
+impl<'a, C, O: PullOracle> WithPullOracle<O, ExecuteOrderBuilder<'a, C>> {
+    /// Require all oracle post instructions and this order's execution in one v1 transaction.
+    ///
+    /// This includes VAA writes and verification. Building fails if the atomic
+    /// transaction exceeds v1 limits; it is never split into multiple transactions.
+    /// For multiple price providers, supply a composite oracle that returns all
+    /// required updates; this method does not fetch additional prices.
+    pub fn atomic_execution(self) -> AtomicOrderWithPullOracle<'a, C, O> {
+        AtomicOrderWithPullOracle(self)
+    }
+}
+
+impl<C, O: PullOracle> AtomicOrderWithPullOracle<'_, C, O> {
+    /// Temporary oracle accounts created by the most recent successful build.
+    pub fn temporary_accounts(&self) -> &[Pubkey] {
+        self.0.temporary_accounts()
+    }
+}
+
+impl<'a, C: Deref<Target = impl Signer> + Clone, O> MakeBundleBuilder<'a, C>
+    for AtomicOrderWithPullOracle<'a, C, O>
+where
+    O: PostPullOraclePrices<'a, C>,
+{
+    async fn build_with_options(
+        &mut self,
+        options: BundleOptions,
+    ) -> gmsol_solana_utils::Result<BundleBuilder<'a, C>> {
+        let with_oracle = &mut self.0;
+        with_oracle.temporary_accounts.clear();
+        if options.v1.is_none() {
+            return Err(gmsol_solana_utils::Error::custom(
+                "atomic pull-oracle order execution requires v1 options",
+            ));
+        }
+        let (instructions, map) = with_oracle
+            .pull_oracle
+            .fetch_price_update_instructions(&with_oracle.price_updates, options.clone())
+            .await
+            .map_err(gmsol_solana_utils::Error::custom)?;
+        for (kind, feeds) in map {
+            with_oracle
+                .builder
+                .process_feeds(kind, feeds)
+                .map_err(gmsol_solana_utils::Error::custom)?;
+        }
+        let [pre, execute, post] = with_oracle
+            .builder
+            .build_parts()
+            .await
+            .map_err(gmsol_solana_utils::Error::custom)?;
+        let PriceUpdateInstructions {
+            post: mut atomic,
+            close,
+            temporary_accounts,
+        } = instructions;
+        atomic.push(execute)?;
+        let atomic = atomic.try_into_v1_atomic()?;
+
+        let mut bundle = pre.into_bundle_with_options(options)?;
+        bundle.append(atomic, true)?;
+        bundle.push(post)?;
+        bundle.append(close, true)?;
+        with_oracle.temporary_accounts = temporary_accounts;
+        Ok(bundle)
+    }
+}
+
+impl<C, O: PullOracle> SetExecutionFee for AtomicOrderWithPullOracle<'_, C, O> {
+    fn is_execution_fee_estimation_required(&self) -> bool {
+        self.0.is_execution_fee_estimation_required()
+    }
+
+    fn set_execution_fee(&mut self, lamports: u64) -> &mut Self {
+        self.0.set_execution_fee(lamports);
+        self
     }
 }
 
