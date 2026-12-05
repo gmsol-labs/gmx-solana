@@ -195,7 +195,7 @@ impl<C> BundleBuilder<'_, C> {
 
     /// Push a [`ParallelGroup`].
     pub fn push_parallel_group(&mut self, group: ParallelGroup) -> &mut Self {
-        if !group.is_empty() || (self.options.v1.is_some() && !group.is_mergeable()) {
+        if !group.is_empty() {
             self.groups.push(group);
         }
         self
@@ -1205,11 +1205,13 @@ mod tests {
     }
 
     #[test]
-    fn v1_builder_keeps_empty_explicit_barriers_and_checks_force_one() {
+    fn v1_builder_ignores_empty_groups_and_honors_nonempty_flags() {
         use crate::transaction_builder::Config;
         use solana_sdk::signature::Keypair;
         use std::sync::Arc;
-        for force_one_transaction in [false, true] {
+        for (force_one_transaction, separate) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
             let cfg = Config::new(
                 Cluster::Devnet,
                 Arc::new(Keypair::new()),
@@ -1232,9 +1234,14 @@ mod tests {
                 },
             ));
             builder
-                .push(TransactionBuilder::new(Pubkey::new_unique(), &cfg).args(vec![2]))
+                .try_push_with_opts(
+                    TransactionBuilder::new(Pubkey::new_unique(), &cfg).args(vec![2]),
+                    separate,
+                )
+                .map_err(|(_, err)| err)
                 .unwrap();
-            if force_one_transaction {
+            assert_eq!(builder.len(), 2);
+            if force_one_transaction && separate {
                 assert!(builder
                     .build()
                     .err()
@@ -1242,7 +1249,7 @@ mod tests {
                     .to_string()
                     .contains("one transaction"));
             } else {
-                assert_eq!(builder.build().unwrap().len(), 2);
+                assert_eq!(builder.build().unwrap().len(), if separate { 2 } else { 1 });
             }
         }
     }

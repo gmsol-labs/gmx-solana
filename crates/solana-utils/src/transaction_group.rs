@@ -253,9 +253,6 @@ impl TransactionGroup {
     pub fn add(&mut self, group: impl Into<ParallelGroup>) -> crate::Result<&mut Self> {
         let group = group.into();
         if group.is_empty() {
-            if self.v1.is_some() && !group.is_mergeable() {
-                self.groups.push(group);
-            }
             return Ok(self);
         }
         self.validate_instruction_group(&group)?;
@@ -344,42 +341,23 @@ impl TransactionGroup {
 
     fn optimize_v1(&mut self, allow_payer_change: bool) -> &mut Self {
         let mut batches: Vec<ParallelGroup> = Vec::new();
-        // Empty groups have no transaction. Carry any explicit barrier to the
-        // next populated group rather than silently permitting a merge across it.
-        let mut pending_batch_barrier = false;
         for batch in std::mem::take(&mut self.groups) {
-            let mut options = batch.options().clone();
-            options.is_mergeable &= !pending_batch_barrier;
+            let options = batch.options().clone();
             let mut packed: Vec<AtomicGroup> = Vec::new();
-            let mut atomic_barrier = false;
-            for atomic in batch.iter() {
-                if atomic.is_empty() {
-                    atomic_barrier |= !atomic.is_mergeable();
-                    continue;
-                }
-                if !atomic_barrier {
-                    if let Some(previous) = packed.last() {
-                        if let Some(candidate) =
-                            self.merge_v1_candidate(previous, atomic, allow_payer_change)
-                        {
-                            *packed.last_mut().unwrap() = candidate;
-                            continue;
-                        }
+            for atomic in batch.iter().filter(|atomic| !atomic.is_empty()) {
+                if let Some(previous) = packed.last() {
+                    if let Some(candidate) =
+                        self.merge_v1_candidate(previous, atomic, allow_payer_change)
+                    {
+                        *packed.last_mut().unwrap() = candidate;
+                        continue;
                     }
                 }
-                let mut atomic = atomic.clone();
-                if atomic_barrier {
-                    atomic.set_is_mergeable(false);
-                }
-                packed.push(atomic);
-                atomic_barrier = false;
+                packed.push(atomic.clone());
             }
             if packed.is_empty() {
-                pending_batch_barrier |= !options.is_mergeable || atomic_barrier;
                 continue;
             }
-            // A trailing explicit empty atomic barrier also blocks the next batch.
-            pending_batch_barrier = atomic_barrier;
             let current = ParallelGroup::with_options(packed, options);
             if let Some(previous) = batches.last() {
                 if previous.is_mergeable() && current.is_mergeable() {
@@ -396,16 +374,6 @@ impl TransactionGroup {
                 }
             }
             batches.push(current);
-        }
-        if pending_batch_barrier {
-            // Retain a trailing barrier as an empty batch, which has no fee or
-            // transaction, so a later add/optimize cannot merge across it.
-            batches.push(ParallelGroup::with_options(
-                [],
-                crate::instruction_group::ParallelGroupOptions {
-                    is_mergeable: false,
-                },
-            ));
         }
         self.groups = batches;
         self
@@ -1110,13 +1078,20 @@ mod v1_tests {
     }
 
     #[test]
-    fn respects_both_sides_flags_payers_and_empty_barriers() -> crate::Result<()> {
+    fn respects_merge_flags_and_payers_while_ignoring_empty_groups() -> crate::Result<()> {
+        use crate::instruction_group::{AtomicGroupOptions, ParallelGroupOptions};
+
         let payer = Pubkey::new_unique();
         for blocked in 0..2 {
             let mut group = native(options());
             for idx in 0..2 {
-                let mut ag = atomic(&payer, 1, 0, 100_000);
-                ag.set_is_mergeable(idx != blocked);
+                let ag = AtomicGroup::with_instructions_and_options(
+                    &payer,
+                    [atomic(&payer, 1, 0, 100_000)[0].clone()],
+                    AtomicGroupOptions {
+                        is_mergeable: idx != blocked,
+                    },
+                );
                 group.add(ag)?;
             }
             group.optimize(false);
@@ -1132,13 +1107,40 @@ mod v1_tests {
         }
         let mut group = native(options());
         group.add(atomic(&payer, 1, 0, 100_000))?;
-        let mut empty = AtomicGroup::new(&payer);
-        empty.set_is_mergeable(false);
-        group.add(empty)?;
+        group.add(ParallelGroup::with_options(
+            [],
+            ParallelGroupOptions {
+                is_mergeable: false,
+            },
+        ))?;
+        let empty = AtomicGroup::with_instructions_and_options(
+            &payer,
+            [],
+            AtomicGroupOptions {
+                is_mergeable: false,
+            },
+        );
+        group.add(ParallelGroup::with_options(
+            [empty.clone()],
+            ParallelGroupOptions {
+                is_mergeable: false,
+            },
+        ))?;
         group.optimize(false);
         group.add(atomic(&payer, 1, 0, 100_000))?;
         group.optimize(false);
-        assert_eq!(group.len(), 2);
+        assert_eq!(group.len(), 1);
+        assert!(group.groups()[0].is_mergeable());
+        assert!(group.groups()[0][0].is_mergeable());
+        let mut group = native(options());
+        group.add(ParallelGroup::from_iter([
+            atomic(&payer, 1, 0, 100_000),
+            empty,
+            atomic(&payer, 1, 0, 100_000),
+        ]))?;
+        group.optimize(false);
+        assert_eq!(group.len(), 1);
+        assert!(group.groups()[0][0].is_mergeable());
         let mut group = native(options());
         group.add(atomic(&payer, 1, 0, 100_000))?;
         group.add(atomic(&Pubkey::new_unique(), 1, 0, 100_000))?;

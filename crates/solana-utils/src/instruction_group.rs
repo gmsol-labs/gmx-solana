@@ -104,10 +104,6 @@ impl AtomicGroup {
         self.options().is_mergeable
     }
 
-    pub(crate) fn set_is_mergeable(&mut self, is_mergeable: bool) {
-        self.options.is_mergeable = is_mergeable;
-    }
-
     /// Returns the options of the group.
     pub fn options(&self) -> &AtomicGroupOptions {
         &self.options
