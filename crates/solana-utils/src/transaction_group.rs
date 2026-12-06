@@ -326,16 +326,13 @@ impl TransactionGroup {
         {
             return None;
         }
-        // Check before merge: ComputeBudget's legacy addition is u32 and its
-        // legacy instruction builder clamps excessive limits.
-        let units = u64::from(first.compute_budget().limit())
-            + u64::from(second.compute_budget().limit())
-            + u64::from(self.options.extra_compute_units());
-        if units == 0 || units > u64::from(crate::compute_budget::ComputeBudget::MAX_COMPUTE_UNIT) {
-            return None;
-        }
         let mut candidate = first.clone();
         candidate.merge(second.clone());
+        // Match v0's effective CU cap, reserving the per-transaction extra units.
+        let max_units = crate::compute_budget::ComputeBudget::MAX_COMPUTE_UNIT
+            - self.options.extra_compute_units();
+        let units = candidate.compute_budget().limit().min(max_units);
+        candidate.compute_budget_mut().set_limit(units);
         self.validate_one(&candidate).ok()?;
         Some(candidate)
     }
@@ -911,12 +908,12 @@ mod v1_tests {
     }
 
     #[test]
-    fn validates_cu_before_merge_and_keeps_parallel_topology() -> crate::Result<()> {
+    fn validates_cu_and_keeps_oversized_parallel_groups() -> crate::Result<()> {
         let payer = Pubkey::new_unique();
         let mut group = native(options());
         group.add(ParallelGroup::from_iter([
-            atomic(&payer, 1, 0, 800_000),
-            atomic(&payer, 1, 0, 800_000),
+            atomic(&payer, 1, 2100, 800_000),
+            atomic(&payer, 1, 2100, 800_000),
         ]))?;
         group.add(atomic(&payer, 1, 0, 100_000))?;
         group.optimize(false);
@@ -927,6 +924,51 @@ mod v1_tests {
             .add(atomic(&payer, 1, 0, 1_400_001))
             .is_err());
         assert!(native(options()).add(atomic(&payer, 1, 0, 0)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn caps_merged_cu_without_splitting_valid_transactions() -> crate::Result<()> {
+        use solana_sdk::signature::Keypair;
+
+        let payer = Keypair::new();
+        for extra_units in [0, 50_000] {
+            let mut opts = options();
+            opts.extra_compute_units = Some(extra_units);
+            let mut group = native(opts);
+            let mut instructions = Vec::new();
+            // Price updates, account preparation, execution and account cleanup.
+            for (count, units) in [(2, 400_000), (2, 600_000), (3, 800_000), (2, 600_000)] {
+                let ag = atomic(&payer.pubkey(), count, 20, units);
+                instructions.extend(ag.iter().cloned());
+                group.add(ag)?;
+            }
+            group.optimize(false);
+            assert_eq!(group.len(), 1);
+            let ag = &group.groups()[0][0];
+            assert_eq!(ag.compute_budget().limit(), 1_400_000 - extra_units);
+            let message = ag.v1_message_with_blockhash_and_options(
+                Hash::new_unique(),
+                group.v1_options().unwrap(),
+                group.options.instruction_options(&Default::default()),
+            )?;
+            let txn = message.try_sign(&[&payer])?;
+            let message = txn.message();
+            assert_eq!(message.config().compute_unit_limit, 1_400_000);
+            assert_eq!(message.config().priority_fee_lamports, 70_000);
+            assert_eq!(message.instructions().len(), instructions.len());
+            for (actual, expected) in message.instructions().iter().zip(&instructions) {
+                assert_eq!(
+                    message.account_keys()[usize::from(actual.program_id_index)],
+                    expected.program_id,
+                );
+                assert_eq!(actual.data, expected.data);
+            }
+            assert_eq!(
+                group.try_estimate_execution_fee(None, None)?,
+                5_000 + message.config().priority_fee_lamports,
+            );
+        }
         Ok(())
     }
 
