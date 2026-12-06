@@ -62,6 +62,7 @@ pyth-solana-receiver-sdk = "1.0.1"
 pythnet-sdk = "2.3.1"
 rand = "0.7.3"
 reqwest = "0.12.15"
+reqwest-0-11 = { package = "reqwest", version = "0.11.27", default-features = false }
 reqwest-websocket = "0.4.3"
 ruint = { version = "1.15.0", default-features = false }
 rust-embed = "8.7.2"
@@ -96,6 +97,7 @@ switchboard-on-demand-client = { version = "0.2.15" }
 thiserror = "1.0.69"
 tokio = { version = "1.41.0", default-features = false }
 tokio-stream = "0.1.15"
+tokio-tungstenite = { version = "0.20.1", default-features = false }
 toml = "0.8.22"
 tower = "0.5.1"
 tracing = "0.1.40"
