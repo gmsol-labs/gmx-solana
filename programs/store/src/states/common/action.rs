@@ -253,6 +253,35 @@ impl ActionHeader {
         )
     }
 
+    /// Record a cancel or update requested by the owner.
+    ///
+    /// The effective time is fixed here and nothing changes it afterwards: a
+    /// pending change cannot be withdrawn or replaced, and another one cannot
+    /// be requested until it is completed. Returns the effective time.
+    pub(crate) fn request_change(
+        &mut self,
+        change: PendingChange,
+        delay: u64,
+        clock: &Clock,
+    ) -> Result<i64> {
+        require!(
+            self.action_state()?.is_pending(),
+            CoreError::PreconditionsAreNotMet
+        );
+        require!(change != PendingChange::None, CoreError::Internal);
+        require!(
+            self.pending_change()? == PendingChange::None,
+            CoreError::RequestChangePending
+        );
+        let effective_at = clock
+            .unix_timestamp
+            .checked_add_unsigned(delay)
+            .ok_or_else(|| error!(CoreError::ValueOverflow))?;
+        self.pending_change = change.into();
+        self.pending_effective_at = effective_at;
+        Ok(effective_at)
+    }
+
     fn clear_pending_change(&mut self) {
         self.pending_change = PendingChange::None.into();
         self.pending_effective_at = 0;
@@ -528,6 +557,15 @@ mod tests {
     const PENDING_EFFECTIVE_AT_OFFSET: usize = 368;
 
     const EFFECTIVE_AT: i64 = 1_030;
+    const REQUEST_TS: i64 = 1_000;
+    const DELAY: u64 = 30;
+
+    fn request_clock() -> Clock {
+        Clock {
+            unix_timestamp: REQUEST_TS,
+            ..Clock::default()
+        }
+    }
 
     #[test]
     fn action_header_layout() {
@@ -592,5 +630,54 @@ mod tests {
             assert!(header.pending_change().unwrap() == PendingChange::None);
             assert_eq!(header.pending_effective_at, 0);
         }
+    }
+
+    #[test]
+    fn a_requested_change_takes_effect_after_the_delay() {
+        let mut header = ActionHeader::default();
+        let effective_at = header
+            .request_change(PendingChange::Cancel, DELAY, &request_clock())
+            .unwrap();
+        assert_eq!(effective_at, REQUEST_TS + DELAY as i64);
+        assert_eq!(
+            header.pending_effective_at(PendingChange::Cancel).unwrap(),
+            Some(effective_at)
+        );
+        assert!(header
+            .pending_effective_at(PendingChange::Update)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn a_pending_change_cannot_be_replaced() {
+        let mut header = ActionHeader::default();
+        header
+            .request_change(PendingChange::Update, DELAY, &request_clock())
+            .unwrap();
+        for change in [PendingChange::Cancel, PendingChange::Update] {
+            assert_eq!(
+                header
+                    .request_change(change, 0, &request_clock())
+                    .unwrap_err(),
+                error!(CoreError::RequestChangePending)
+            );
+        }
+        assert_eq!(
+            header.pending_effective_at(PendingChange::Update).unwrap(),
+            Some(REQUEST_TS + DELAY as i64)
+        );
+    }
+
+    #[test]
+    fn a_change_cannot_be_requested_on_a_finished_action() {
+        let mut header = ActionHeader::default();
+        header.cancelled().unwrap();
+        assert_eq!(
+            header
+                .request_change(PendingChange::Cancel, DELAY, &request_clock())
+                .unwrap_err(),
+            error!(CoreError::PreconditionsAreNotMet)
+        );
     }
 }

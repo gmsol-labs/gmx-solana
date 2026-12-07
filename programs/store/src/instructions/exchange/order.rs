@@ -22,7 +22,7 @@ use crate::{
     order::internal::Close,
     states::{
         callback::CallbackAuthority,
-        common::action::{Action, On},
+        common::action::{Action, On, PendingChange},
         feature::ActionDisabledFlag,
         order::{Order, OrderKind},
         position::PositionKind,
@@ -1064,6 +1064,10 @@ impl UpdateOrderV2<'_> {
                         .map_err(|err| error!(err))?,
                     ActionDisabledFlag::Update,
                 )?;
+            require!(
+                order.header.pending_change()? == PendingChange::None,
+                CoreError::RequestChangePending
+            );
         }
 
         let id = ctx

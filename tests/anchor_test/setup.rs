@@ -97,6 +97,10 @@ const PYTH_FETCH_RETRY_DELAY: Duration = Duration::from_secs(2);
 /// on-chain as `OracleTimestampsAreSmallerThanRequired`.
 const PYTH_EXECUTE_CLOCK_ADVANCE_DELAY: Duration = Duration::from_secs(5);
 
+/// How often [`Deployment::execute_with_latest_pyth`] reads the validator clock
+/// while it waits to send.
+const LAND_AT_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Select execution metadata after oracle preparation, before deriving claimable accounts.
 pub(crate) struct CurrentOrderTimestamp<'a, 'b> {
     pub(crate) execute: &'b mut ExecuteOrderBuilder<'a, SignerRef>,
@@ -2328,7 +2332,33 @@ impl Deployment {
         T: PullOraclePriceConsumer + MakeBundleBuilder<'a, SignerRef>,
     {
         sleep(PYTH_EXECUTE_CLOCK_ADVANCE_DELAY).await;
+        self.execute_with_latest_pyth(
+            execute,
+            None,
+            None,
+            compute_unit_price_micro_lamports,
+            skip_preflight,
+            enable_tracing,
+        )
+        .await
+    }
 
+    /// Execute with the latest Pyth prices, fetched now.
+    ///
+    /// With `after`, the prices must be published at or after it. With
+    /// `land_at`, the transactions are sent once the validator clock reaches it.
+    pub(crate) async fn execute_with_latest_pyth<'a, T>(
+        &'a self,
+        execute: &mut T,
+        after: Option<time::OffsetDateTime>,
+        land_at: Option<i64>,
+        compute_unit_price_micro_lamports: Option<u64>,
+        skip_preflight: bool,
+        enable_tracing: bool,
+    ) -> gmsol_sdk::Result<()>
+    where
+        T: PullOraclePriceConsumer + MakeBundleBuilder<'a, SignerRef>,
+    {
         let mut with_oracle = {
             let mut attempt = 0;
             loop {
@@ -2337,7 +2367,7 @@ impl Deployment {
                 // `execute` is `&mut T` and `WithPullOracle::new` takes the
                 // consumer by value, so reborrow with `&mut *execute` to keep
                 // `execute` usable across retry iterations.
-                match WithPullOracle::new(oracle, &mut *execute, None).await {
+                match WithPullOracle::new(oracle, &mut *execute, after).await {
                     Ok(with_oracle) => break with_oracle,
                     Err(err) if attempt < PYTH_FETCH_MAX_RETRIES => {
                         attempt += 1;
@@ -2349,10 +2379,14 @@ impl Deployment {
             }
         };
 
-        match with_oracle
-            .build()
-            .await?
-            .build()?
+        let bundle = with_oracle.build().await?.build()?;
+        if let Some(land_at) = land_at {
+            while Self::clock_timestamp(&self.client).await? < land_at {
+                sleep(LAND_AT_POLL_INTERVAL).await;
+            }
+        }
+
+        match bundle
             .send_all_with_opts_detailed(
                 SendBundleOptions {
                     compute_unit_price_micro_lamports,

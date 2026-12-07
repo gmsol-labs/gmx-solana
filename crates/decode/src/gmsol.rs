@@ -13,9 +13,9 @@ pub mod programs {
             BuilderFeeSet, BuilderFeeSettled, DepositExecuted, DepositRemoved, GlvDepositRemoved,
             GlvPricing, GlvTokenValue, GlvWithdrawalRemoved, GtAllowanceConsumed, GtBuyback,
             GtDelegationUpdated, GtUpdated, InsufficientFundingFeePayment, MarketFeesUpdated,
-            MarketStateUpdated, MarketTokenValue, OrderRemoved, OrderUpdated, PositionDecreased,
-            PositionIncreased, ShiftRemoved, SwapExecuted, TradeEvent, WithdrawalExecuted,
-            WithdrawalRemoved,
+            MarketStateUpdated, MarketTokenValue, OrderCancelRequested, OrderRemoved, OrderUpdated,
+            PositionDecreased, PositionIncreased, ShiftRemoved, SwapExecuted, TradeEvent,
+            WithdrawalExecuted, WithdrawalRemoved,
         },
     };
 
@@ -62,6 +62,7 @@ pub mod programs {
     impl_decode_for_cpi_event!(BuilderFeeSet);
     impl_decode_for_cpi_event!(BuilderFeeSettled);
     impl_decode_for_cpi_event!(BuilderFeeClaimed);
+    impl_decode_for_cpi_event!(OrderCancelRequested);
 
     untagged!(
         GMSOLAccountData,
@@ -117,6 +118,7 @@ pub mod programs {
             BuilderFeeSet,
             BuilderFeeSettled,
             BuilderFeeClaimed,
+            OrderCancelRequested,
             UnknownOwnedData
         ]
     );

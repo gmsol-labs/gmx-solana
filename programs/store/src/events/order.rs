@@ -376,3 +376,31 @@ impl InitSpace for OrderUpdated {
 }
 
 impl Event for OrderUpdated {}
+
+/// An event indicating that the owner requested a cancel of a pending
+/// limit-type order.
+#[event]
+#[cfg_attr(feature = "debug", derive(Debug))]
+#[derive(Clone, InitSpace)]
+pub struct OrderCancelRequested {
+    /// Store.
+    pub store: Pubkey,
+    /// Order.
+    pub order: Pubkey,
+    /// Order ID.
+    pub id: u64,
+    /// Market token.
+    pub market_token: Pubkey,
+    /// Owner.
+    pub owner: Pubkey,
+    /// The time the cancel was requested.
+    pub requested_at: i64,
+    /// The time the cancel takes effect.
+    pub effective_at: i64,
+}
+
+impl InitSpace for OrderCancelRequested {
+    const INIT_SPACE: usize = <Self as Space>::INIT_SPACE;
+}
+
+impl Event for OrderCancelRequested {}

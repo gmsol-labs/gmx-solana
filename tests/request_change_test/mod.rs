@@ -8,20 +8,38 @@
 pub mod setup;
 
 mod builder_fee;
+mod cancel;
 mod expiry;
 
-use std::time::Duration;
+use std::{
+    future::Future,
+    panic::{resume_unwind, AssertUnwindSafe},
+    time::Duration,
+};
 
+use eyre::OptionExt;
+use futures_util::FutureExt;
+use gmsol_programs::gmsol_store::{
+    client::{accounts, args},
+    events::OrderCancelRequested,
+};
 use gmsol_sdk::{
     client::ops::{ConfigOps, ExchangeOps, UserOps},
     constants::MARKET_USD_UNIT,
+    decode::gmsol::programs::GMSOLCPIEvent,
     Client,
 };
-use gmsol_solana_utils::signer::SignerRef;
+use gmsol_solana_utils::{
+    make_bundle_builder::SetExecutionFee, signer::SignerRef,
+    transaction_builder::TransactionBuilder,
+};
 use gmsol_store::CoreError;
-use gmsol_utils::{action::ActionState, config::AmountKey};
-use solana_sdk::pubkey::Pubkey;
-use tokio::sync::OnceCell;
+use gmsol_utils::{
+    action::ActionState,
+    config::{ActionDisabledFlag, AmountKey, DomainDisabledFlag},
+};
+use solana_sdk::{commitment_config::CommitmentConfig, pubkey::Pubkey};
+use tokio::sync::{Mutex, OnceCell};
 
 use setup::{current_deployment, CurrentOrderTimestamp, Deployment, Guard};
 
@@ -37,8 +55,10 @@ pub(crate) const TEST_ORACLE_MAX_AGE: u64 = 30;
 
 const _: () = assert!(TEST_ORACLE_MAX_AGE < TEST_REQUEST_EXPIRATION);
 
-/// Request change delay of this set's store, in seconds.
-pub(crate) const TEST_REQUEST_CHANGE_DELAY: u64 = 5;
+/// Request change delay of this set's store, in seconds. Long enough for a
+/// test to fetch a price after a request and land it before the request takes
+/// effect.
+pub(crate) const TEST_REQUEST_CHANGE_DELAY: u64 = 15;
 
 /// The store amounts this set runs with.
 const STORE_AMOUNTS: [(AmountKey, u64); 3] = [
@@ -60,11 +80,39 @@ pub(crate) const SIZE_USD: u128 = 5_000;
 const LONG_TOKEN_LIQUIDITY: u64 = 1_000_019;
 const SHORT_TOKEN_LIQUIDITY: u64 = 6_000_000_000_019;
 
+/// The trigger price, in USD, of the tests' limit increases: a long one
+/// executes at the current price, and a short one does not.
+const LIMIT_INCREASE_TRIGGER_PRICE_USD: u128 = 400_000;
+/// The trigger price, in USD, of the tests' stop losses, which do not execute.
+const STOP_LOSS_TRIGGER_PRICE_USD: u128 = 1;
+/// How long after an order's creation the validator clock must be before a
+/// price fetched then is from the order's creation on. The same margin as
+/// [`Deployment::execute_with_pyth`] waits.
+pub(crate) const PRICE_AFTER_CREATION_SECS: i64 = 5;
+
+/// The execution fee the keeper claims in [`Deployment::execute_order`], in
+/// lamports. Within what every order deposits at creation.
+pub(crate) const EXECUTION_FEE_LAMPORTS: u64 = 5_000;
+
+/// Serializes the tests that toggle a StopLossDecrease feature flag.
+static STOP_LOSS_DECREASE_FLAG_LOCK: Mutex<()> = Mutex::const_new(());
+
 /// Assert that a transaction failed with `expected`.
 pub(crate) fn assert_core_error(err: gmsol_solana_utils::Error, expected: CoreError) {
     assert_eq!(
         gmsol_sdk::Error::from(err).anchor_error_code(),
         Some(expected.into())
+    );
+}
+
+/// Assert that an execution from [`Deployment::execute_order`] failed with
+/// `expected`.
+pub(crate) fn assert_execution_error(err: eyre::Report, expected: CoreError) {
+    assert_eq!(
+        err.downcast_ref::<gmsol_sdk::Error>()
+            .and_then(gmsol_sdk::Error::anchor_error_code),
+        Some(expected.into()),
+        "unexpected error: {err:?}"
     );
 }
 
@@ -123,6 +171,201 @@ impl Deployment {
     pub(crate) async fn collateral_balance(&self, owner: &Pubkey) -> eyre::Result<u64> {
         let token = self.token(COLLATERAL_TOKEN).expect("must exist").address;
         Ok(self.get_ata_amount(&token, owner).await?.unwrap_or(0))
+    }
+
+    fn collateral_unit_price(&self, price_usd: u128) -> u128 {
+        let decimals = self
+            .token(COLLATERAL_TOKEN)
+            .expect("must exist")
+            .config
+            .decimals;
+        price_usd * MARKET_USD_UNIT / 10u128.pow(u32::from(decimals))
+    }
+
+    /// Create a LimitIncrease of [`COLLATERAL_AMOUNT`] for `owner`. A long one
+    /// executes at the current price, and a short one does not.
+    pub(crate) async fn create_limit_increase(
+        &self,
+        owner: &Client<SignerRef>,
+        market_token: &Pubkey,
+        is_long: bool,
+    ) -> eyre::Result<Pubkey> {
+        let (rpc, order) = owner
+            .limit_increase(
+                &self.store,
+                market_token,
+                is_long,
+                SIZE_USD * MARKET_USD_UNIT,
+                self.collateral_unit_price(LIMIT_INCREASE_TRIGGER_PRICE_USD),
+                true,
+                COLLATERAL_AMOUNT,
+            )
+            .prepare_final_output_token_escrow(true)
+            .build_with_address()
+            .await?;
+        rpc.send().await?;
+        Ok(order)
+    }
+
+    /// Open a long position of `owner` with [`COLLATERAL_AMOUNT`], and create a
+    /// StopLossDecrease on it that does not execute.
+    pub(crate) async fn create_stop_loss(
+        &self,
+        owner: &Client<SignerRef>,
+        market_token: &Pubkey,
+    ) -> eyre::Result<Pubkey> {
+        let (rpc, increase) = owner
+            .market_increase(
+                &self.store,
+                market_token,
+                true,
+                COLLATERAL_AMOUNT,
+                true,
+                SIZE_USD * MARKET_USD_UNIT,
+            )
+            .build_with_address()
+            .await?;
+        rpc.send().await?;
+        let created_at = owner.order(&increase).await?.header.updated_at;
+        self.execute_order(&increase, false, Some(created_at), None, true)
+            .await?;
+
+        let (rpc, order) = owner
+            .stop_loss(
+                &self.store,
+                market_token,
+                true,
+                SIZE_USD * MARKET_USD_UNIT,
+                self.collateral_unit_price(STOP_LOSS_TRIGGER_PRICE_USD),
+                true,
+                0,
+            )
+            .build_with_address()
+            .await?;
+        rpc.send().await?;
+        Ok(order)
+    }
+
+    /// Execute `order` as the keeper with the latest Pyth prices, claiming
+    /// [`EXECUTION_FEE_LAMPORTS`], without closing it.
+    ///
+    /// With `after`, the prices must be published at or after it. With
+    /// `land_at`, the prices are fetched now and the execution is sent once the
+    /// validator clock reaches it.
+    pub(crate) async fn execute_order(
+        &self,
+        order: &Pubkey,
+        cancel_on_execution_error: bool,
+        after: Option<i64>,
+        land_at: Option<i64>,
+        skip_preflight: bool,
+    ) -> eyre::Result<()> {
+        let keeper = self.user_client(Self::DEFAULT_KEEPER)?;
+        let mut execute = keeper.execute_order(
+            &self.store,
+            &self.oracle(),
+            order,
+            cancel_on_execution_error,
+        )?;
+        execute
+            .close(false)
+            .add_alt(self.common_alt().clone())
+            .add_alt(self.market_alt().clone())
+            .set_execution_fee(EXECUTION_FEE_LAMPORTS);
+        let after = after
+            .map(time::OffsetDateTime::from_unix_timestamp)
+            .transpose()?;
+        self.execute_with_latest_pyth(
+            &mut CurrentOrderTimestamp {
+                execute: &mut execute,
+                clock_client: &keeper,
+            },
+            after,
+            land_at,
+            None,
+            skip_preflight,
+            true,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Build `request_cancel_order` for `order`, signed by `owner`.
+    pub(crate) fn request_cancel_order<'a>(
+        &self,
+        owner: &'a Client<SignerRef>,
+        order: &Pubkey,
+    ) -> TransactionBuilder<'a, SignerRef> {
+        owner
+            .store_transaction()
+            .anchor_args(args::RequestCancelOrder {})
+            .anchor_accounts(accounts::RequestCancelOrder {
+                owner: owner.payer(),
+                store: self.store,
+                order: *order,
+                event_authority: owner.store_event_authority(),
+                program: *owner.store_program_id(),
+            })
+    }
+
+    /// Read the [`OrderCancelRequested`] event of `order`'s last transaction.
+    pub(crate) async fn last_cancel_requested(
+        &self,
+        client: &Client<SignerRef>,
+        order: &Pubkey,
+    ) -> eyre::Result<OrderCancelRequested> {
+        let slot = client.get_slot(None).await?;
+        client
+            .last_order_events(order, slot, CommitmentConfig::confirmed())
+            .await?
+            .into_iter()
+            .find_map(|event| match event {
+                GMSOLCPIEvent::OrderCancelRequested(event) => Some(event),
+                _ => None,
+            })
+            .ok_or_eyre("no `OrderCancelRequested` event was emitted")
+    }
+
+    /// Run `fut` with `action` disabled for StopLossDecrease orders, and
+    /// enable it again however `fut` ends.
+    pub(crate) async fn with_stop_loss_decrease_flag_disabled<Fut, T>(
+        &self,
+        action: ActionDisabledFlag,
+        fut: Fut,
+    ) -> eyre::Result<T>
+    where
+        Fut: Future<Output = eyre::Result<T>>,
+    {
+        let _lock = STOP_LOSS_DECREASE_FLAG_LOCK.lock().await;
+        let keeper = self.user_client(Self::DEFAULT_KEEPER)?;
+        keeper
+            .toggle_feature(
+                &self.store,
+                DomainDisabledFlag::StopLossDecrease,
+                action,
+                false,
+            )
+            .send_without_preflight()
+            .await?;
+
+        let result = AssertUnwindSafe(fut).catch_unwind().await;
+
+        let restored = keeper
+            .toggle_feature(
+                &self.store,
+                DomainDisabledFlag::StopLossDecrease,
+                action,
+                true,
+            )
+            .send_without_preflight()
+            .await;
+
+        let value = match result {
+            Ok(result) => result?,
+            Err(panic) => resume_unwind(panic),
+        };
+        restored?;
+        Ok(value)
     }
 
     async fn insert_store_amounts(&self, amounts: &[(AmountKey, u64)]) -> eyre::Result<()> {
