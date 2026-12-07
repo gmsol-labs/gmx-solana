@@ -595,6 +595,8 @@ pub mod gmsol_store {
     /// - The [`authority`](InsertConfig::authority) must be a signer and have the CONFIG_KEEPER role
     ///   in the store.
     /// - The provided `key` must be defined in [`AmountKey`](crate::states::AmountKey).
+    /// - The `amount` for `RequestChangeDelay` must not exceed
+    ///   [`MAX_REQUEST_CHANGE_DELAY`](crate::constants::MAX_REQUEST_CHANGE_DELAY).
     /// - The store must be initialized and owned by this program.
     #[access_control(internal::Authenticate::only_config_keeper(&ctx))]
     pub fn insert_amount(ctx: Context<InsertConfig>, key: String, amount: u64) -> Result<()> {
@@ -1992,6 +1994,9 @@ pub mod gmsol_store {
     /// - Any escrow account is not owned by the `deposit` or does not match the `deposit` records.
     /// - Any associated token account address is invalid.
     /// - The deposit is not in a cancelled or completed state when closed by a non-owner.
+    /// - If the `executor` is the owner and the `deposit` is pending, it must have expired while
+    ///   the store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) is
+    ///   not zero.
     pub fn close_deposit<'info>(
         ctx: Context<'_, '_, 'info, 'info, CloseDeposit<'info>>,
         reason: String,
@@ -2096,6 +2101,9 @@ pub mod gmsol_store {
     /// - Any required escrow accounts are not properly initialized or not owned by the `withdrawal`.
     /// - Any associated token accounts have invalid addresses.
     /// - The withdrawal is not in a cancelled or completed state when the executor is not the owner
+    /// - If the `executor` is the owner and the `withdrawal` is pending, it must have expired while
+    ///   the store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) is
+    ///   not zero.
     pub fn close_withdrawal<'info>(
         ctx: Context<'_, '_, 'info, 'info, CloseWithdrawal<'info>>,
         reason: String,
@@ -2249,6 +2257,9 @@ pub mod gmsol_store {
     /// - The escrow accounts must be owned and recorded in the `order`.
     /// - The addresses of the ATAs must be valid.
     /// - The `order` must be cancelled or completed if the `executor` is not the owner.
+    /// - If the `executor` is the owner and the `order` is a pending market order, it must have
+    ///   expired while the store's
+    ///   [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) is not zero.
     /// - The feature must be enabled for closing the given kind of `order`.
     /// - The accounts related to callback must be provided if
     ///   [`callback_authority`](CloseOrderV2::callback_authority) is provided.
@@ -2835,6 +2846,9 @@ pub mod gmsol_store {
     ///   the derived associated token account address for the `to_market_token` and `owner`.
     /// - If the `executor` is not the `owner`, the `shift` must be in either cancelled or completed
     ///   state.
+    /// - If the `executor` is the owner and the `shift` is pending, it must have expired while
+    ///   the store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) is
+    ///   not zero.
     pub fn close_shift<'info>(
         ctx: Context<'_, '_, 'info, 'info, CloseShift<'info>>,
         reason: String,
@@ -3693,6 +3707,9 @@ pub mod gmsol_store {
     ///   - Must be recorded in the [`glv_deposit`](CloseGlvDeposit::glv_deposit)
     /// - The addresses of the ATAs must be valid associated token addresses derived from the respective tokens and `owner`
     /// - All token programs must match their corresponding token accounts
+    /// - If the `executor` is the owner and the GLV deposit is pending, it must have expired while
+    ///   the store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) is
+    ///   not zero.
     pub fn close_glv_deposit<'info>(
         ctx: Context<'_, '_, 'info, 'info, CloseGlvDeposit<'info>>,
         reason: String,
@@ -3848,6 +3865,9 @@ pub mod gmsol_store {
     /// - The addresses of the ATAs must be valid associated token addresses derived from the respective tokens and `owner`
     /// - All token programs must match their corresponding token accounts
     /// - If the `executor` is not the `owner`, the [`glv_withdrawal`](CloseGlvWithdrawal::glv_withdrawal) must be either cancelled or executed.
+    /// - If the `executor` is the owner and the GLV withdrawal is pending, it must have expired while
+    ///   the store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) is
+    ///   not zero.
     pub fn close_glv_withdrawal<'info>(
         ctx: Context<'_, '_, 'info, 'info, CloseGlvWithdrawal<'info>>,
         reason: String,
@@ -4703,6 +4723,9 @@ pub enum CoreError {
     /// once a fee were charged.
     #[msg("the order's final output token escrow is not initialized")]
     BuilderFeeFinalOutputTokenEscrowNotInitialized,
+    /// The owner cannot cancel the request before it expires.
+    #[msg("the request cannot be cancelled by its owner before it expires")]
+    RequestNotExpired,
     // NOTE: New variants must be appended here to keep existing error codes stable.
 }
 

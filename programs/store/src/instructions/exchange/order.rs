@@ -735,6 +735,13 @@ impl<'info> internal::Close<'info, Order> for CloseOrderV2<'info> {
         bumps.store_wallet
     }
 
+    fn validate_owner_cancel(&self) -> Result<()> {
+        if self.order.load()?.params().kind()?.is_market() {
+            return self.validate_request_expired();
+        }
+        Ok(())
+    }
+
     #[inline(never)]
     fn process(
         &self,

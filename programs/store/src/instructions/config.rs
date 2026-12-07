@@ -1,7 +1,14 @@
+use std::str::FromStr;
+
 use crate::states::{Amount, Factor};
 use anchor_lang::prelude::*;
 
-use crate::{states::Store, utils::internal};
+use crate::{
+    constants,
+    states::{AmountKey, Store},
+    utils::internal,
+    CoreError,
+};
 
 /// The accounts definition of instructions for updating configs.
 #[derive(Accounts)]
@@ -30,6 +37,15 @@ pub(crate) fn unchecked_insert_amount(
     key: &str,
     amount: Amount,
 ) -> Result<()> {
+    let parsed_key =
+        AmountKey::from_str(key).map_err(|_| error!(CoreError::InvalidStoreConfigKey))?;
+    if matches!(parsed_key, AmountKey::RequestChangeDelay) {
+        require_gte!(
+            constants::MAX_REQUEST_CHANGE_DELAY,
+            amount,
+            CoreError::InvalidArgument
+        );
+    }
     *ctx.accounts.store.load_mut()?.get_amount_mut(key)? = amount;
     Ok(())
 }
