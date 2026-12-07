@@ -680,17 +680,23 @@ impl Order {
     /// Overwriting is intentional, and is the whole of the re-checkpointing
     /// behavior: no other code path touches these fields, so between two calls
     /// the checkpoint cannot change.
+    ///
+    /// The checkpoint moves the order's price bounds to `clock`. A market order,
+    /// or any order while `delayed` (the store's request change delay is not
+    /// zero), accepts it only in the slot it was created or last updated in.
     pub(crate) fn set_builder_fee(
         &mut self,
         builder: Pubkey,
         factor: u128,
         clock: &Clock,
+        delayed: bool,
     ) -> Result<()> {
         // Market orders cannot use update_order, so their header still carries
         // the creation slot. A later checkpoint would move updated_at and
-        // extend their execution window. This also prevents late revocation;
-        // the owner can cancel the pending order instead.
-        if self.params.kind()?.is_market() {
+        // extend their execution window. Under a request change delay, a later
+        // checkpoint could change the outcome of an execution already in
+        // flight. To drop the fee after that slot, cancel the order.
+        if self.params.kind()?.is_market() || delayed {
             require_eq!(
                 self.header.updated_at_slot,
                 clock.slot,
@@ -1157,11 +1163,50 @@ mod tests {
                 unix_timestamp: timestamp,
                 ..Clock::default()
             };
-            order.set_builder_fee(builder, factor, &clock).unwrap();
+            order
+                .set_builder_fee(builder, factor, &clock, false)
+                .unwrap();
             assert_eq!(order.header.updated_at, timestamp);
             assert_eq!(order.header.updated_at_slot, slot);
             assert_eq!(order.builder(), Some(&builder));
             assert_eq!(order.builder_fee_factor(), factor);
+        }
+    }
+
+    #[test]
+    fn builder_fee_checkpoints_in_a_later_slot_are_refused_under_a_request_change_delay() {
+        let builder = Pubkey::new_unique();
+        let creation_clock = Clock {
+            slot: CREATION_SLOT,
+            unix_timestamp: CREATION_TIMESTAMP,
+            ..Clock::default()
+        };
+        let later_clock = Clock {
+            slot: CREATION_SLOT + 1,
+            unix_timestamp: CREATION_TIMESTAMP + 1,
+            ..Clock::default()
+        };
+        for kind in [
+            OrderKind::LimitIncrease,
+            OrderKind::LimitDecrease,
+            OrderKind::StopLossDecrease,
+        ] {
+            let mut order = test_order(kind);
+            order
+                .set_builder_fee(builder, 1, &creation_clock, true)
+                .unwrap();
+            for factor in [0, 1, 2] {
+                assert_eq!(
+                    order
+                        .set_builder_fee(Pubkey::new_unique(), factor, &later_clock, true)
+                        .unwrap_err(),
+                    error!(CoreError::PreconditionsAreNotMet)
+                );
+            }
+            assert_eq!(order.builder(), Some(&builder));
+            assert_eq!(order.builder_fee_factor(), 1);
+            assert_eq!(order.header.updated_at, CREATION_TIMESTAMP);
+            assert_eq!(order.header.updated_at_slot, CREATION_SLOT);
         }
     }
 
@@ -1176,7 +1221,9 @@ mod tests {
                 unix_timestamp: CREATION_TIMESTAMP,
                 ..Clock::default()
             };
-            order.set_builder_fee(builder, 1, &creation_clock).unwrap();
+            order
+                .set_builder_fee(builder, 1, &creation_clock, false)
+                .unwrap();
             assert_eq!(order.header.updated_at, CREATION_TIMESTAMP);
             assert_eq!(order.header.updated_at_slot, CREATION_SLOT);
 
@@ -1187,7 +1234,7 @@ mod tests {
             };
             assert_eq!(
                 order
-                    .set_builder_fee(other_builder, 0, &later_clock)
+                    .set_builder_fee(other_builder, 0, &later_clock, false)
                     .unwrap_err(),
                 error!(CoreError::PreconditionsAreNotMet)
             );

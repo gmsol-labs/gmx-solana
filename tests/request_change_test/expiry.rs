@@ -2,58 +2,24 @@
 //! request that expires before it does.
 
 use gmsol_sdk::{
-    client::ops::{ConfigOps, ExchangeOps, UserOps},
+    client::ops::{ConfigOps, ExchangeOps},
     constants::MARKET_USD_UNIT,
     Client,
 };
 use gmsol_solana_utils::signer::SignerRef;
 use gmsol_store::{constants::MAX_REQUEST_CHANGE_DELAY, CoreError};
 use gmsol_utils::{action::ActionState, config::AmountKey};
-use solana_sdk::pubkey::Pubkey;
 
 use super::{
-    request_change_deployment,
+    assert_core_error, request_change_deployment,
     setup::{CurrentOrderTimestamp, Deployment},
-    wait_for_clock, TEST_ORACLE_MAX_AGE, TEST_REQUEST_CHANGE_DELAY, TEST_REQUEST_EXPIRATION,
+    wait_for_clock, COLLATERAL_AMOUNT, SIZE_USD, TEST_ORACLE_MAX_AGE, TEST_REQUEST_CHANGE_DELAY,
+    TEST_REQUEST_EXPIRATION,
 };
 
-const MARKET: [&str; 3] = ["fBTC", "fBTC", "USDG"];
-const COLLATERAL_TOKEN: &str = "fBTC";
-const LONG_TOKEN_LIQUIDITY: u64 = 1_000_019;
-const SHORT_TOKEN_LIQUIDITY: u64 = 6_000_000_000_019;
-const COLLATERAL_AMOUNT: u64 = 100_000;
 const DEPOSIT_AMOUNT: u64 = 100_000;
-const SIZE_USD: u128 = 5_000;
 /// A long increase never executes at this acceptable price.
 const UNMET_ACCEPTABLE_PRICE: u128 = 1;
-
-fn assert_core_error(err: gmsol_solana_utils::Error, expected: CoreError) {
-    assert_eq!(
-        gmsol_sdk::Error::from(err).anchor_error_code(),
-        Some(expected.into())
-    );
-}
-
-async fn collateral_balance(deployment: &Deployment, owner: &Pubkey) -> eyre::Result<u64> {
-    let token = deployment
-        .token(COLLATERAL_TOKEN)
-        .expect("must exist")
-        .address;
-    Ok(deployment.get_ata_amount(&token, owner).await?.unwrap_or(0))
-}
-
-async fn funded_owner(deployment: &Deployment) -> eyre::Result<(Client<SignerRef>, Pubkey)> {
-    let store = &deployment.store;
-    let owner = deployment.funded_client().await?;
-    owner.prepare_user(store)?.send().await?;
-    let market_token = *deployment
-        .prepare_market(MARKET, LONG_TOKEN_LIQUIDITY, SHORT_TOKEN_LIQUIDITY, true)
-        .await?;
-    deployment
-        .mint_or_transfer_to(COLLATERAL_TOKEN, &owner.payer(), COLLATERAL_AMOUNT)
-        .await?;
-    Ok((owner, market_token))
-}
 
 async fn wait_for_expiry(client: &Client<SignerRef>, updated_at: i64) -> eyre::Result<()> {
     wait_for_clock(
@@ -81,8 +47,8 @@ async fn owner_cannot_close_pending_market_order_before_expiry() -> eyre::Result
     let _enter = span.enter();
 
     let store = &deployment.store;
-    let (owner, market_token) = funded_owner(deployment).await?;
-    let balance_before = collateral_balance(deployment, &owner.payer()).await?;
+    let (owner, market_token) = deployment.funded_owner().await?;
+    let balance_before = deployment.collateral_balance(&owner.payer()).await?;
 
     let (rpc, order) = owner
         .market_increase(
@@ -111,7 +77,7 @@ async fn owner_cannot_close_pending_market_order_before_expiry() -> eyre::Result
     wait_for_expiry(&owner, updated_at).await?;
     owner.close_order(&order)?.build().await?.send().await?;
     assert_eq!(
-        collateral_balance(deployment, &owner.payer()).await?,
+        deployment.collateral_balance(&owner.payer()).await?,
         balance_before
     );
 
@@ -125,8 +91,8 @@ async fn owner_cannot_close_pending_deposit_before_expiry() -> eyre::Result<()> 
     let _enter = span.enter();
 
     let store = &deployment.store;
-    let (owner, market_token) = funded_owner(deployment).await?;
-    let balance_before = collateral_balance(deployment, &owner.payer()).await?;
+    let (owner, market_token) = deployment.funded_owner().await?;
+    let balance_before = deployment.collateral_balance(&owner.payer()).await?;
 
     let (rpc, deposit) = owner
         .create_deposit(store, &market_token)
@@ -154,7 +120,7 @@ async fn owner_cannot_close_pending_deposit_before_expiry() -> eyre::Result<()> 
         .send()
         .await?;
     assert_eq!(
-        collateral_balance(deployment, &owner.payer()).await?,
+        deployment.collateral_balance(&owner.payer()).await?,
         balance_before
     );
 
@@ -169,7 +135,7 @@ async fn owner_cannot_close_pending_withdrawal_before_expiry() -> eyre::Result<(
 
     let store = &deployment.store;
     let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
-    let (owner, market_token) = funded_owner(deployment).await?;
+    let (owner, market_token) = deployment.funded_owner().await?;
 
     let (rpc, deposit) = owner
         .create_deposit(store, &market_token)
@@ -228,8 +194,8 @@ async fn keeper_closes_cancelled_requests_immediately() -> eyre::Result<()> {
 
     let store = &deployment.store;
     let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
-    let (owner, market_token) = funded_owner(deployment).await?;
-    let balance_before = collateral_balance(deployment, &owner.payer()).await?;
+    let (owner, market_token) = deployment.funded_owner().await?;
+    let balance_before = deployment.collateral_balance(&owner.payer()).await?;
 
     let (rpc, order) = owner
         .market_increase(
@@ -278,7 +244,7 @@ async fn keeper_closes_cancelled_requests_immediately() -> eyre::Result<()> {
         "the keeper must have closed the order before it would have expired"
     );
     assert_eq!(
-        collateral_balance(deployment, &owner.payer()).await?,
+        deployment.collateral_balance(&owner.payer()).await?,
         balance_before
     );
 
