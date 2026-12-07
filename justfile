@@ -26,13 +26,13 @@ TREASURY_PROGRAM := VERIFIABLE / "gmsol_treasury.so"
 TIMELOCK_PROGRAM := VERIFIABLE / "gmsol_timelock.so"
 MOCK_CHAINLINK_PROGRAM := VERIFIABLE / "mock_chainlink_verifier.so"
 
-default: lint test-crates test-programs
+default: lint test-crates test-programs test-programs-request-change
 
 lint: && build-docs
   cargo fmt --check
   cargo clippy --features {{FEATURES}}
 
-test: test-crates test-programs
+test: test-crates test-programs test-programs-request-change
 
 test-crates:
   cargo test --features {{FEATURES}}
@@ -51,10 +51,14 @@ build-test-programs:
   anchor build -- --features mock --features {{DEVNET_FEATURES}}
 
 test-programs *ARGS: check-guardian-set
-  anchor test {{ARGS}} -- --features mock --features {{DEVNET_FEATURES}}
+  GMSOL_TEST_TARGET=anchor anchor test {{ARGS}} -- --features mock --features {{DEVNET_FEATURES}}
 
 test-programs-debug *ARGS: check-guardian-set
-  anchor test {{ARGS}} -- --features mock,debug-msg --features {{DEVNET_FEATURES}}
+  GMSOL_TEST_TARGET=anchor anchor test {{ARGS}} -- --features mock,debug-msg --features {{DEVNET_FEATURES}}
+
+# The request change set runs on its own validator: it initializes the same store as the main set.
+test-programs-request-change *ARGS: check-guardian-set
+  GMSOL_TEST_TARGET=request_change anchor test {{ARGS}} -- --features mock --features {{DEVNET_FEATURES}}
 
 it config="scripts/resources/config/integration_test.toml":
   GMSOL_IT={{absolute_path(config)}} \
