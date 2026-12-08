@@ -23,7 +23,7 @@ use futures_util::FutureExt;
 use gmsol_programs::gmsol_store::{
     accounts::OrderUpdate,
     client::{accounts, args},
-    events::{OrderCancelRequested, OrderUpdateRequested},
+    events::{OrderCancelRequested, OrderUpdateClosed, OrderUpdateRequested},
     types::UpdateOrderParams,
 };
 use gmsol_sdk::{
@@ -237,19 +237,33 @@ impl Deployment {
         market_token: &Pubkey,
         is_long: bool,
     ) -> eyre::Result<Pubkey> {
-        let (rpc, order) = owner
-            .limit_increase(
-                &self.store,
-                market_token,
-                is_long,
-                SIZE_USD * MARKET_USD_UNIT,
-                self.collateral_unit_price(LIMIT_INCREASE_TRIGGER_PRICE_USD),
-                true,
-                COLLATERAL_AMOUNT,
-            )
-            .prepare_final_output_token_escrow(true)
-            .build_with_address()
-            .await?;
+        self.create_limit_increase_at(owner, market_token, is_long, None)
+            .await
+    }
+
+    /// Create a LimitIncrease like [`Self::create_limit_increase`], at the
+    /// address of `nonce` if one is given.
+    pub(crate) async fn create_limit_increase_at(
+        &self,
+        owner: &Client<SignerRef>,
+        market_token: &Pubkey,
+        is_long: bool,
+        nonce: Option<[u8; 32]>,
+    ) -> eyre::Result<Pubkey> {
+        let mut builder = owner.limit_increase(
+            &self.store,
+            market_token,
+            is_long,
+            SIZE_USD * MARKET_USD_UNIT,
+            self.collateral_unit_price(LIMIT_INCREASE_TRIGGER_PRICE_USD),
+            true,
+            COLLATERAL_AMOUNT,
+        );
+        builder.prepare_final_output_token_escrow(true);
+        if let Some(nonce) = nonce {
+            builder.nonce(nonce);
+        }
+        let (rpc, order) = builder.build_with_address().await?;
         rpc.send().await?;
         Ok(order)
     }
@@ -457,6 +471,27 @@ impl Deployment {
             }))
     }
 
+    /// Build `close_order_update` for the `OrderUpdate` at `order_update`,
+    /// requested by `owner` for `order`, signed by `authority`.
+    pub(crate) fn close_order_update<'a>(
+        &self,
+        authority: &'a Client<SignerRef>,
+        owner: &Pubkey,
+        order: &Pubkey,
+        order_update: &Pubkey,
+    ) -> TransactionBuilder<'a, SignerRef> {
+        authority
+            .store_transaction()
+            .anchor_args(args::CloseOrderUpdate {})
+            .anchor_accounts(accounts::CloseOrderUpdate {
+                owner: *owner,
+                order: *order,
+                order_update: *order_update,
+                event_authority: authority.store_event_authority(),
+                program: *authority.store_program_id(),
+            })
+    }
+
     /// Read the [`OrderUpdateRequested`] event of `order`'s last transaction.
     pub(crate) async fn last_update_requested(
         &self,
@@ -473,6 +508,24 @@ impl Deployment {
                 _ => None,
             })
             .ok_or_eyre("no `OrderUpdateRequested` event was emitted")
+    }
+
+    /// The `OrderUpdateClosed` event of the last transaction on `order`.
+    pub(crate) async fn last_update_closed(
+        &self,
+        client: &Client<SignerRef>,
+        order: &Pubkey,
+    ) -> eyre::Result<OrderUpdateClosed> {
+        let slot = client.get_slot(None).await?;
+        client
+            .last_order_events(order, slot, CommitmentConfig::confirmed())
+            .await?
+            .into_iter()
+            .find_map(|event| match event {
+                GMSOLCPIEvent::OrderUpdateClosed(event) => Some(event),
+                _ => None,
+            })
+            .ok_or_eyre("no `OrderUpdateClosed` event was emitted")
     }
 
     /// Run `fut` with `action` disabled for StopLossDecrease orders, and

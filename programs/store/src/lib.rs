@@ -2471,6 +2471,24 @@ pub mod gmsol_store {
         ApplyOrderUpdate::invoke(ctx, execution_fee)
     }
 
+    /// Close an order update the order no longer waits for, returning its rent
+    /// and deposit to the owner.
+    ///
+    /// Permissionless. An update is left over when the order executes, or is
+    /// cancelled or closed, before the update is applied.
+    ///
+    /// # Accounts
+    /// *[See the documentation for the accounts.](CloseOrderUpdate)*
+    ///
+    /// # Errors
+    /// - The [`order_update`](CloseOrderUpdate::order_update) must be the update of the
+    ///   `order` and owned by the `owner`.
+    /// - The [`order`](CloseOrderUpdate::order) must be closed, have another id or market than
+    ///   the ones recorded in the `order_update`, or have no update pending.
+    pub fn close_order_update(ctx: Context<CloseOrderUpdate>) -> Result<()> {
+        CloseOrderUpdate::invoke(ctx)
+    }
+
     /// Set whether to keep position account for an order by the owner.
     ///
     /// # Accounts
