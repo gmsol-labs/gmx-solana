@@ -2402,6 +2402,70 @@ pub mod gmsol_store {
         RequestCancelOrder::invoke(ctx)
     }
 
+    /// Request an update of a pending limit-type order by the owner.
+    ///
+    /// The update takes effect at the request time plus the store's
+    /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay), a
+    /// time fixed here. The requested parameters, the order's current id and
+    /// the id the update gives the order, allocated here, are kept in the
+    /// [`order_update`](RequestUpdateOrder::order_update) account, which the
+    /// owner pays for.
+    ///
+    /// The order keeps executing with its current parameters and prices from
+    /// before the effective time. With prices from the effective time on, it
+    /// executes only after the update is applied with
+    /// [`apply_order_update`](crate::gmsol_store::apply_order_update).
+    ///
+    /// # Accounts
+    /// *[See the documentation for the accounts.](RequestUpdateOrder)*
+    ///
+    /// # Arguments
+    /// - `params`: Update Order Parameters.
+    ///
+    /// # Errors
+    /// - The [`owner`](RequestUpdateOrder::owner) must be a signer and the owner of the `order`.
+    /// - The [`store`](RequestUpdateOrder::store) must be initialized.
+    /// - The [`market`](RequestUpdateOrder::market) must be owned by the `store`.
+    /// - The [`order`](RequestUpdateOrder::order) must belong to the `store` and the `market`,
+    ///   be a pending limit-type order and have no cancel or update pending.
+    /// - The [`order_update`](RequestUpdateOrder::order_update) must not exist yet.
+    /// - The update feature must be enabled for the order.
+    /// - The updated parameters must be valid for the order type.
+    pub fn request_update_order(
+        ctx: Context<RequestUpdateOrder>,
+        params: UpdateOrderParams,
+    ) -> Result<()> {
+        RequestUpdateOrder::invoke(ctx, &params)
+    }
+
+    /// Apply an update the owner requested, once it has taken effect.
+    ///
+    /// The order gets the requested parameters and the id allocated with the
+    /// request. It then needs prices from the time the update is applied.
+    ///
+    /// An ORDER_KEEPER can apply the update from its effective time. Anyone
+    /// else can apply it once
+    /// [`Store::request_change_completion_delay`](crate::states::Store::request_change_completion_delay)
+    /// has passed since then. The `Update` feature flag does not gate this
+    /// instruction. The [`order_update`](ApplyOrderUpdate::order_update)
+    /// account is closed and its rent returned to the owner.
+    ///
+    /// # Accounts
+    /// *[See the documentation for the accounts.](ApplyOrderUpdate)*
+    ///
+    /// # Errors
+    /// - The [`authority`](ApplyOrderUpdate::authority) must be a signer, and an ORDER_KEEPER
+    ///   until anyone can apply the update.
+    /// - The [`store`](ApplyOrderUpdate::store) must be initialized.
+    /// - The [`order`](ApplyOrderUpdate::order) must belong to the `store` and the `owner`, and
+    ///   have the update pending, past its effective time.
+    /// - The [`order_update`](ApplyOrderUpdate::order_update) must be the update of the `order`,
+    ///   requested while the `order` had its current id.
+    /// - The accounts related to callback must be provided if the `order` has a callback.
+    pub fn apply_order_update(ctx: Context<ApplyOrderUpdate>) -> Result<()> {
+        ApplyOrderUpdate::invoke(ctx)
+    }
+
     /// Set whether to keep position account for an order by the owner.
     ///
     /// # Accounts
@@ -3321,7 +3385,8 @@ pub mod gmsol_store {
     /// and shifts the prices it may use, and the fee changes the position's
     /// collateral or the output checked against `min_output`. An earlier oracle
     /// observation from that same slot can still qualify. After that slot, the
-    /// builder fee cannot be changed or revoked; to drop it, cancel the order.
+    /// builder fee can change again only in the slot of a later update; to drop
+    /// it otherwise, cancel the order.
     ///
     /// The checkpoint is bound to the order address and market, but not to the
     /// order's market-scoped ID. A transaction can therefore be withheld and
@@ -4762,6 +4827,10 @@ pub enum CoreError {
     /// A cancel or update the owner requested is still pending on this action.
     #[msg("a requested cancel or update is still pending")]
     RequestChangePending,
+    /// The order has a requested update that applies to the prices, and the
+    /// update must be applied first.
+    #[msg("the requested update of the order must be applied first")]
+    OrderUpdateNotApplied,
     // NOTE: New variants must be appended here to keep existing error codes stable.
 }
 

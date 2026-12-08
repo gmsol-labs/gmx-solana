@@ -1,8 +1,18 @@
 use anchor_lang::prelude::*;
+use gmsol_callback::{
+    interface::{ActionKind, CallbackInterface},
+    CALLBACK_AUTHORITY_SEED,
+};
+use gmsol_utils::{action::ActionCallbackKind, InitSpace};
 
 use crate::{
-    events::{EventEmitter, OrderCancelRequested},
-    states::{common::action::PendingChange, feature::ActionDisabledFlag, Order, Store},
+    events::{EventEmitter, OrderCancelRequested, OrderUpdateRequested, OrderUpdated},
+    states::{
+        callback::CallbackAuthority,
+        common::action::{On, PendingChange},
+        feature::ActionDisabledFlag,
+        Market, Order, OrderUpdate, RoleKey, Seed, Store, UpdateOrderParams,
+    },
     CoreError,
 };
 
@@ -69,6 +79,227 @@ impl RequestCancelOrder<'_> {
                 effective_at,
             },
         )?;
+        Ok(())
+    }
+}
+
+/// The accounts definition for [`request_update_order`](crate::gmsol_store::request_update_order).
+#[event_cpi]
+#[derive(Accounts)]
+pub struct RequestUpdateOrder<'info> {
+    /// The owner of the order, paying for the update account.
+    #[account(mut)]
+    pub owner: Signer<'info>,
+    /// Store.
+    pub store: AccountLoader<'info, Store>,
+    /// Market, which allocates the order id the update gives the order.
+    #[account(mut, has_one = store)]
+    pub market: AccountLoader<'info, Market>,
+    /// The limit-type order to update.
+    #[account(
+        mut,
+        constraint = order.load()?.header.store == store.key() @ CoreError::StoreMismatched,
+        constraint = order.load()?.header.market == market.key() @ CoreError::MarketMismatched,
+        constraint = order.load()?.header.owner == owner.key() @ CoreError::OwnerMismatched,
+    )]
+    pub order: AccountLoader<'info, Order>,
+    /// The account holding the requested update.
+    #[account(
+        init,
+        payer = owner,
+        space = 8 + OrderUpdate::INIT_SPACE,
+        seeds = [
+            OrderUpdate::SEED,
+            order.key().as_ref(),
+            market.key().as_ref(),
+            &order.load()?.header.id.to_le_bytes(),
+        ],
+        bump,
+    )]
+    pub order_update: AccountLoader<'info, OrderUpdate>,
+    /// The system program.
+    pub system_program: Program<'info, System>,
+}
+
+impl RequestUpdateOrder<'_> {
+    pub(crate) fn invoke(ctx: Context<Self>, params: &UpdateOrderParams) -> Result<()> {
+        let accounts = &ctx.accounts;
+        let clock = Clock::get()?;
+        let (delay, order_id, market_token) = {
+            let store = accounts.store.load()?;
+            let order = accounts.order.load()?;
+            validate_order_change(&store, &order, ActionDisabledFlag::Update)?;
+            order.validate_update(params)?;
+            (
+                store.request_change_delay(),
+                order.header.id,
+                *order.market_token(),
+            )
+        };
+        let next_id = accounts.market.load_mut()?.indexer_mut().next_order_id()?;
+        let effective_at = accounts.order.load_mut()?.header.request_change(
+            PendingChange::Update,
+            delay,
+            &clock,
+        )?;
+        accounts.order_update.load_init()?.init(
+            ctx.bumps.order_update,
+            accounts.store.key(),
+            accounts.market.key(),
+            accounts.order.key(),
+            accounts.owner.key(),
+            order_id,
+            next_id,
+            params,
+            effective_at,
+            &clock,
+        );
+        EventEmitter::new(&accounts.event_authority, ctx.bumps.event_authority).emit_cpi(
+            &OrderUpdateRequested {
+                store: accounts.store.key(),
+                order: accounts.order.key(),
+                id: order_id,
+                market_token,
+                owner: accounts.owner.key(),
+                order_update: accounts.order_update.key(),
+                next_id,
+                params: *params,
+                requested_at: clock.unix_timestamp,
+                effective_at,
+            },
+        )?;
+        Ok(())
+    }
+}
+
+/// The accounts definition for [`apply_order_update`](crate::gmsol_store::apply_order_update).
+#[event_cpi]
+#[derive(Accounts)]
+pub struct ApplyOrderUpdate<'info> {
+    /// The executor.
+    #[account(mut)]
+    pub authority: Signer<'info>,
+    /// Store.
+    pub store: AccountLoader<'info, Store>,
+    /// The owner of the order, receiving the rent of the update account.
+    /// CHECK: checked against the order and the update account.
+    #[account(mut)]
+    pub owner: UncheckedAccount<'info>,
+    /// The order to update.
+    #[account(
+        mut,
+        constraint = order.load()?.header.store == store.key() @ CoreError::StoreMismatched,
+        constraint = order.load()?.header.owner == owner.key() @ CoreError::OwnerMismatched,
+    )]
+    pub order: AccountLoader<'info, Order>,
+    /// The requested update.
+    #[account(
+        mut,
+        close = owner,
+        has_one = store,
+        has_one = order,
+        has_one = owner,
+        seeds = [
+            OrderUpdate::SEED,
+            order.key().as_ref(),
+            order.load()?.header.market.as_ref(),
+            &order.load()?.header.id.to_le_bytes(),
+        ],
+        bump = order_update.load()?.bump,
+    )]
+    pub order_update: AccountLoader<'info, OrderUpdate>,
+    /// Callback authority.
+    #[account(
+        seeds = [CALLBACK_AUTHORITY_SEED],
+        bump = callback_authority.bump(),
+    )]
+    pub callback_authority: Option<Account<'info, CallbackAuthority>>,
+    /// Callback program.
+    pub callback_program: Option<Interface<'info, CallbackInterface>>,
+    /// Config account for callback.
+    /// CHECK: expected to be checked by the callback program.
+    #[account(mut)]
+    pub callback_shared_data_account: Option<UncheckedAccount<'info>>,
+    /// Action stats account for callback.
+    /// CHECK: expected to be checked by the callback program.
+    #[account(mut)]
+    pub callback_partitioned_data_account: Option<UncheckedAccount<'info>>,
+}
+
+impl ApplyOrderUpdate<'_> {
+    pub(crate) fn invoke(ctx: Context<Self>) -> Result<()> {
+        let accounts = &ctx.accounts;
+        let clock = Clock::get()?;
+        let now = clock.unix_timestamp;
+        let (params, next_id, effective_at) = {
+            let update = accounts.order_update.load()?;
+            (update.params(), update.next_id, update.effective_at)
+        };
+
+        {
+            let store = accounts.store.load()?;
+            let store = store.validate_not_restarted()?;
+            // Any authority that is not an order keeper, including one `has_role`
+            // returns an error for, may apply the update once it is open.
+            let is_keeper = matches!(
+                store.has_role(accounts.authority.key, RoleKey::ORDER_KEEPER),
+                Ok(true)
+            );
+            // Executions priced before the effective time can land until
+            // `OracleMaxAge` has passed since, and applying the update makes
+            // them fail, so anyone but an order keeper waits until then.
+            let open_at = effective_at
+                .checked_add_unsigned(store.request_change_completion_delay())
+                .ok_or_else(|| error!(CoreError::ValueOverflow))?;
+            require!(is_keeper || now >= open_at, CoreError::PermissionDenied);
+        }
+
+        {
+            let mut order = accounts.order.load_mut()?;
+            let taken = order.header.take_change(PendingChange::Update, now)?;
+            require_eq!(taken, effective_at, CoreError::Internal);
+            order.apply_requested_update(next_id, &params, &clock)?;
+        }
+
+        {
+            let order = accounts.order.load()?;
+            EventEmitter::new(&accounts.event_authority, ctx.bumps.event_authority)
+                .emit_cpi(&OrderUpdated::new(false, &accounts.order.key(), &order)?)?;
+        }
+        accounts.handle_updated()?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn handle_updated(&self) -> Result<()> {
+        let order = self.order.load()?;
+        match order.header.callback_kind()? {
+            ActionCallbackKind::Disabled => {}
+            ActionCallbackKind::General => {
+                let (Some(authority), Some(program), Some(shared_data), Some(partitioned_data)) = (
+                    self.callback_authority.as_ref(),
+                    self.callback_program.as_ref(),
+                    self.callback_shared_data_account.as_ref(),
+                    self.callback_partitioned_data_account.as_ref(),
+                ) else {
+                    msg!("[Callback] callback is specified, but required accounts are missing");
+                    return err!(CoreError::InvalidArgument);
+                };
+                order.header.invoke_general_callback(
+                    On::Updated(ActionKind::Order),
+                    authority,
+                    program,
+                    shared_data,
+                    partitioned_data,
+                    &self.owner,
+                    self.order.as_ref(),
+                    &[],
+                )?;
+            }
+            kind => {
+                msg!("[Callback] unsupported callback kind: {}", kind);
+            }
+        }
         Ok(())
     }
 }

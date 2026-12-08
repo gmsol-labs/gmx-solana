@@ -5,17 +5,17 @@ pub mod programs {
     use crate::{untagged, value::UnknownOwnedData};
     use gmsol_programs::gmsol_store::{
         accounts::{
-            Deposit, Glv, GlvDeposit, GlvShift, GlvWithdrawal, Market, Order, Position, Shift,
-            Store, UserHeader, VirtualInventory, Withdrawal,
+            Deposit, Glv, GlvDeposit, GlvShift, GlvWithdrawal, Market, Order, OrderUpdate,
+            Position, Shift, Store, UserHeader, VirtualInventory, Withdrawal,
         },
         events::{
             BorrowingFeesUpdated, BuilderFeeCharged, BuilderFeeClaimed, BuilderFeeFactorSet,
             BuilderFeeSet, BuilderFeeSettled, DepositExecuted, DepositRemoved, GlvDepositRemoved,
             GlvPricing, GlvTokenValue, GlvWithdrawalRemoved, GtAllowanceConsumed, GtBuyback,
             GtDelegationUpdated, GtUpdated, InsufficientFundingFeePayment, MarketFeesUpdated,
-            MarketStateUpdated, MarketTokenValue, OrderCancelRequested, OrderRemoved, OrderUpdated,
-            PositionDecreased, PositionIncreased, ShiftRemoved, SwapExecuted, TradeEvent,
-            WithdrawalExecuted, WithdrawalRemoved,
+            MarketStateUpdated, MarketTokenValue, OrderCancelRequested, OrderRemoved,
+            OrderUpdateRequested, OrderUpdated, PositionDecreased, PositionIncreased, ShiftRemoved,
+            SwapExecuted, TradeEvent, WithdrawalExecuted, WithdrawalRemoved,
         },
     };
 
@@ -32,6 +32,7 @@ pub mod programs {
     impl_decode_for_zero_copy!(GlvShift);
     impl_decode_for_zero_copy!(Glv);
     impl_decode_for_zero_copy!(UserHeader);
+    impl_decode_for_zero_copy!(OrderUpdate);
 
     impl_decode_for_cpi_event!(DepositRemoved);
     impl_decode_for_cpi_event!(DepositExecuted);
@@ -63,6 +64,7 @@ pub mod programs {
     impl_decode_for_cpi_event!(BuilderFeeSettled);
     impl_decode_for_cpi_event!(BuilderFeeClaimed);
     impl_decode_for_cpi_event!(OrderCancelRequested);
+    impl_decode_for_cpi_event!(OrderUpdateRequested);
 
     untagged!(
         GMSOLAccountData,
@@ -80,6 +82,7 @@ pub mod programs {
             VirtualInventory,
             Position,
             UserHeader,
+            OrderUpdate,
             UnknownOwnedData
         ]
     );
@@ -119,6 +122,7 @@ pub mod programs {
             BuilderFeeSettled,
             BuilderFeeClaimed,
             OrderCancelRequested,
+            OrderUpdateRequested,
             UnknownOwnedData
         ]
     );

@@ -119,7 +119,7 @@ gmsol_utils::flags!(OrderFlag, MAX_ORDER_FLAGS, u8);
 /// to [`DecreasePositionSwapType::CollateralToPnlToken`], which empties the bucket the
 /// fee is taken from. `update_order_params_field_set_is_pinned` fails the build if
 /// either is added.
-#[derive(AnchorSerialize, AnchorDeserialize, Clone, InitSpace, Copy)]
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, InitSpace, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "debug", derive(Debug))]
 pub struct UpdateOrderParams {
     /// Size delta in USD.
@@ -819,6 +819,26 @@ impl Order {
             current.valid_from_ts = ts;
         }
     }
+
+    /// Apply an update the owner requested.
+    ///
+    /// The price bounds move to `clock`, the time the update is applied, so that
+    /// no price known before it can execute the order with the new parameters.
+    pub(crate) fn apply_requested_update(
+        &mut self,
+        id: u64,
+        params: &UpdateOrderParams,
+        clock: &Clock,
+    ) -> Result<()> {
+        self.validate_update(params)?;
+
+        self.header.id = id;
+        self.apply_update(params);
+        self.header.updated_at = clock.unix_timestamp;
+        self.header.updated_at_slot = clock.slot;
+
+        Ok(())
+    }
 }
 
 /// Token accounts for Order.
@@ -1359,6 +1379,57 @@ mod tests {
         assert_eq!(Some(order.params.trigger_price), params.trigger_price);
         assert_eq!(Some(order.params.min_output), params.min_output);
         assert_eq!(Some(order.params.valid_from_ts), params.valid_from_ts);
+    }
+
+    const APPLY_TIMESTAMP: i64 = 230;
+    const APPLY_SLOT: u64 = 20;
+
+    fn apply_clock() -> Clock {
+        Clock {
+            slot: APPLY_SLOT,
+            unix_timestamp: APPLY_TIMESTAMP,
+            ..Clock::default()
+        }
+    }
+    const NEXT_ID: u64 = 9;
+    const OLD_TRIGGER_PRICE: u128 = 1_000;
+    const NEW_TRIGGER_PRICE: u128 = 900;
+
+    fn trigger_update() -> UpdateOrderParams {
+        UpdateOrderParams {
+            size_delta_value: None,
+            acceptable_price: None,
+            trigger_price: Some(NEW_TRIGGER_PRICE),
+            min_output: None,
+            valid_from_ts: None,
+        }
+    }
+
+    #[test]
+    fn a_requested_update_moves_the_bounds_to_the_time_it_is_applied() {
+        let mut order = test_order(OrderKind::LimitDecrease);
+        order.params.trigger_price = OLD_TRIGGER_PRICE;
+
+        order
+            .apply_requested_update(NEXT_ID, &trigger_update(), &apply_clock())
+            .unwrap();
+        assert_eq!(order.params.trigger_price, NEW_TRIGGER_PRICE);
+        assert_eq!(order.header.updated_at, APPLY_TIMESTAMP);
+        assert_eq!(order.header.updated_at_slot, APPLY_SLOT);
+        assert_eq!(order.header.id, NEXT_ID);
+        assert!(order.header.action_state().unwrap().is_pending());
+    }
+
+    #[test]
+    fn requested_updates_cannot_apply_to_market_orders() {
+        let mut order = test_order(OrderKind::MarketIncrease);
+        assert_eq!(
+            order
+                .apply_requested_update(NEXT_ID, &trigger_update(), &apply_clock())
+                .unwrap_err(),
+            error!(CoreError::InvalidArgument)
+        );
+        assert_eq!(order.header.updated_at, CREATION_TIMESTAMP);
     }
 
     #[test]

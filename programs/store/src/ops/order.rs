@@ -1341,6 +1341,25 @@ impl ExecuteOrderOperation<'_, '_> {
 
     fn validate_oracle(&self) -> crate::CoreResult<()> {
         self.oracle.validate_time(self)?;
+        // An update the owner requested applies to prices from its effective
+        // time on, so it must be applied before the order executes with them.
+        let update_effective_at = self
+            .order
+            .load()
+            .map_err(|_| CoreError::LoadAccountError)?
+            .header()
+            .pending_effective_at(PendingChange::Update)
+            .map_err(|_| CoreError::Internal)?;
+        if let Some(effective_at) = update_effective_at {
+            if self.oracle.max_oracle_ts() >= effective_at {
+                msg!(
+                    "oracle = {}, the requested update takes effect at {}",
+                    self.oracle.max_oracle_ts(),
+                    effective_at
+                );
+                return Err(CoreError::OrderUpdateNotApplied);
+            }
+        }
         let (kind, is_long) = {
             let order = self.order.load().map_err(|_| CoreError::LoadAccountError)?;
             (

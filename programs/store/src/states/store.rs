@@ -304,6 +304,17 @@ impl Store {
         self.amount.request_change_delay
     }
 
+    /// Get how long after a requested change takes effect anyone but an order
+    /// keeper can complete it, in seconds: the oracle max age, after which no
+    /// execution priced before the change can land. `0` while the request
+    /// change delay is zero.
+    pub fn request_change_completion_delay(&self) -> u64 {
+        if self.request_change_delay() == 0 {
+            return 0;
+        }
+        self.amount.oracle_max_age
+    }
+
     /// Get claimable time window size.
     pub fn claimable_time_window(&self) -> Result<NonZeroU64> {
         NonZeroU64::new(self.amount.claimable_time_window)
@@ -770,5 +781,19 @@ mod tests {
         // owner cancels immediate until the delay is set.
         let amounts: Amounts = bytemuck::Zeroable::zeroed();
         assert_eq!(amounts.get(&AmountKey::RequestChangeDelay), Some(&0));
+    }
+
+    const DELAY: u64 = 30;
+    const ORACLE_MAX_AGE: u64 = 3_600;
+
+    #[test]
+    fn request_change_completion_delay_is_oracle_max_age_under_a_delay() {
+        let mut store: Store = bytemuck::Zeroable::zeroed();
+        store.amount.oracle_max_age = ORACLE_MAX_AGE;
+        // Off while the delay is zero.
+        assert_eq!(store.request_change_completion_delay(), 0);
+
+        store.amount.request_change_delay = DELAY;
+        assert_eq!(store.request_change_completion_delay(), ORACLE_MAX_AGE);
     }
 }

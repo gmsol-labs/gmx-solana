@@ -67,6 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - programs(utils): Added `action::PendingChange`.
 - programs(store): Added `request_cancel_order`, which records an owner's cancel of a pending LimitSwap, LimitIncrease, LimitDecrease or StopLossDecrease order, taking effect at the request time plus `RequestChangeDelay`. Executions priced from then on expire, and the keeper is paid the execution fee as for an expired market order. An order takes one requested change at a time, and the owner cannot withdraw it; `update_order_v2` is refused while one is pending (`RequestChangePending`). Emits `OrderCancelRequested`.
 - sdk(decode): Added the `OrderCancelRequested` CPI event to `GMSOLCPIEvent`.
+- programs(store): Added `request_update_order` and `apply_order_update`. The owner requests an update of a pending limit-type order, which takes effect at the request time plus `RequestChangeDelay`; the parameters, the order's current id and the id the update gives it are kept in a new `OrderUpdate` account that the owner pays for. Executions priced from the effective time on fail with `OrderUpdateNotApplied` until the update is applied. An ORDER_KEEPER applies it from the effective time, and anyone else once `OracleMaxAge` has passed since; the order then needs prices from the time the update is applied. The `Update` feature flag gates the request, not the apply. Emits `OrderUpdateRequested`, and `OrderUpdated` when the update is applied.
+- programs(utils): Added `order::OrderUpdateFlag`.
+- sdk(decode): Added the `OrderUpdateRequested` CPI event and the `OrderUpdate` account.
 
 ### Changed
 
