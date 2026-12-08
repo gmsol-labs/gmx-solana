@@ -32,10 +32,14 @@ pub struct Position {
     pub collateral_token: Pubkey,
     /// Position State.
     pub state: PositionState,
+    /// The time a close the owner requested takes effect, `0` if none was
+    /// requested. From then on the position accepts no increase priced from
+    /// that time, and the account can be closed while it is empty.
+    closing_effective_at: i64,
     /// Reserved.
     #[cfg_attr(feature = "debug", debug(skip))]
     #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
-    reserved: [u8; 256],
+    reserved: [u8; 248],
 }
 
 impl Default for Position {
@@ -107,6 +111,37 @@ impl Position {
         self.market_token = *market_token;
         self.collateral_token = *collateral_token;
         Ok(())
+    }
+
+    /// Get the time a close the owner requested takes effect, if one was requested.
+    pub fn closing_effective_at(&self) -> Option<i64> {
+        (self.closing_effective_at != 0).then_some(self.closing_effective_at)
+    }
+
+    /// Record a close of the empty position requested by the owner, taking
+    /// effect `delay` seconds from now. The owner cannot withdraw or replace
+    /// the request; an increase executed with prices from before the effective
+    /// time drops it. Returns the effective time.
+    pub(crate) fn request_close(&mut self, delay: u64, clock: &Clock) -> Result<i64> {
+        use gmsol_model::PositionStateExt;
+
+        require!(
+            self.closing_effective_at().is_none(),
+            CoreError::RequestChangePending
+        );
+        require!(self.state.is_empty(), CoreError::PreconditionsAreNotMet);
+        let effective_at = clock
+            .unix_timestamp
+            .checked_add_unsigned(delay)
+            .ok_or_else(|| error!(CoreError::ValueOverflow))?;
+        require_gt!(effective_at, 0, CoreError::InvalidArgument);
+        self.closing_effective_at = effective_at;
+        Ok(effective_at)
+    }
+
+    /// Drop the close the owner requested, as the position is increased.
+    pub(crate) fn clear_close_request(&mut self) {
+        self.closing_effective_at = 0;
     }
 
     /// Convert to a type that implements [`Position`](gmsol_model::Position).
@@ -359,5 +394,52 @@ impl gmsol_model::Position<{ constants::MARKET_DECIMALS }> for AsPosition<'_> {
 
     fn on_validate(&self) -> gmsol_model::Result<()> {
         self.position.validate_for_market(self.market, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The `Position` account's byte layout. These must never change.
+    const EXPECTED_POSITION_ACCOUNT_SIZE: usize = 672;
+    const STATE_OFFSET: usize = 144;
+    const CLOSING_EFFECTIVE_AT_OFFSET: usize = 416;
+
+    const REQUEST_TIMESTAMP: i64 = 300;
+    const DELAY: u64 = 30;
+
+    #[test]
+    fn position_account_layout() {
+        assert_eq!(
+            std::mem::size_of::<Position>(),
+            EXPECTED_POSITION_ACCOUNT_SIZE
+        );
+        assert_eq!(std::mem::offset_of!(Position, state), STATE_OFFSET);
+        assert_eq!(
+            std::mem::offset_of!(Position, closing_effective_at),
+            CLOSING_EFFECTIVE_AT_OFFSET
+        );
+    }
+
+    #[test]
+    fn a_requested_close_keeps_its_fixed_time_until_dropped() {
+        let mut position = Position::default();
+        assert_eq!(position.closing_effective_at(), None);
+
+        let clock = Clock {
+            unix_timestamp: REQUEST_TIMESTAMP,
+            ..Clock::default()
+        };
+        let effective_at = position.request_close(DELAY, &clock).unwrap();
+        assert_eq!(effective_at, REQUEST_TIMESTAMP + DELAY as i64);
+        assert_eq!(position.closing_effective_at(), Some(effective_at));
+        assert_eq!(
+            position.request_close(0, &clock).unwrap_err(),
+            error!(CoreError::RequestChangePending)
+        );
+
+        position.clear_close_request();
+        assert_eq!(position.closing_effective_at(), None);
     }
 }

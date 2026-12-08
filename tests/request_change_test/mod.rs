@@ -10,6 +10,7 @@ pub mod setup;
 mod builder_fee;
 mod cancel;
 mod expiry;
+mod position;
 mod update;
 
 use std::{
@@ -23,7 +24,9 @@ use futures_util::FutureExt;
 use gmsol_programs::gmsol_store::{
     accounts::OrderUpdate,
     client::{accounts, args},
-    events::{OrderCancelRequested, OrderUpdateClosed, OrderUpdateRequested},
+    events::{
+        OrderCancelRequested, OrderUpdateClosed, OrderUpdateRequested, PositionCloseRequested,
+    },
     types::UpdateOrderParams,
 };
 use gmsol_sdk::{
@@ -268,9 +271,9 @@ impl Deployment {
         Ok(order)
     }
 
-    /// Open a long position of `owner` with [`COLLATERAL_AMOUNT`], and create a
-    /// StopLossDecrease on it that does not execute.
-    pub(crate) async fn create_stop_loss(
+    /// Open a long position of `owner` with [`COLLATERAL_AMOUNT`]. Returns the
+    /// position.
+    pub(crate) async fn open_position(
         &self,
         owner: &Client<SignerRef>,
         market_token: &Pubkey,
@@ -288,8 +291,20 @@ impl Deployment {
             .await?;
         rpc.send().await?;
         let created_at = owner.order(&increase).await?.header.updated_at;
+        let position = owner.order(&increase).await?.params.position;
         self.execute_order(&increase, false, Some(created_at), None, true)
             .await?;
+        Ok(position)
+    }
+
+    /// Open a long position of `owner` with [`COLLATERAL_AMOUNT`], and create a
+    /// StopLossDecrease on it that does not execute.
+    pub(crate) async fn create_stop_loss(
+        &self,
+        owner: &Client<SignerRef>,
+        market_token: &Pubkey,
+    ) -> eyre::Result<Pubkey> {
+        self.open_position(owner, market_token).await?;
 
         let (rpc, order) = owner
             .stop_loss(
@@ -490,6 +505,42 @@ impl Deployment {
                 event_authority: authority.store_event_authority(),
                 program: *authority.store_program_id(),
             })
+    }
+
+    /// Build `request_close_empty_position` for `position`, signed by `owner`.
+    pub(crate) fn request_close_empty_position<'a>(
+        &self,
+        owner: &'a Client<SignerRef>,
+        position: &Pubkey,
+    ) -> TransactionBuilder<'a, SignerRef> {
+        owner
+            .store_transaction()
+            .anchor_args(args::RequestCloseEmptyPosition {})
+            .anchor_accounts(accounts::RequestCloseEmptyPosition {
+                owner: owner.payer(),
+                store: self.store,
+                position: *position,
+                event_authority: owner.store_event_authority(),
+                program: *owner.store_program_id(),
+            })
+    }
+
+    /// Read the [`PositionCloseRequested`] event of `position`'s last transaction.
+    pub(crate) async fn last_close_requested(
+        &self,
+        client: &Client<SignerRef>,
+        position: &Pubkey,
+    ) -> eyre::Result<PositionCloseRequested> {
+        let slot = client.get_slot(None).await?;
+        client
+            .last_order_events(position, slot, CommitmentConfig::confirmed())
+            .await?
+            .into_iter()
+            .find_map(|event| match event {
+                GMSOLCPIEvent::PositionCloseRequested(event) => Some(event),
+                _ => None,
+            })
+            .ok_or_eyre("no `PositionCloseRequested` event was emitted")
     }
 
     /// Read the [`OrderUpdateRequested`] event of `order`'s last transaction.

@@ -1589,8 +1589,20 @@ impl ValidateOracleTime for ExecuteOrderOperation<'_, '_> {
             })
             .transpose()?;
         // A cancel the owner requested applies to prices from its effective
-        // time on.
-        let last_allowed = cancel_effective_at.map(|effective_at| effective_at.saturating_sub(1));
+        // time on, and so does a close the owner requested for the position
+        // to an increase.
+        let close_effective_at = match self.position {
+            Some(position) if kind.is_increase_position() => position
+                .load()
+                .map_err(|_| CoreError::LoadAccountError)?
+                .closing_effective_at(),
+            _ => None,
+        };
+        let last_allowed = [cancel_effective_at, close_effective_at]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|effective_at| effective_at.saturating_sub(1));
         Ok([expiration, last_allowed].into_iter().flatten().min())
     }
 

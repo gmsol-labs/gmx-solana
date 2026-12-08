@@ -14,9 +14,9 @@ pub mod programs {
             GlvPricing, GlvTokenValue, GlvWithdrawalRemoved, GtAllowanceConsumed, GtBuyback,
             GtDelegationUpdated, GtUpdated, InsufficientFundingFeePayment, MarketFeesUpdated,
             MarketStateUpdated, MarketTokenValue, OrderCancelRequested, OrderRemoved,
-            OrderUpdateClosed, OrderUpdateRequested, OrderUpdated, PositionDecreased,
-            PositionIncreased, ShiftRemoved, SwapExecuted, TradeEvent, WithdrawalExecuted,
-            WithdrawalRemoved,
+            OrderUpdateClosed, OrderUpdateRequested, OrderUpdated, PositionCloseRequested,
+            PositionDecreased, PositionIncreased, ShiftRemoved, SwapExecuted, TradeEvent,
+            WithdrawalExecuted, WithdrawalRemoved,
         },
     };
 
@@ -67,6 +67,7 @@ pub mod programs {
     impl_decode_for_cpi_event!(OrderCancelRequested);
     impl_decode_for_cpi_event!(OrderUpdateRequested);
     impl_decode_for_cpi_event!(OrderUpdateClosed);
+    impl_decode_for_cpi_event!(PositionCloseRequested);
 
     untagged!(
         GMSOLAccountData,
@@ -126,6 +127,7 @@ pub mod programs {
             OrderCancelRequested,
             OrderUpdateRequested,
             OrderUpdateClosed,
+            PositionCloseRequested,
             UnknownOwnedData
         ]
     );

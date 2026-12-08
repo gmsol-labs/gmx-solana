@@ -464,3 +464,26 @@ impl InitSpace for OrderUpdateClosed {
 }
 
 impl Event for OrderUpdateClosed {}
+
+/// An event indicating that the owner requested a close of an empty position.
+#[event]
+#[cfg_attr(feature = "debug", derive(Debug))]
+#[derive(Clone, InitSpace)]
+pub struct PositionCloseRequested {
+    /// Store.
+    pub store: Pubkey,
+    /// Position.
+    pub position: Pubkey,
+    /// Owner.
+    pub owner: Pubkey,
+    /// The time the close was requested.
+    pub requested_at: i64,
+    /// The time the close takes effect.
+    pub effective_at: i64,
+}
+
+impl InitSpace for PositionCloseRequested {
+    const INIT_SPACE: usize = <Self as Space>::INIT_SPACE;
+}
+
+impl Event for PositionCloseRequested {}

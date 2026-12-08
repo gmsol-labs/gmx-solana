@@ -2330,6 +2330,29 @@ pub mod gmsol_store {
         CloseEmptyPosition::invoke(ctx)
     }
 
+    /// Request a close of an empty position account by the owner.
+    ///
+    /// The close takes effect at the request time plus the store's
+    /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay), a
+    /// time fixed here. An increase of the position cannot execute with prices
+    /// from the effective time on: an execution with
+    /// `throw_on_execution_error` set to false expires instead, and with it set
+    /// to true fails. The owner cannot
+    /// withdraw the request; an increase executed with prices from before the
+    /// effective time drops it.
+    ///
+    /// # Accounts
+    /// *[See the documentation for the accounts.](RequestCloseEmptyPosition)*
+    ///
+    /// # Errors
+    /// - [`owner`](RequestCloseEmptyPosition::owner) must sign the transaction and own the `position`.
+    /// - [`store`](RequestCloseEmptyPosition::store) must be initialized.
+    /// - [`position`](RequestCloseEmptyPosition::position) must be empty and must not
+    ///   have a close requested already.
+    pub fn request_close_empty_position(ctx: Context<RequestCloseEmptyPosition>) -> Result<()> {
+        RequestCloseEmptyPosition::invoke(ctx)
+    }
+
     /// Prepare a trade event buffer.
     ///
     /// # Accounts

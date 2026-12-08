@@ -650,6 +650,7 @@ impl MarketModel {
             market_token: *market_token,
             collateral_token,
             state: Zeroable::zeroed(),
+            closing_effective_at: 0,
             reserved: Zeroable::zeroed(),
         };
         PositionModel::new(self, Arc::new(position))

@@ -72,6 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - programs(utils): Added `order::OrderUpdateFlag`.
 - sdk(decode): Added the `OrderUpdateRequested` CPI event and the `OrderUpdate` account.
 - sdk(decode): Added the `OrderUpdateClosed` CPI event.
+- programs(store): Added `request_close_empty_position`, which records an owner's close of an empty position account, taking effect at the request time plus `RequestChangeDelay`. Increases of the position priced from then on expire; an increase executed with prices from before it drops the request, which the owner cannot otherwise withdraw. Emits `PositionCloseRequested`. Adds `Position::closing_effective_at`, taken from reserved space (`[u8; 256]` to `[u8; 248]`), so the account layout and size are unchanged.
+- sdk(decode): Added the `PositionCloseRequested` CPI event.
 
 ### Changed
 

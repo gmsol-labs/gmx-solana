@@ -358,6 +358,13 @@ impl<'info> ExecuteIncreaseOrSwapOrderV2<'info> {
         let executed = transfer_out.executed();
         if executed {
             accounts.order.load_mut()?.header.completed()?;
+            if kind.is_increase_position() && !is_position_removed {
+                // The position is no longer empty, so a close its owner
+                // requested no longer applies.
+                if let Some(position) = accounts.position.as_ref() {
+                    position.load_mut()?.clear_close_request();
+                }
+            }
             accounts.process_transfer_out(&transfer_out, &event_emitter)?;
         } else {
             accounts.order.load_mut()?.header.cancelled()?;

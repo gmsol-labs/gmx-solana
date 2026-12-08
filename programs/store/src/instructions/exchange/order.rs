@@ -14,7 +14,7 @@ use gmsol_utils::{action::ActionCallbackKind, config::AmountKey, InitSpace};
 
 use crate::{
     constants,
-    events::{EventEmitter, GtUpdated, OrderCreated, OrderUpdated},
+    events::{EventEmitter, GtUpdated, OrderCreated, OrderUpdated, PositionCloseRequested},
     ops::{
         execution_fee::TransferExecutionFeeOperation,
         order::{CreateOrderOperation, CreateOrderParams},
@@ -1168,6 +1168,46 @@ impl<'info> internal::Authentication<'info> for CancelOrderIfNoPosition<'info> {
 
     fn store(&self) -> &AccountLoader<'info, Store> {
         &self.store
+    }
+}
+
+/// The accounts definition for [`request_close_empty_position`](crate::gmsol_store::request_close_empty_position).
+#[event_cpi]
+#[derive(Accounts)]
+pub struct RequestCloseEmptyPosition<'info> {
+    /// Owner.
+    pub owner: Signer<'info>,
+    /// Store.
+    pub store: AccountLoader<'info, Store>,
+    /// The empty position to close.
+    #[account(
+        mut,
+        has_one = store,
+        has_one = owner,
+    )]
+    pub position: AccountLoader<'info, Position>,
+}
+
+impl RequestCloseEmptyPosition<'_> {
+    pub(crate) fn invoke(ctx: Context<Self>) -> Result<()> {
+        let accounts = &ctx.accounts;
+        let clock = Clock::get()?;
+        let delay = accounts
+            .store
+            .load()?
+            .validate_not_restarted()?
+            .request_change_delay();
+        let effective_at = accounts.position.load_mut()?.request_close(delay, &clock)?;
+        EventEmitter::new(&accounts.event_authority, ctx.bumps.event_authority).emit_cpi(
+            &PositionCloseRequested {
+                store: accounts.store.key(),
+                position: accounts.position.key(),
+                owner: accounts.owner.key(),
+                requested_at: clock.unix_timestamp,
+                effective_at,
+            },
+        )?;
+        Ok(())
     }
 }
 
