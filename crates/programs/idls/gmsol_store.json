@@ -4000,8 +4000,8 @@
         "# Errors",
         "- The [`order_update`](CloseOrderUpdate::order_update) must be the update of the",
         "`order` and owned by the `owner`.",
-        "- The [`order`](CloseOrderUpdate::order) must be closed, have another id than the one",
-        "recorded in the `order_update`, or have no update pending."
+        "- The [`order`](CloseOrderUpdate::order) must be closed, have another id or market than",
+        "the ones recorded in the `order_update`, or have no update pending."
       ],
       "discriminator": [
         125,
@@ -19971,6 +19971,101 @@
       "args": []
     },
     {
+      "name": "request_close_empty_position",
+      "docs": [
+        "Request a close of an empty position account by the owner.",
+        "",
+        "The close takes effect at the request time plus the store's",
+        "[`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay), a",
+        "time fixed here. An increase of the position cannot execute with prices",
+        "from the effective time on: an execution with",
+        "`throw_on_execution_error` set to false expires instead, and with it set",
+        "to true fails. The owner cannot",
+        "withdraw the request; an increase executed with prices from before the",
+        "effective time drops it.",
+        "",
+        "# Accounts",
+        "*[See the documentation for the accounts.](RequestCloseEmptyPosition)*",
+        "",
+        "# Errors",
+        "- [`owner`](RequestCloseEmptyPosition::owner) must sign the transaction and own the `position`.",
+        "- [`store`](RequestCloseEmptyPosition::store) must be initialized.",
+        "- [`position`](RequestCloseEmptyPosition::position) must be empty and must not",
+        "have a close requested already."
+      ],
+      "discriminator": [
+        74,
+        154,
+        98,
+        154,
+        101,
+        78,
+        38,
+        101
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "docs": [
+            "Owner."
+          ],
+          "signer": true,
+          "relations": [
+            "position"
+          ]
+        },
+        {
+          "name": "store",
+          "docs": [
+            "Store."
+          ],
+          "relations": [
+            "position"
+          ]
+        },
+        {
+          "name": "position",
+          "docs": [
+            "The empty position to close."
+          ],
+          "writable": true
+        },
+        {
+          "name": "event_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "request_gt_exchange",
       "docs": [
         "Request a GT exchange.",
@@ -25071,6 +25166,19 @@
         117,
         122,
         145
+      ]
+    },
+    {
+      "name": "PositionCloseRequested",
+      "discriminator": [
+        241,
+        87,
+        223,
+        94,
+        143,
+        230,
+        81,
+        158
       ]
     },
     {
@@ -32402,7 +32510,7 @@
         "",
         "Its address is derived from the order's address, its market and the order's",
         "id at the request, so it belongs to that order only. Created by [`request_update_order`](crate::gmsol_store::request_update_order).",
-        "Closed, with its rent returned to the owner, by",
+        "Closed, with its rent and the rest of its deposit returned to the owner, by",
         "[`apply_order_update`](crate::gmsol_store::apply_order_update), or by",
         "[`close_order_update`](crate::gmsol_store::close_order_update) once the",
         "order no longer waits for it."
@@ -32422,11 +32530,15 @@
             "type": "u8"
           },
           {
-            "name": "mask",
+            "name": "flags",
             "docs": [
               "Which of the parameters are set."
             ],
-            "type": "u8"
+            "type": {
+              "defined": {
+                "name": "OrderUpdateFlagContainer"
+              }
+            }
           },
           {
             "name": "padding_0",
@@ -32461,7 +32573,8 @@
           {
             "name": "owner",
             "docs": [
-              "The owner of the order, who paid for this account and receives its rent."
+              "The owner of the order, who paid for this account and its deposit, and",
+              "receives the rent and the rest of the deposit."
             ],
             "type": "pubkey"
           },
@@ -32578,6 +32691,25 @@
               "The closed update account."
             ],
             "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrderUpdateFlagContainer",
+      "docs": [
+        "Flags container generated by the macro."
+      ],
+      "serialization": "bytemuck",
+      "repr": {
+        "kind": "c"
+      },
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "value",
+            "type": "u8"
           }
         ]
       }
@@ -33311,6 +33443,15 @@
             }
           },
           {
+            "name": "closing_effective_at",
+            "docs": [
+              "The time a close the owner requested takes effect, `0` if none was",
+              "requested. From then on the position accepts no increase priced from",
+              "that time, and the account can be closed while it is empty."
+            ],
+            "type": "i64"
+          },
+          {
             "name": "reserved",
             "docs": [
               "Reserved."
@@ -33318,9 +33459,55 @@
             "type": {
               "array": [
                 "u8",
-                256
+                248
               ]
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "PositionCloseRequested",
+      "docs": [
+        "An event indicating that the owner requested a close of an empty position."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "store",
+            "docs": [
+              "Store."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "position",
+            "docs": [
+              "Position."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "docs": [
+              "Owner."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "requested_at",
+            "docs": [
+              "The time the close was requested."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "effective_at",
+            "docs": [
+              "The time the close takes effect."
+            ],
+            "type": "i64"
           }
         ]
       }
