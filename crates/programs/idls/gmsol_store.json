@@ -212,6 +212,204 @@
       "args": []
     },
     {
+      "name": "apply_order_update",
+      "docs": [
+        "Apply an update the owner requested, once it has taken effect.",
+        "",
+        "The order gets the requested parameters and the id allocated with the",
+        "request. It then needs prices from the time the update is applied.",
+        "",
+        "An ORDER_KEEPER can apply the update from its effective time. Anyone",
+        "else can apply it once",
+        "[`Store::request_change_completion_delay`](crate::states::Store::request_change_completion_delay)",
+        "has passed since then. The `Update` feature flag does not gate this",
+        "instruction. The [`order_update`](ApplyOrderUpdate::order_update)",
+        "account is closed and its rent returned to the owner.",
+        "",
+        "# Accounts",
+        "*[See the documentation for the accounts.](ApplyOrderUpdate)*",
+        "",
+        "# Errors",
+        "- The [`authority`](ApplyOrderUpdate::authority) must be a signer, and an ORDER_KEEPER",
+        "until anyone can apply the update.",
+        "- The [`store`](ApplyOrderUpdate::store) must be initialized.",
+        "- The [`order`](ApplyOrderUpdate::order) must belong to the `store` and the `owner`, and",
+        "have the update pending, past its effective time.",
+        "- The [`order_update`](ApplyOrderUpdate::order_update) must be the update of the `order`,",
+        "requested while the `order` had its current id.",
+        "- The accounts related to callback must be provided if the `order` has a callback."
+      ],
+      "discriminator": [
+        162,
+        86,
+        14,
+        164,
+        114,
+        247,
+        39,
+        140
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "docs": [
+            "The executor."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "store",
+          "docs": [
+            "Store."
+          ],
+          "relations": [
+            "order_update"
+          ]
+        },
+        {
+          "name": "owner",
+          "docs": [
+            "The owner of the order, receiving the rent of the update account."
+          ],
+          "writable": true,
+          "relations": [
+            "order_update"
+          ]
+        },
+        {
+          "name": "order",
+          "docs": [
+            "The order to update."
+          ],
+          "writable": true,
+          "relations": [
+            "order_update"
+          ]
+        },
+        {
+          "name": "order_update",
+          "docs": [
+            "The requested update."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  114,
+                  100,
+                  101,
+                  114,
+                  95,
+                  117,
+                  112,
+                  100,
+                  97,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "order"
+              },
+              {
+                "kind": "account",
+                "path": "order"
+              },
+              {
+                "kind": "account",
+                "path": "order"
+              }
+            ]
+          }
+        },
+        {
+          "name": "callback_authority",
+          "docs": [
+            "Callback authority."
+          ],
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  108,
+                  108,
+                  98,
+                  97,
+                  99,
+                  107
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "callback_program",
+          "docs": [
+            "Callback program."
+          ],
+          "optional": true
+        },
+        {
+          "name": "callback_shared_data_account",
+          "docs": [
+            "Config account for callback."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "callback_partitioned_data_account",
+          "docs": [
+            "Action stats account for callback."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "event_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "auto_deleverage",
       "docs": [
         "Perform an ADL (Auto-Deleveraging) by keepers.",
@@ -20033,6 +20231,172 @@
       ]
     },
     {
+      "name": "request_update_order",
+      "docs": [
+        "Request an update of a pending limit-type order by the owner.",
+        "",
+        "The update takes effect at the request time plus the store's",
+        "[`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay), a",
+        "time fixed here. The requested parameters, the order's current id and",
+        "the id the update gives the order, allocated here, are kept in the",
+        "[`order_update`](RequestUpdateOrder::order_update) account, which the",
+        "owner pays for.",
+        "",
+        "The order keeps executing with its current parameters and prices from",
+        "before the effective time. With prices from the effective time on, it",
+        "executes only after the update is applied with",
+        "[`apply_order_update`](crate::gmsol_store::apply_order_update).",
+        "",
+        "# Accounts",
+        "*[See the documentation for the accounts.](RequestUpdateOrder)*",
+        "",
+        "# Arguments",
+        "- `params`: Update Order Parameters.",
+        "",
+        "# Errors",
+        "- The [`owner`](RequestUpdateOrder::owner) must be a signer and the owner of the `order`.",
+        "- The [`store`](RequestUpdateOrder::store) must be initialized.",
+        "- The [`market`](RequestUpdateOrder::market) must be owned by the `store`.",
+        "- The [`order`](RequestUpdateOrder::order) must belong to the `store` and the `market`,",
+        "be a pending limit-type order and have no cancel or update pending.",
+        "- The [`order_update`](RequestUpdateOrder::order_update) must not exist yet.",
+        "- The update feature must be enabled for the order.",
+        "- The updated parameters must be valid for the order type."
+      ],
+      "discriminator": [
+        127,
+        7,
+        220,
+        62,
+        66,
+        235,
+        8,
+        118
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "docs": [
+            "The owner of the order, paying for the update account."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "store",
+          "docs": [
+            "Store."
+          ],
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "market",
+          "docs": [
+            "Market, which allocates the order id the update gives the order."
+          ],
+          "writable": true
+        },
+        {
+          "name": "order",
+          "docs": [
+            "The limit-type order to update."
+          ],
+          "writable": true
+        },
+        {
+          "name": "order_update",
+          "docs": [
+            "The account holding the requested update."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  114,
+                  100,
+                  101,
+                  114,
+                  95,
+                  117,
+                  112,
+                  100,
+                  97,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "order"
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              },
+              {
+                "kind": "account",
+                "path": "order"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "docs": [
+            "The system program."
+          ],
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "event_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "params",
+          "type": {
+            "defined": {
+              "name": "UpdateOrderParams"
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "revoke_role",
       "docs": [
         "Revoke a role from the given user in the given store.",
@@ -20124,7 +20488,8 @@
         "and shifts the prices it may use, and the fee changes the position's",
         "collateral or the output checked against `min_output`. An earlier oracle",
         "observation from that same slot can still qualify. After that slot, the",
-        "builder fee cannot be changed or revoked; to drop it, cancel the order.",
+        "builder fee can change again only in the slot of a later update; to drop",
+        "it otherwise, cancel the order.",
         "",
         "The checkpoint is bound to the order address and market, but not to the",
         "order's market-scoped ID. A transaction can therefore be withheld and",
@@ -24077,6 +24442,19 @@
       ]
     },
     {
+      "name": "OrderUpdate",
+      "discriminator": [
+        48,
+        228,
+        77,
+        9,
+        43,
+        215,
+        229,
+        152
+      ]
+    },
+    {
       "name": "Position",
       "discriminator": [
         170,
@@ -24518,6 +24896,19 @@
         235,
         144,
         23
+      ]
+    },
+    {
+      "name": "OrderUpdateRequested",
+      "discriminator": [
+        96,
+        63,
+        191,
+        224,
+        183,
+        231,
+        172,
+        241
       ]
     },
     {
@@ -25338,6 +25729,11 @@
       "code": 6139,
       "name": "RequestChangePending",
       "msg": "a requested cancel or update is still pending"
+    },
+    {
+      "code": 6140,
+      "name": "OrderUpdateNotApplied",
+      "msg": "the requested update of the order must be applied first"
     }
   ],
   "types": [
@@ -31846,6 +32242,255 @@
                 128
               ]
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrderUpdate",
+      "docs": [
+        "An update of a pending order requested by its owner, waiting to be applied.",
+        "",
+        "Its address is derived from the order's address, its market and the order's",
+        "id at the request, so it belongs to that order only. Created by [`request_update_order`](crate::gmsol_store::request_update_order).",
+        "Closed, with its rent returned to the owner, by",
+        "[`apply_order_update`](crate::gmsol_store::apply_order_update)."
+      ],
+      "serialization": "bytemuck",
+      "repr": {
+        "kind": "c"
+      },
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bump",
+            "docs": [
+              "Bump."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "flags",
+            "docs": [
+              "Which of the parameters are set."
+            ],
+            "type": {
+              "defined": {
+                "name": "OrderUpdateFlagContainer"
+              }
+            }
+          },
+          {
+            "name": "padding_0",
+            "type": {
+              "array": [
+                "u8",
+                6
+              ]
+            }
+          },
+          {
+            "name": "store",
+            "docs": [
+              "Store."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "market",
+            "docs": [
+              "The market of the order, which is part of this account's seeds."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "order",
+            "docs": [
+              "The order to update."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "docs": [
+              "The owner of the order, who paid for this account and receives its rent."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "order_id",
+            "docs": [
+              "The id the order had when the update was requested, which is part of",
+              "this account's seeds."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "next_id",
+            "docs": [
+              "The id the order gets when the update is applied, allocated when it",
+              "was requested."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "requested_at",
+            "docs": [
+              "The time the update was requested."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "requested_at_slot",
+            "docs": [
+              "The slot the update was requested at."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "effective_at",
+            "docs": [
+              "The time the update takes effect."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "size_delta_value",
+            "type": "u128"
+          },
+          {
+            "name": "acceptable_price",
+            "type": "u128"
+          },
+          {
+            "name": "trigger_price",
+            "type": "u128"
+          },
+          {
+            "name": "min_output",
+            "type": "u128"
+          },
+          {
+            "name": "valid_from_ts",
+            "type": "i64"
+          },
+          {
+            "name": "reserved",
+            "type": {
+              "array": [
+                "u8",
+                40
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrderUpdateFlagContainer",
+      "docs": [
+        "Flags container generated by the macro."
+      ],
+      "serialization": "bytemuck",
+      "repr": {
+        "kind": "c"
+      },
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "value",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrderUpdateRequested",
+      "docs": [
+        "An event indicating that the owner requested an update of a pending",
+        "limit-type order.",
+        "",
+        "The update takes effect at `effective_at`, and an [`OrderUpdated`] event is",
+        "emitted when it is applied."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "store",
+            "docs": [
+              "Store."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "order",
+            "docs": [
+              "Order."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "id",
+            "docs": [
+              "Order ID."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "market_token",
+            "docs": [
+              "Market token."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "docs": [
+              "Owner."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "order_update",
+            "docs": [
+              "The account holding the requested update."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "next_id",
+            "docs": [
+              "The id the order gets when the update is applied."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "params",
+            "docs": [
+              "The requested parameters."
+            ],
+            "type": {
+              "defined": {
+                "name": "UpdateOrderParams"
+              }
+            }
+          },
+          {
+            "name": "requested_at",
+            "docs": [
+              "The time the update was requested."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "effective_at",
+            "docs": [
+              "The time the update takes effect."
+            ],
+            "type": "i64"
           }
         ]
       }
