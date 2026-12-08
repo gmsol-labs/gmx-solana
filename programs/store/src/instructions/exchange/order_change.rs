@@ -7,6 +7,7 @@ use gmsol_utils::{action::ActionCallbackKind, InitSpace};
 
 use crate::{
     events::{EventEmitter, OrderCancelRequested, OrderUpdateRequested, OrderUpdated},
+    ops::execution_fee::{PayExecutionFeeOperation, TransferExecutionFeeOperation},
     states::{
         callback::CallbackAuthority,
         common::action::{On, PendingChange},
@@ -87,7 +88,8 @@ impl RequestCancelOrder<'_> {
 #[event_cpi]
 #[derive(Accounts)]
 pub struct RequestUpdateOrder<'info> {
-    /// The owner of the order, paying for the update account.
+    /// The owner of the order, paying for the update account and its
+    /// execution lamports.
     #[account(mut)]
     pub owner: Signer<'info>,
     /// Store.
@@ -125,7 +127,7 @@ impl RequestUpdateOrder<'_> {
     pub(crate) fn invoke(ctx: Context<Self>, params: &UpdateOrderParams) -> Result<()> {
         let accounts = &ctx.accounts;
         let clock = Clock::get()?;
-        let (delay, order_id, market_token) = {
+        let (delay, order_id, max_execution_lamports, market_token) = {
             let store = accounts.store.load()?;
             let order = accounts.order.load()?;
             validate_order_change(&store, &order, ActionDisabledFlag::Update)?;
@@ -133,6 +135,7 @@ impl RequestUpdateOrder<'_> {
             (
                 store.request_change_delay(),
                 order.header.id,
+                order.header.max_execution_lamports,
                 *order.market_token(),
             )
         };
@@ -152,8 +155,18 @@ impl RequestUpdateOrder<'_> {
             next_id,
             params,
             effective_at,
+            max_execution_lamports,
             &clock,
         );
+        // The keeper applying the update is paid out of this deposit, so the
+        // order keeps its own execution lamports.
+        TransferExecutionFeeOperation::builder()
+            .payment(accounts.order_update.to_account_info())
+            .payer(accounts.owner.to_account_info())
+            .execution_lamports(max_execution_lamports)
+            .system_program(accounts.system_program.to_account_info())
+            .build()
+            .execute()?;
         EventEmitter::new(&accounts.event_authority, ctx.bumps.event_authority).emit_cpi(
             &OrderUpdateRequested {
                 store: accounts.store.key(),
@@ -176,12 +189,12 @@ impl RequestUpdateOrder<'_> {
 #[event_cpi]
 #[derive(Accounts)]
 pub struct ApplyOrderUpdate<'info> {
-    /// The executor.
+    /// The executor, paid the execution fee when it is an ORDER_KEEPER.
     #[account(mut)]
     pub authority: Signer<'info>,
     /// Store.
     pub store: AccountLoader<'info, Store>,
-    /// The owner of the order, receiving the rent of the update account.
+    /// The owner of the order, receiving the rest of the update account.
     /// CHECK: checked against the order and the update account.
     #[account(mut)]
     pub owner: UncheckedAccount<'info>,
@@ -227,16 +240,21 @@ pub struct ApplyOrderUpdate<'info> {
 }
 
 impl ApplyOrderUpdate<'_> {
-    pub(crate) fn invoke(ctx: Context<Self>) -> Result<()> {
+    pub(crate) fn invoke(ctx: Context<Self>, execution_fee: u64) -> Result<()> {
         let accounts = &ctx.accounts;
         let clock = Clock::get()?;
         let now = clock.unix_timestamp;
-        let (params, next_id, effective_at) = {
+        let (params, next_id, effective_at, max_execution_lamports) = {
             let update = accounts.order_update.load()?;
-            (update.params(), update.next_id, update.effective_at)
+            (
+                update.params(),
+                update.next_id,
+                update.effective_at,
+                update.max_execution_lamports,
+            )
         };
 
-        {
+        let is_keeper = {
             let store = accounts.store.load()?;
             let store = store.validate_not_restarted()?;
             // Any authority that is not an order keeper, including one `has_role`
@@ -252,7 +270,8 @@ impl ApplyOrderUpdate<'_> {
                 .checked_add_unsigned(store.request_change_completion_delay())
                 .ok_or_else(|| error!(CoreError::ValueOverflow))?;
             require!(is_keeper || now >= open_at, CoreError::PermissionDenied);
-        }
+            is_keeper
+        };
 
         {
             let mut order = accounts.order.load_mut()?;
@@ -267,6 +286,15 @@ impl ApplyOrderUpdate<'_> {
                 .emit_cpi(&OrderUpdated::new(false, &accounts.order.key(), &order)?)?;
         }
         accounts.handle_updated()?;
+
+        if is_keeper {
+            PayExecutionFeeOperation::builder()
+                .payer(accounts.order_update.to_account_info())
+                .receiver(accounts.authority.to_account_info())
+                .execution_lamports(execution_fee.min(max_execution_lamports))
+                .build()
+                .execute()?;
+        }
         Ok(())
     }
 

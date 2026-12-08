@@ -8,8 +8,8 @@ use gmsol_utils::{action::ActionState, config::ActionDisabledFlag};
 
 use super::{
     assert_core_error, assert_execution_error, request_change_deployment, setup::Deployment,
-    wait_for_clock, COLLATERAL_AMOUNT, PRICE_AFTER_CREATION_SECS, SIZE_USD, TEST_ORACLE_MAX_AGE,
-    TEST_REQUEST_CHANGE_DELAY,
+    transaction_fee, wait_for_clock, COLLATERAL_AMOUNT, EXECUTION_FEE_LAMPORTS,
+    PRICE_AFTER_CREATION_SECS, SIZE_USD, TEST_ORACLE_MAX_AGE, TEST_REQUEST_CHANGE_DELAY,
 };
 
 /// How far past a change's effective time an execution meant to land after it
@@ -201,14 +201,14 @@ async fn keeper_applies_from_the_effective_time_and_others_after_the_completion_
     let requested = deployment.last_update_requested(&owner, &order).await?;
 
     let err = deployment
-        .apply_order_update(&keeper, &order)
+        .apply_order_update(&keeper, &order, EXECUTION_FEE_LAMPORTS)
         .await?
         .send()
         .await
         .expect_err("the update must not apply before it takes effect");
     assert_core_error(err, CoreError::RequestChangePending);
     let err = deployment
-        .apply_order_update(&anyone, &order)
+        .apply_order_update(&anyone, &order, EXECUTION_FEE_LAMPORTS)
         .await?
         .send()
         .await
@@ -217,7 +217,7 @@ async fn keeper_applies_from_the_effective_time_and_others_after_the_completion_
 
     wait_for_clock(&keeper, requested.effective_at + APPLY_MARGIN_SECS).await?;
     deployment
-        .apply_order_update(&keeper, &order)
+        .apply_order_update(&keeper, &order, EXECUTION_FEE_LAMPORTS)
         .await?
         .send()
         .await?;
@@ -251,15 +251,24 @@ async fn keeper_applies_from_the_effective_time_and_others_after_the_completion_
     let requested = deployment
         .last_update_requested(&other_owner, &order)
         .await?;
+    wait_for_clock(&other_owner, requested.effective_at).await?;
+    let err = deployment
+        .apply_order_update(&other_owner, &order, EXECUTION_FEE_LAMPORTS)
+        .await?
+        .send()
+        .await
+        .expect_err("the owner must wait past the completion delay");
+    assert_core_error(err, CoreError::PermissionDenied);
+
     wait_for_clock(
-        &anyone,
+        &other_owner,
         requested
             .effective_at
             .saturating_add_unsigned(TEST_ORACLE_MAX_AGE),
     )
     .await?;
     deployment
-        .apply_order_update(&anyone, &order)
+        .apply_order_update(&other_owner, &order, EXECUTION_FEE_LAMPORTS)
         .await?
         .send()
         .await?;
@@ -297,7 +306,7 @@ async fn an_applied_update_executes_with_prices_from_after_it() -> eyre::Result<
     let effective_at = owner.order(&order).await?.header.pending_effective_at;
     wait_for_clock(&keeper, effective_at).await?;
     deployment
-        .apply_order_update(&keeper, &order)
+        .apply_order_update(&keeper, &order, EXECUTION_FEE_LAMPORTS)
         .await?
         .send()
         .await?;
@@ -397,7 +406,7 @@ async fn disabled_update_flag_blocks_the_request_not_the_apply() -> eyre::Result
 
             wait_for_clock(&keeper, effective_at).await?;
             deployment
-                .apply_order_update(&keeper, &requested)
+                .apply_order_update(&keeper, &requested, EXECUTION_FEE_LAMPORTS)
                 .await?
                 .send()
                 .await?;
@@ -407,6 +416,134 @@ async fn disabled_update_flag_blocks_the_request_not_the_apply() -> eyre::Result
     assert_eq!(
         owner.order(&requested).await?.params.trigger_price,
         new_trigger_price
+    );
+
+    Ok(())
+}
+
+/// Request a trigger price update of a new short limit increase, which does
+/// not execute, and return the order, its `OrderUpdate` and the request event.
+async fn requested_update(
+    deployment: &Deployment,
+) -> eyre::Result<(
+    gmsol_sdk::Client<gmsol_solana_utils::signer::SignerRef>,
+    solana_sdk::pubkey::Pubkey,
+    solana_sdk::pubkey::Pubkey,
+    gmsol_programs::gmsol_store::events::OrderUpdateRequested,
+)> {
+    let (owner, market_token) = deployment.funded_owner().await?;
+    let order = deployment
+        .create_limit_increase(&owner, &market_token, false)
+        .await?;
+    let order_header = owner.order(&order).await?.header;
+    deployment
+        .request_update_order(
+            &owner,
+            &market_token,
+            &order,
+            trigger_update(deployment.collateral_unit_price(UPDATED_LIMIT_TRIGGER_PRICE_USD)),
+        )
+        .await?
+        .send()
+        .await?;
+    let requested = deployment.last_update_requested(&owner, &order).await?;
+    let update = deployment.order_update_address(&order, &order_header.market, order_header.id);
+    Ok((owner, order, update, requested))
+}
+
+/// Apply a new update as a fresh order keeper claiming `claim`, and check that
+/// the keeper is paid the claim capped at the deposit and the owner gets the
+/// rest of the update account. Returns the deposit.
+async fn check_keeper_apply_payment(deployment: &Deployment, claim: u64) -> eyre::Result<u64> {
+    let keeper = deployment.funded_order_keeper().await?;
+    let (owner, order, update, requested) = requested_update(deployment).await?;
+    let deposit = deployment
+        .order_update(&owner, &update)
+        .await?
+        .expect("the update must be recorded")
+        .max_execution_lamports;
+    assert_eq!(
+        deposit,
+        owner.order(&order).await?.header.max_execution_lamports
+    );
+    let rpc = keeper.rpc();
+    let update_lamports = rpc.get_balance(&update).await?;
+    let owner_lamports = rpc.get_balance(&owner.payer()).await?;
+    let keeper_lamports = rpc.get_balance(&keeper.payer()).await?;
+
+    wait_for_clock(&keeper, requested.effective_at).await?;
+    let signature = deployment
+        .apply_order_update(&keeper, &order, claim)
+        .await?
+        .send()
+        .await?;
+
+    let paid = claim.min(deposit);
+    assert_eq!(rpc.get_balance(&update).await?, 0);
+    assert_eq!(
+        rpc.get_balance(&owner.payer()).await?,
+        owner_lamports + update_lamports - paid
+    );
+    assert_eq!(
+        rpc.get_balance(&keeper.payer()).await?,
+        keeper_lamports + paid - transaction_fee(&keeper, &signature).await?
+    );
+    Ok(deposit)
+}
+
+#[tokio::test]
+async fn keeper_is_paid_its_claim_out_of_the_deposit() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("keeper_is_paid_its_claim_out_of_the_deposit");
+    let _enter = span.enter();
+
+    let deposit = check_keeper_apply_payment(deployment, EXECUTION_FEE_LAMPORTS).await?;
+    assert!(
+        EXECUTION_FEE_LAMPORTS < deposit,
+        "the claim must be below the deposit"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn keeper_claim_above_the_deposit_is_capped() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("keeper_claim_above_the_deposit_is_capped");
+    let _enter = span.enter();
+
+    check_keeper_apply_payment(deployment, u64::MAX).await?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn others_apply_unpaid() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("others_apply_unpaid");
+    let _enter = span.enter();
+
+    let anyone = deployment.funded_client().await?;
+    let (owner, order, update, requested) = requested_update(deployment).await?;
+    let update_lamports = anyone.rpc().get_balance(&update).await?;
+    let owner_lamports = anyone.rpc().get_balance(&owner.payer()).await?;
+
+    wait_for_clock(
+        &anyone,
+        requested
+            .effective_at
+            .saturating_add_unsigned(TEST_ORACLE_MAX_AGE),
+    )
+    .await?;
+    deployment
+        .apply_order_update(&anyone, &order, EXECUTION_FEE_LAMPORTS)
+        .await?
+        .send()
+        .await?;
+
+    assert_eq!(
+        anyone.rpc().get_balance(&owner.payer()).await?,
+        owner_lamports + update_lamports
     );
 
     Ok(())

@@ -10,7 +10,7 @@ use gmsol_store::CoreError;
 
 use super::{
     assert_core_error, request_change_deployment, wait_for_clock, COLLATERAL_AMOUNT,
-    COLLATERAL_TOKEN, SIZE_USD, TEST_ORACLE_MAX_AGE,
+    COLLATERAL_TOKEN, EXECUTION_FEE_LAMPORTS, SIZE_USD, TEST_ORACLE_MAX_AGE,
 };
 
 /// The trigger price of a short limit increase that does not execute during
@@ -113,7 +113,7 @@ async fn builder_fee_checkpoint_while_applying_an_update_is_accepted() -> eyre::
         .set_builder_fee(store, &order, &owner_user, 0, None)
         .await?;
     deployment
-        .apply_order_update(&owner, &order)
+        .apply_order_update(&owner, &order, EXECUTION_FEE_LAMPORTS)
         .await?
         .merge(checkpoint)
         .send()
