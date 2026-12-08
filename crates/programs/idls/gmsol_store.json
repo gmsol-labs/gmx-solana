@@ -25409,11 +25409,35 @@
             "type": "pubkey"
           },
           {
+            "name": "pending_change",
+            "docs": [
+              "The cancel or update the owner has requested: `0` none, `1` cancel,",
+              "`2` update (the representation of [`PendingChange`])."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "padding_1",
+            "type": {
+              "array": [
+                "u8",
+                7
+              ]
+            }
+          },
+          {
+            "name": "pending_effective_at",
+            "docs": [
+              "The time the pending change takes effect. Fixed when it is requested."
+            ],
+            "type": "i64"
+          },
+          {
             "name": "reserved",
             "type": {
               "array": [
                 "u8",
-                160
+                144
               ]
             }
           }
