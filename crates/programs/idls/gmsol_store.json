@@ -19548,6 +19548,96 @@
       "args": []
     },
     {
+      "name": "request_cancel_order",
+      "docs": [
+        "Request a cancel of a pending limit-type order by the owner.",
+        "",
+        "The cancel takes effect at the request time plus the store's",
+        "[`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay), a",
+        "time fixed here. The order keeps executing with prices from before the",
+        "effective time. With prices from the effective time on, an execution",
+        "with `throw_on_execution_error` set to false expires instead: the order",
+        "is cancelled and the ORDER_KEEPER is paid the execution fee, as for an",
+        "expired market order. With it set to true the execution fails. A market",
+        "order is not cancelled this way: its owner can close it once it expires.",
+        "",
+        "# Accounts",
+        "*[See the documentation for the accounts.](RequestCancelOrder)*",
+        "",
+        "# Errors",
+        "- The [`owner`](RequestCancelOrder::owner) must be a signer and the owner of the `order`.",
+        "- The [`store`](RequestCancelOrder::store) must be initialized.",
+        "- The [`order`](RequestCancelOrder::order) must belong to the `store`, be a pending",
+        "limit-type order and have no cancel or update pending.",
+        "- The cancel feature must be enabled for the order."
+      ],
+      "discriminator": [
+        86,
+        105,
+        125,
+        37,
+        213,
+        206,
+        189,
+        116
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "docs": [
+            "The owner of the order."
+          ],
+          "signer": true
+        },
+        {
+          "name": "store",
+          "docs": [
+            "Store."
+          ]
+        },
+        {
+          "name": "order",
+          "docs": [
+            "The limit-type order to cancel."
+          ],
+          "writable": true
+        },
+        {
+          "name": "event_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "request_gt_exchange",
       "docs": [
         "Request a GT exchange.",
@@ -23330,7 +23420,8 @@
         "- In a pending state",
         "- The order type must support updates",
         "- The feature must be enabled in the `store` for updating the given kind of `order`.",
-        "- The updated parameters must be valid for the order type."
+        "- The updated parameters must be valid for the order type.",
+        "- No cancel or update may be pending on the `order`."
       ],
       "discriminator": [
         195,
@@ -24391,6 +24482,19 @@
       ]
     },
     {
+      "name": "OrderCancelRequested",
+      "discriminator": [
+        205,
+        134,
+        43,
+        251,
+        151,
+        152,
+        143,
+        164
+      ]
+    },
+    {
       "name": "OrderCreated",
       "discriminator": [
         224,
@@ -25229,6 +25333,11 @@
       "code": 6138,
       "name": "RequestNotExpired",
       "msg": "the request cannot be cancelled by its owner before it expires"
+    },
+    {
+      "code": 6139,
+      "name": "RequestChangePending",
+      "msg": "a requested cancel or update is still pending"
     }
   ],
   "types": [
@@ -31272,6 +31381,67 @@
                 64
               ]
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrderCancelRequested",
+      "docs": [
+        "An event indicating that the owner requested a cancel of a pending",
+        "limit-type order."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "store",
+            "docs": [
+              "Store."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "order",
+            "docs": [
+              "Order."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "id",
+            "docs": [
+              "Order ID."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "market_token",
+            "docs": [
+              "Market token."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "docs": [
+              "Owner."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "requested_at",
+            "docs": [
+              "The time the cancel was requested."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "effective_at",
+            "docs": [
+              "The time the cancel takes effect."
+            ],
+            "type": "i64"
           }
         ]
       }
