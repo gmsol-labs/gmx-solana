@@ -135,6 +135,11 @@ pub enum AmountKey {
     MinPositionAgeForManualClose,
     /// Maximum prices staleness allowed when the market is closed (in seconds).
     MarketClosedPricesMaxStaleness,
+    /// Request change delay (seconds, at most one hour). While it is not zero,
+    /// owners cannot cancel pending market orders, deposits, withdrawals,
+    /// shifts, GLV deposits and GLV withdrawals before they expire. `0`
+    /// keeps owner cancels immediate.
+    RequestChangeDelay,
 }
 
 /// Factor keys.

@@ -7,10 +7,16 @@
 #[path = "../anchor_test/setup.rs"]
 pub mod setup;
 
+mod expiry;
+
+use std::time::Duration;
+
 use gmsol_sdk::{
     client::ops::{ConfigOps, ExchangeOps, UserOps},
     constants::MARKET_USD_UNIT,
+    Client,
 };
+use gmsol_solana_utils::signer::SignerRef;
 use gmsol_utils::{action::ActionState, config::AmountKey};
 use tokio::sync::OnceCell;
 
@@ -28,11 +34,25 @@ pub(crate) const TEST_ORACLE_MAX_AGE: u64 = 30;
 
 const _: () = assert!(TEST_ORACLE_MAX_AGE < TEST_REQUEST_EXPIRATION);
 
+/// Request change delay of this set's store, in seconds.
+pub(crate) const TEST_REQUEST_CHANGE_DELAY: u64 = 5;
+
 /// The store amounts this set runs with.
-const STORE_AMOUNTS: [(AmountKey, u64); 2] = [
+const STORE_AMOUNTS: [(AmountKey, u64); 3] = [
     (AmountKey::RequestExpiration, TEST_REQUEST_EXPIRATION),
     (AmountKey::OracleMaxAge, TEST_ORACLE_MAX_AGE),
+    (AmountKey::RequestChangeDelay, TEST_REQUEST_CHANGE_DELAY),
 ];
+
+const CLOCK_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Wait until the validator clock reaches `timestamp`.
+pub(crate) async fn wait_for_clock(client: &Client<SignerRef>, timestamp: i64) -> eyre::Result<()> {
+    while Deployment::clock_timestamp(client).await? < timestamp {
+        tokio::time::sleep(CLOCK_POLL_INTERVAL).await;
+    }
+    Ok(())
+}
 
 /// Get the deployment of this set, with its store amounts in place, and the
 /// guard that keeps its accounts in use.
@@ -83,6 +103,7 @@ async fn store_amounts_are_set_and_a_market_order_executes() -> eyre::Result<()>
     let amounts = keeper.store(store).await?.amount;
     assert_eq!(amounts.request_expiration, TEST_REQUEST_EXPIRATION);
     assert_eq!(amounts.oracle_max_age, TEST_ORACLE_MAX_AGE);
+    assert_eq!(amounts.request_change_delay, TEST_REQUEST_CHANGE_DELAY);
 
     let client = deployment.funded_client().await?;
     client.prepare_user(store)?.send().await?;

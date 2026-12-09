@@ -108,6 +108,38 @@ where
         Ok(false)
     }
 
+    /// Validate that the owner may cancel the pending action now.
+    ///
+    /// The default implementation allows it only after the request expires, as
+    /// in EVM's `validateRequestCancellation`. An execution priced before the
+    /// expiry may still land within `OracleMaxAge` after it.
+    fn validate_owner_cancel(&self) -> Result<()> {
+        self.validate_request_expired()
+    }
+
+    /// Validate that the pending action has reached its request expiration.
+    ///
+    /// Applies while the store's request change delay is not zero, so that
+    /// the program keeps its current behavior until the delay is set.
+    fn validate_request_expired(&self) -> Result<()> {
+        let expires_at = {
+            let store = self.store().load()?;
+            if store.request_change_delay() == 0 {
+                return Ok(());
+            }
+            let updated_at = self.action().load()?.header().updated_at();
+            store
+                .request_expiration_at(updated_at)
+                .map_err(|err| error!(err))?
+        };
+        require_gte!(
+            Clock::get()?.unix_timestamp,
+            expires_at,
+            CoreError::RequestNotExpired
+        );
+        Ok(())
+    }
+
     /// Validate.
     fn validate(&self) -> Result<()>;
 
@@ -124,6 +156,16 @@ where
         let accounts = &ctx.accounts;
         accounts.validate()?;
         let is_caller_owner = accounts.preprocess()?;
+        if is_caller_owner
+            && accounts
+                .action()
+                .load()?
+                .header()
+                .action_state()?
+                .is_pending()
+        {
+            accounts.validate_owner_cancel()?;
+        }
 
         let store_wallet_signer = StoreWalletSigner::new(
             accounts.store().key(),

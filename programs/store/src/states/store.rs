@@ -298,6 +298,12 @@ impl Store {
             .ok_or(CoreError::InvalidArgument)
     }
 
+    /// Get the request change delay, in seconds. `0` turns the request
+    /// change rules off.
+    pub fn request_change_delay(&self) -> u64 {
+        self.amount.request_change_delay
+    }
+
     /// Get claimable time window size.
     pub fn claimable_time_window(&self) -> Result<NonZeroU64> {
         NonZeroU64::new(self.amount.claimable_time_window)
@@ -554,8 +560,9 @@ pub struct Amounts {
     pub(crate) adl_prices_max_staleness: Amount,
     pub(crate) min_position_age_for_manual_close: Amount,
     pub(crate) market_closed_prices_max_staleness: Amount,
+    pub(crate) request_change_delay: Amount,
     #[cfg_attr(feature = "debug", debug(skip))]
-    reserved: [Amount; 124],
+    reserved: [Amount; 123],
 }
 
 impl Amounts {
@@ -586,6 +593,7 @@ impl Amounts {
             AmountKey::AdlPricesMaxStaleness => &self.adl_prices_max_staleness,
             AmountKey::MinPositionAgeForManualClose => &self.min_position_age_for_manual_close,
             AmountKey::MarketClosedPricesMaxStaleness => &self.market_closed_prices_max_staleness,
+            AmountKey::RequestChangeDelay => &self.request_change_delay,
             _ => return None,
         };
         Some(value)
@@ -607,6 +615,7 @@ impl Amounts {
             AmountKey::MarketClosedPricesMaxStaleness => {
                 &mut self.market_closed_prices_max_staleness
             }
+            AmountKey::RequestChangeDelay => &mut self.request_change_delay,
             _ => return None,
         };
         Some(value)
@@ -731,5 +740,35 @@ mod tests {
         // throughout what used to be `Factors::reserved`.
         let factors: Factors = bytemuck::Zeroable::zeroed();
         assert_eq!(factors.get(&FactorKey::MaxBuilderFeeFactor), Some(&0u128));
+    }
+
+    // The `Amounts` account's byte layout. These must never change.
+    const EXPECTED_AMOUNTS_ACCOUNT_SIZE: usize = 1064;
+    const MARKET_CLOSED_PRICES_MAX_STALENESS_OFFSET: usize = 64;
+    const REQUEST_CHANGE_DELAY_OFFSET: usize = 72;
+
+    #[test]
+    fn amounts_account_layout() {
+        assert_eq!(
+            std::mem::size_of::<Amounts>(),
+            EXPECTED_AMOUNTS_ACCOUNT_SIZE
+        );
+        assert_eq!(
+            std::mem::offset_of!(Amounts, market_closed_prices_max_staleness),
+            MARKET_CLOSED_PRICES_MAX_STALENESS_OFFSET
+        );
+        assert_eq!(
+            std::mem::offset_of!(Amounts, request_change_delay),
+            REQUEST_CHANGE_DELAY_OFFSET
+        );
+    }
+
+    #[test]
+    fn existing_zeroed_stores_read_request_change_delay_as_zero() {
+        // Every existing on-chain `Store` account has zero bytes
+        // throughout what used to be `Amounts::reserved`, which keeps
+        // owner cancels immediate until the delay is set.
+        let amounts: Amounts = bytemuck::Zeroable::zeroed();
+        assert_eq!(amounts.get(&AmountKey::RequestChangeDelay), Some(&0));
     }
 }

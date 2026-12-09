@@ -243,6 +243,11 @@ impl<'info> internal::Close<'info, GlvShift> for CloseGlvShift<'info> {
         Ok(*self.glv_shift.load()?.funder() == self.authority.key())
     }
 
+    fn validate_owner_cancel(&self) -> Result<()> {
+        // GLV shifts are created and closed by keepers, not by owners.
+        Ok(())
+    }
+
     fn store_wallet_bump(&self, bumps: &Self::Bumps) -> u8 {
         bumps.store_wallet
     }

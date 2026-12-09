@@ -2462,11 +2462,15 @@
             "type": "u64"
           },
           {
+            "name": "request_change_delay",
+            "type": "u64"
+          },
+          {
             "name": "reserved",
             "type": {
               "array": [
                 "u64",
-                124
+                123
               ]
             }
           }
