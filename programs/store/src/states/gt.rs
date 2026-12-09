@@ -717,10 +717,10 @@ mod tests {
     #[test]
     fn gt_exchange_rent_receiver_preserves_legacy_layout_and_defaults() {
         let mut exchange = GtExchange::default();
-        let scub_owner = Pubkey::new_unique();
-        let scub_receiver = Pubkey::new_unique();
+        let owner = Pubkey::new_unique();
+        let receiver = Pubkey::new_unique();
         exchange
-            .init(1, &scub_owner, &Pubkey::new_unique(), &Pubkey::new_unique())
+            .init(1, &owner, &Pubkey::new_unique(), &Pubkey::new_unique())
             .unwrap();
 
         assert_eq!(
@@ -731,9 +731,9 @@ mod tests {
             std::mem::offset_of!(GtExchange, rent_receiver),
             RENT_RECEIVER_OFFSET
         );
-        assert_eq!(exchange.rent_receiver(), &scub_owner);
+        assert_eq!(exchange.rent_receiver(), &owner);
 
-        exchange.rent_receiver = scub_receiver;
-        assert_eq!(exchange.rent_receiver(), &scub_receiver);
+        exchange.rent_receiver = receiver;
+        assert_eq!(exchange.rent_receiver(), &receiver);
     }
 }

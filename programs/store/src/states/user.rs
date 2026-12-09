@@ -495,16 +495,16 @@ mod tests {
     }
 
     #[test]
-    fn scub_gt_delegation_replaces_allowance_and_clears_it() {
+    fn gt_delegation_replaces_allowance_and_clears_it() {
         let mut user: UserHeader = bytemuck::Zeroable::zeroed();
-        let scub_first = Pubkey::new_unique();
-        let scub_second = Pubkey::new_unique();
-        user.gt.set_delegate(scub_first, 100).unwrap();
-        user.gt.decrease_allowance(&scub_first, 25).unwrap();
-        user.gt.set_delegate(scub_second, 30).unwrap();
-        assert_eq!(user.gt.delegate(), Some(&scub_second));
+        let first = Pubkey::new_unique();
+        let second = Pubkey::new_unique();
+        user.gt.set_delegate(first, 100).unwrap();
+        user.gt.decrease_allowance(&first, 25).unwrap();
+        user.gt.set_delegate(second, 30).unwrap();
+        assert_eq!(user.gt.delegate(), Some(&second));
         assert_eq!(user.gt.allowance(), 30);
-        user.gt.set_delegate(scub_second, 12).unwrap();
+        user.gt.set_delegate(second, 12).unwrap();
         assert_eq!(user.gt.allowance(), 12);
         user.gt.set_delegate(DEFAULT_PUBKEY, 0).unwrap();
         assert_eq!(user.gt.delegate(), None);
@@ -514,26 +514,26 @@ mod tests {
     }
 
     #[test]
-    fn scub_gt_allowance_changes_use_current_remaining_amount() {
+    fn gt_allowance_changes_use_current_remaining_amount() {
         let mut user: UserHeader = bytemuck::Zeroable::zeroed();
-        let scub_delegate = Pubkey::new_unique();
-        let scub_other = Pubkey::new_unique();
-        assert!(user.gt.increase_allowance(&scub_delegate, 1).is_err());
-        assert!(user.gt.decrease_allowance(&scub_delegate, 1).is_err());
+        let delegate = Pubkey::new_unique();
+        let other = Pubkey::new_unique();
+        assert!(user.gt.increase_allowance(&delegate, 1).is_err());
+        assert!(user.gt.decrease_allowance(&delegate, 1).is_err());
         assert_eq!(user.gt.allowance(), 0);
-        user.gt.set_delegate(scub_delegate, 100).unwrap();
-        assert!(user.gt.increase_allowance(&scub_other, 1).is_err());
-        assert!(user.gt.decrease_allowance(&scub_other, 1).is_err());
-        assert!(user.gt.increase_allowance(&scub_delegate, 0).is_err());
-        assert!(user.gt.decrease_allowance(&scub_delegate, 0).is_err());
-        user.gt.decrease_allowance(&scub_delegate, 40).unwrap(); // An intervening spend.
-        user.gt.increase_allowance(&scub_delegate, 15).unwrap();
+        user.gt.set_delegate(delegate, 100).unwrap();
+        assert!(user.gt.increase_allowance(&other, 1).is_err());
+        assert!(user.gt.decrease_allowance(&other, 1).is_err());
+        assert!(user.gt.increase_allowance(&delegate, 0).is_err());
+        assert!(user.gt.decrease_allowance(&delegate, 0).is_err());
+        user.gt.decrease_allowance(&delegate, 40).unwrap(); // An intervening spend.
+        user.gt.increase_allowance(&delegate, 15).unwrap();
         assert_eq!(user.gt.allowance(), 75);
-        user.gt.decrease_allowance(&scub_delegate, 100).unwrap();
+        user.gt.decrease_allowance(&delegate, 100).unwrap();
         assert_eq!(user.gt.allowance(), 0);
-        user.gt.set_delegate(scub_other, u64::MAX).unwrap();
-        assert!(user.gt.increase_allowance(&scub_delegate, 1).is_err());
-        assert!(user.gt.increase_allowance(&scub_other, 1).is_err());
+        user.gt.set_delegate(other, u64::MAX).unwrap();
+        assert!(user.gt.increase_allowance(&delegate, 1).is_err());
+        assert!(user.gt.increase_allowance(&other, 1).is_err());
         assert_eq!(user.gt.allowance(), u64::MAX);
     }
 
