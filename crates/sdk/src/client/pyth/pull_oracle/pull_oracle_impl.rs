@@ -257,7 +257,10 @@ mod tests {
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,
-        sync::Arc,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
     };
 
     use base64::{engine::general_purpose::STANDARD, Engine};
@@ -273,16 +276,19 @@ mod tests {
     use super::*;
     use crate::client::pyth::pull_oracle::utils::PRICE_FEED_MESSAGE_VARIANT;
 
-    /// Serves JSON-RPC on localhost, answering every request with `result: 1_000_000`.
-    /// `fetch_price_update_instructions` only asks for the rent-exempt balance.
-    fn serve_rent_rpc() -> String {
+    /// Serves JSON-RPC on localhost, answering every request with `result: 1_000_000`, and counts
+    /// the requests. `fetch_price_update_instructions` only asks for the rent-exempt balance.
+    fn serve_rent_rpc() -> (String, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = requests.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut reader = BufReader::new(stream.unwrap());
                 // One connection carries several requests (keep-alive).
                 while let Some(body) = read_http_body(&mut reader) {
+                    counter.fetch_add(1, Ordering::SeqCst);
                     let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
                     let response = serde_json::json!({
                         "jsonrpc": "2.0",
@@ -298,7 +304,7 @@ mod tests {
                 }
             }
         });
-        url
+        (url, requests)
     }
 
     /// Reads one HTTP request and returns its body, or `None` when the connection closes.
@@ -346,7 +352,7 @@ mod tests {
     /// Two feeds proven by one VAA: Pyth creates one encoded VAA and two price update accounts.
     #[tokio::test]
     async fn records_encoded_vaa_and_price_update_accounts() {
-        let cluster = serve_rent_rpc().parse().unwrap();
+        let cluster = serve_rent_rpc().0.parse().unwrap();
         let client = crate::Client::new(cluster, Arc::new(Keypair::new())).unwrap();
         let hermes = Hermes::default();
         let pyth = PythPullOracle::try_new(&client).unwrap();
@@ -379,5 +385,204 @@ mod tests {
             .iter()
             .find(|account| !price_updates.values().any(|p| p == *account));
         assert!(encoded_vaa.is_some());
+    }
+
+    /// An accumulator update whose VAA is `len` bytes (`fill` makes VAAs of equal length differ).
+    fn update_with_vaa(len: usize, fill: u8, feed: u8) -> BinaryPriceUpdate {
+        let mut vaa = vec![1, 0, 0, 0, 0];
+        vaa.resize(len, fill);
+        let data = AccumulatorUpdateData::new(Proof::WormholeMerkle {
+            vaa: vaa.into(),
+            updates: vec![price_update([feed; 32])],
+        });
+        BinaryPriceUpdate {
+            encoding: EncodingType::Base64,
+            data: vec![STANDARD.encode(to_vec::<_, byteorder::BE>(&data).unwrap())],
+        }
+    }
+
+    /// The rent-exempt minimum depends only on the account size, so it is read once per size and
+    /// reused by later builds from the same client, such as the second `EstimateFee` pass.
+    #[tokio::test]
+    async fn reads_rent_exemption_once_per_account_size() {
+        let (url, rent_requests) = serve_rent_rpc();
+        let client = crate::Client::new(url.parse().unwrap(), Arc::new(Keypair::new())).unwrap();
+        let hermes = Hermes::default();
+        let pyth = PythPullOracle::try_new(&client).unwrap();
+        let oracle = PythPullOracleWithHermes::from_parts(&client, &hermes, &pyth);
+
+        // Three distinct VAAs, two of them with the same length.
+        let updates = PriceUpdates::from(vec![
+            update_with_vaa(100, 1, 1),
+            update_with_vaa(100, 2, 2),
+            update_with_vaa(120, 3, 3),
+        ]);
+        for _ in 0..2 {
+            let (ixns, _) = oracle
+                .fetch_price_update_instructions(&updates, Default::default())
+                .await
+                .unwrap();
+            // Three VAAs and three price updates, as before.
+            assert_eq!(ixns.temporary_accounts().len(), 6);
+        }
+        assert_eq!(rent_requests.load(Ordering::SeqCst), 2, "one per size");
+    }
+
+    /// The posted accounts carry the cluster's rent-exempt minimum, cached or not.
+    #[tokio::test]
+    async fn encoded_vaa_creation_uses_the_rent_exempt_minimum() {
+        let (url, _) = serve_rent_rpc();
+        let client = crate::Client::new(url.parse().unwrap(), Arc::new(Keypair::new())).unwrap();
+        let wormhole =
+            client.program(crate::client::pyth::pull_oracle::wormhole::WORMHOLE_PROGRAM_ID);
+        let lamports_of = |create: &gmsol_solana_utils::transaction_builder::TransactionBuilder<
+            Arc<Keypair>,
+            Pubkey,
+        >| {
+            let instructions = create.instructions_with_options(true, None, None);
+            let data = &instructions[0].data;
+            u64::from_le_bytes(data[4..12].try_into().unwrap())
+        };
+        for _ in 0..2 {
+            let create = wormhole
+                .create_encoded_vaa(Keypair::new(), 100)
+                .await
+                .unwrap();
+            assert_eq!(lamports_of(&create), 1_000_000);
+        }
+    }
+
+    /// An empty update list posts nothing, so it builds no bundles and no RPC clients.
+    #[tokio::test]
+    async fn empty_updates_allocate_no_bundles_and_call_no_rpc() {
+        let (url, rent_requests) = serve_rent_rpc();
+        let client = crate::Client::new(url.parse().unwrap(), Arc::new(Keypair::new())).unwrap();
+        let hermes = Hermes::default();
+        let pyth = PythPullOracle::try_new(&client).unwrap();
+        let oracle = PythPullOracleWithHermes::from_parts(&client, &hermes, &pyth);
+
+        let (ixns, feeds) = oracle
+            .fetch_price_update_instructions(&PriceUpdates::from(vec![]), Default::default())
+            .await
+            .unwrap();
+
+        assert!(ixns.is_unallocated());
+        assert!(ixns.temporary_accounts().is_empty());
+        assert!(feeds.is_empty());
+        assert_eq!(rent_requests.load(Ordering::SeqCst), 0);
+        let (post, close) = ixns.split();
+        assert!(post.is_empty() && close.is_empty());
+    }
+
+    /// A local JSON-RPC server that answers every request with `1_000_000`; one thread per
+    /// connection so fresh clients do not queue behind each other.
+    fn bench_server() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.unwrap());
+                    while let Some(body) = read_http_body(&mut reader) {
+                        let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                        let response = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "result": 1_000_000,
+                            "id": request["id"],
+                        })
+                        .to_string();
+                        let reply = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{response}",
+                            response.len()
+                        );
+                        if reader.get_mut().write_all(reply.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    fn bench_update(len: usize, fill: u8, feed: u8) -> BinaryPriceUpdate {
+        let mut vaa = vec![1, 0, 0, 0, 0];
+        vaa.resize(len, fill);
+        let data = AccumulatorUpdateData::new(Proof::WormholeMerkle {
+            vaa: vaa.into(),
+            updates: vec![price_update([feed; 32])],
+        });
+        BinaryPriceUpdate {
+            encoding: EncodingType::Base64,
+            data: vec![STANDARD.encode(to_vec::<_, byteorder::BE>(&data).unwrap())],
+        }
+    }
+
+    fn bench_report(name: &str, samples: &mut [std::time::Duration]) {
+        samples.sort();
+        let mean = samples.iter().sum::<std::time::Duration>() / samples.len() as u32;
+        println!(
+            "{name:<28} n={:<4} mean={mean:>10.3?} p50={:>10.3?} p95={:>10.3?}",
+            samples.len(),
+            samples[samples.len() / 2],
+            samples[samples.len() * 95 / 100],
+        );
+    }
+
+    /// INF-171 measurement. Run with
+    /// `cargo test -p gmsol-sdk --all-features --release --lib -- --ignored --nocapture pyth_build_bench`
+    /// before and after a change; the numbers are only comparable on the same machine.
+    ///
+    /// Builds the Pyth price update instructions the way one pass of a V1 order build does:
+    /// once with nothing to post, and once with `VAAS` distinct VAAs of one size. Two passes per
+    /// attempt are measured together, since fee estimation builds twice.
+    #[tokio::test]
+    #[ignore = "benchmark: run with --release --ignored --nocapture"]
+    async fn pyth_build_bench() {
+        const VAAS: u8 = 6;
+        let iterations: usize = std::env::var("BENCH_ITERS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(200);
+        let client =
+            crate::Client::new(bench_server().parse().unwrap(), Arc::new(Keypair::new())).unwrap();
+        let hermes = Hermes::default();
+        let pyth = PythPullOracle::try_new(&client).unwrap();
+        let oracle = PythPullOracleWithHermes::from_parts(&client, &hermes, &pyth);
+        let empty = PriceUpdates::from(vec![]);
+        let full = PriceUpdates::from(
+            (0..VAAS)
+                .map(|i| bench_update(100, i, i))
+                .collect::<Vec<_>>(),
+        );
+
+        let (mut empty_samples, mut full_samples) = (vec![], vec![]);
+        for round in 0..20 + iterations {
+            let started = std::time::Instant::now();
+            for _ in 0..2 {
+                let built = oracle
+                    .fetch_price_update_instructions(&empty, Default::default())
+                    .await
+                    .unwrap();
+                std::hint::black_box(built);
+            }
+            let empty_elapsed = started.elapsed();
+            let started = std::time::Instant::now();
+            for _ in 0..2 {
+                let built = oracle
+                    .fetch_price_update_instructions(&full, Default::default())
+                    .await
+                    .unwrap();
+                std::hint::black_box(built);
+            }
+            let full_elapsed = started.elapsed();
+            if round >= 20 {
+                empty_samples.push(empty_elapsed);
+                full_samples.push(full_elapsed);
+            }
+        }
+        println!("\npyth_build_bench: two passes per sample, {VAAS} VAAs of one size");
+        bench_report("empty updates, 2 passes", &mut empty_samples);
+        bench_report("6 VAAs, 2 passes", &mut full_samples);
     }
 }

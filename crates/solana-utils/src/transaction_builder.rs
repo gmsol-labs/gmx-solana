@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     ops::Deref,
+    sync::Arc,
 };
 
 use solana_sdk::{
@@ -28,6 +29,7 @@ use crate::{
     cluster::Cluster,
     compute_budget::ComputeBudget,
     instruction_group::{AtomicGroupOptions, ComputeBudgetOptions, GetInstructionsOptions},
+    rent_cache::RentCache,
     signer::{BoxClonableSigner, TransactionSigners},
     AtomicGroup,
 };
@@ -45,6 +47,8 @@ pub struct Config<C> {
     cluster: Cluster,
     payer: C,
     options: CommitmentConfig,
+    /// Shared by the clones of this config. Replaced when the cluster or options change.
+    rent_cache: Arc<RentCache>,
 }
 
 impl<C> Config<C> {
@@ -54,6 +58,7 @@ impl<C> Config<C> {
             cluster,
             payer,
             options,
+            rent_cache: Default::default(),
         }
     }
 
@@ -73,24 +78,46 @@ impl<C> Config<C> {
         self.cluster.rpc(self.options)
     }
 
+    /// Get the minimum balance for rent exemption of an account with `data_len` bytes of data.
+    ///
+    /// The value is read from the cluster once per data length and then reused by every clone of
+    /// this config for a few minutes, so building many accounts of the same size does not make an
+    /// RPC call each. [`Self::set_cluster`] and [`Self::set_options`] drop what was cached.
+    #[cfg(client)]
+    pub async fn minimum_balance_for_rent_exemption(&self, data_len: usize) -> crate::Result<u64> {
+        if let Some(lamports) = self.rent_cache.get(data_len) {
+            return Ok(lamports);
+        }
+        let lamports = self
+            .rpc()
+            .get_minimum_balance_for_rent_exemption(data_len)
+            .await
+            .map_err(crate::Error::custom)?;
+        self.rent_cache.insert(data_len, lamports);
+        Ok(lamports)
+    }
+
     /// Set payer.
     pub fn set_payer<C2>(self, payer: C2) -> Config<C2> {
         Config {
             cluster: self.cluster,
             payer,
             options: self.options,
+            rent_cache: self.rent_cache,
         }
     }
 
     /// Set cluster.
     pub fn set_cluster(mut self, url: impl AsRef<str>) -> crate::Result<Self> {
         self.cluster = url.as_ref().parse()?;
+        self.rent_cache = Default::default();
         Ok(self)
     }
 
     /// Set options.
     pub fn set_options(mut self, options: CommitmentConfig) -> Self {
         self.options = options;
+        self.rent_cache = Default::default();
         self
     }
 }

@@ -78,10 +78,8 @@ where
     ) -> crate::Result<TransactionBuilder<C, Pubkey>> {
         let space = vaa_buffer_len + VAA_START;
         let lamports = self
-            .rpc()
-            .get_minimum_balance_for_rent_exemption(space as usize)
-            .await
-            .map_err(crate::Error::custom)?;
+            .minimum_balance_for_rent_exemption(space as usize)
+            .await?;
         let request = self
             .transaction()
             .pre_instruction(
