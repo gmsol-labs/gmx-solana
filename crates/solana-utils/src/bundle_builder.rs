@@ -1,4 +1,4 @@
-use std::{collections::HashMap, ops::Deref};
+use std::{collections::HashMap, ops::Deref, sync::Arc};
 
 use futures_util::{stream::FuturesOrdered, FutureExt, StreamExt};
 use solana_client::{
@@ -131,6 +131,25 @@ impl<C> BundleBuilder<'_, C> {
         Self::from_rpc_client_with_options(rpc, options.options)
     }
 
+    /// Create a new [`BundleBuilder`] that uses `client` instead of creating its own.
+    ///
+    /// Bundles built from the same client share its connection pool.
+    pub fn from_shared_rpc_client_with_options(
+        client: Arc<RpcClient>,
+        options: BundleOptions,
+    ) -> Self {
+        Self {
+            groups: Default::default(),
+            options,
+            ctx: Ctx {
+                client,
+                cfg_signers: Default::default(),
+                signers: Default::default(),
+            },
+            luts: Default::default(),
+        }
+    }
+
     /// Replaces the bundle options with the given.
     pub fn set_options(&mut self, options: BundleOptions) -> &mut Self {
         self.options = options;
@@ -144,16 +163,7 @@ impl<C> BundleBuilder<'_, C> {
 
     /// Create a new [`BundleBuilder`] from [`RpcClient`] with the given options.
     pub fn from_rpc_client_with_options(client: RpcClient, options: BundleOptions) -> Self {
-        Self {
-            groups: Default::default(),
-            options,
-            ctx: Ctx {
-                client,
-                cfg_signers: Default::default(),
-                signers: Default::default(),
-            },
-            luts: Default::default(),
-        }
+        Self::from_shared_rpc_client_with_options(Arc::new(client), options)
     }
 
     /// Get packet size.
@@ -184,13 +194,10 @@ impl<C> BundleBuilder<'_, C> {
 
     /// Try clone empty.
     pub fn try_clone_empty(&self) -> crate::Result<Self> {
-        let cluster = self.ctx.client.url().parse()?;
-        let commitment = self.ctx.client.commitment();
-        Ok(Self::new_with_options(CreateBundleOptions {
-            cluster,
-            commitment,
-            options: self.options.clone(),
-        }))
+        Ok(Self::from_shared_rpc_client_with_options(
+            self.ctx.client.clone(),
+            self.options.clone(),
+        ))
     }
 
     /// Push a [`ParallelGroup`].
@@ -370,7 +377,7 @@ impl<'a, C: Deref<Target = impl Signer> + Clone> BundleBuilder<'a, C> {
 }
 
 struct Ctx<'a, C> {
-    client: RpcClient,
+    client: Arc<RpcClient>,
     cfg_signers: TransactionSigners<C>,
     signers: HashMap<Pubkey, &'a dyn Signer>,
 }
@@ -452,7 +459,7 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
 
         let mut transaction_signers = cfg_signers.to_local();
         transaction_signers.extend(signers.clone().into_values());
-        f(client, group, transaction_signers)
+        f(client.as_ref(), group, transaction_signers)
     }
 
     /// Sign transactions packed with [`BundleOptions::v1`].
@@ -514,7 +521,7 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
             .preflight_commitment
             .or(Some(self.ctx.client.commitment().commitment));
         Ok(send_transaction_batches_detailed(
-            &self.ctx.client,
+            self.ctx.client.as_ref(),
             txns,
             config,
             continue_on_error,
@@ -672,7 +679,7 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
         tracing::debug!(commitment = ?client.commitment(), ?config, "sending bundle");
         let inspector_cluster = inspector_cluster.or_else(|| client.url().parse().ok());
         Ok(send_all_txns_detailed(
-            &client,
+            client.as_ref(),
             txns,
             config,
             continue_on_error,
@@ -1082,6 +1089,69 @@ mod tests {
         assert_eq!(signed_with, [given]);
     }
 
+    #[test]
+    fn bundles_from_one_config_share_its_rpc_client() {
+        use solana_sdk::{signature::Keypair, system_instruction, system_program};
+
+        use crate::transaction_builder::Config;
+
+        let payer = Arc::new(Keypair::new());
+        let cfg = Config::new(
+            Cluster::Devnet,
+            payer.clone(),
+            CommitmentConfig::confirmed(),
+        );
+        let transfer = system_instruction::transfer(&payer.pubkey(), &payer.pubkey(), 1);
+        let txn = |cfg: &Config<_>| {
+            TransactionBuilder::new(system_program::ID, cfg)
+                .pre_instruction(transfer.clone(), false)
+        };
+
+        let shared = cfg.shared_rpc();
+        let from_transaction = txn(&cfg).into_bundle().unwrap();
+        let from_clone = txn(&cfg.clone()).into_bundle().unwrap();
+        assert!(std::ptr::eq(from_transaction.client(), &*shared));
+        assert!(std::ptr::eq(from_clone.client(), &*shared));
+
+        let empty = from_transaction.try_clone_empty().unwrap();
+        assert!(std::ptr::eq(empty.client(), &*shared));
+        assert_eq!(empty.client().url(), cfg.cluster().url());
+        assert_eq!(empty.client().commitment(), *cfg.commitment());
+    }
+
+    #[test]
+    fn a_new_cluster_or_commitment_starts_a_new_rpc_client() {
+        use solana_sdk::signature::Keypair;
+
+        use crate::transaction_builder::Config;
+
+        let cfg = Config::new(
+            Cluster::Devnet,
+            Arc::new(Keypair::new()),
+            CommitmentConfig::confirmed(),
+        );
+        let before = cfg.shared_rpc();
+        assert!(Arc::ptr_eq(&before, &cfg.shared_rpc()));
+        assert!(Arc::ptr_eq(&before, &cfg.clone().shared_rpc()));
+
+        let payer = Arc::new(Keypair::new());
+        let same_client = cfg.clone().set_payer(payer);
+        assert!(Arc::ptr_eq(&before, &same_client.shared_rpc()));
+
+        let new_cluster = cfg.clone().set_cluster("http://localhost:8899").unwrap();
+        let after = new_cluster.shared_rpc();
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert_eq!(after.url(), "http://localhost:8899");
+
+        let new_options = cfg.clone().set_options(CommitmentConfig::finalized());
+        let after = new_options.shared_rpc();
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert_eq!(after.commitment(), CommitmentConfig::finalized());
+
+        // The original config keeps its client.
+        assert!(Arc::ptr_eq(&before, &cfg.shared_rpc()));
+    }
+
     fn v1_test_bundle() -> Bundle<'static, std::sync::Arc<solana_sdk::signature::Keypair>> {
         v1_test_bundle_with_options(Default::default())
     }
@@ -1351,7 +1421,7 @@ mod tests {
                 .unwrap();
             let first = *signed[0][0].signature();
             let submitted = Arc::new(Mutex::new(vec![]));
-            bundle.ctx.client = RpcClient::new_sender(
+            bundle.ctx.client = Arc::new(RpcClient::new_sender(
                 V1Sender {
                     expected: signed
                         .iter()
@@ -1366,7 +1436,7 @@ mod tests {
                     commitment_config: CommitmentConfig::confirmed(),
                     ..Default::default()
                 },
-            );
+            ));
             let results = bundle
                 .send_all_v1_with_options(
                     hash,

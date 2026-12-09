@@ -1,12 +1,13 @@
-use std::{collections::HashMap, future::Future, ops::Deref};
+use std::{collections::HashMap, future::Future, ops::Deref, sync::Arc};
 
 use gmsol_solana_utils::{
-    bundle_builder::{BundleBuilder, BundleOptions, CreateBundleOptions},
+    bundle_builder::{BundleBuilder, BundleOptions},
     make_bundle_builder::{MakeBundleBuilder, SetExecutionFee},
     transaction_builder::TransactionBuilder,
 };
 
 use gmsol_utils::{oracle::PriceProviderKind, token_config::TokensWithFeed};
+use solana_client::nonblocking::rpc_client::RpcClient;
 use solana_sdk::{pubkey::Pubkey, signer::Signer};
 use time::OffsetDateTime;
 
@@ -114,7 +115,8 @@ where
         let consume = self.builder.build_with_options(options).await?;
 
         let PriceUpdateInstructions {
-            create,
+            rpc,
+            options: bundle_options,
             post,
             close,
             temporary_accounts,
@@ -122,7 +124,9 @@ where
         // Overwrite, not extend: `EstimateFee` builds twice and only the last build is sent.
         self.temporary_accounts = temporary_accounts;
 
-        let mut tx = post.unwrap_or_else(|| BundleBuilder::new_with_options(create));
+        let mut tx = post.unwrap_or_else(|| {
+            BundleBuilder::from_shared_rpc_client_with_options(rpc, bundle_options)
+        });
         tx.append(consume, false)?;
         // A close bundle that was never used has nothing to append.
         if let Some(close) = close {
@@ -204,12 +208,13 @@ pub trait PullOracle {
 /// Price Update Instructions.
 ///
 /// The `post` and `close` bundles are created on first use, so an instance that never receives an
-/// instruction (for example a provider with no updates to post) allocates no bundles and no RPC
-/// clients. Everything observable through the public API is the same as if they were created up
-/// front.
+/// instruction (for example a provider with no updates to post) allocates no bundles. Both use the
+/// client's shared RPC client, so building price updates opens no connection of its own.
+/// Everything observable through the public API is the same as if they were created up front.
 pub struct PriceUpdateInstructions<'a, C> {
-    /// What `Client::bundle_with_options` would build a bundle from.
-    create: CreateBundleOptions,
+    /// The client's shared RPC client, which every bundle is built on.
+    rpc: Arc<RpcClient>,
+    options: BundleOptions,
     post: Option<BundleBuilder<'a, C>>,
     close: Option<BundleBuilder<'a, C>>,
     temporary_accounts: Vec<Pubkey>,
@@ -219,11 +224,8 @@ impl<'a, C: Deref<Target = impl Signer> + Clone> PriceUpdateInstructions<'a, C> 
     /// Create a new empty price update instructions.
     pub fn new(client: &'a Client<C>, options: BundleOptions) -> Self {
         Self {
-            create: CreateBundleOptions {
-                cluster: client.cluster().clone(),
-                commitment: client.commitment(),
-                options,
-            },
+            rpc: client.shared_rpc(),
+            options,
             post: None,
             close: None,
             temporary_accounts: vec![],
@@ -236,16 +238,25 @@ impl<'a, C: Deref<Target = impl Signer> + Clone> PriceUpdateInstructions<'a, C> 
         self.post.is_none() && self.close.is_none()
     }
 
+    fn new_bundle(rpc: &Arc<RpcClient>, options: &BundleOptions) -> BundleBuilder<'a, C> {
+        BundleBuilder::from_shared_rpc_client_with_options(rpc.clone(), options.clone())
+    }
+
     fn post_mut(&mut self) -> &mut BundleBuilder<'a, C> {
-        let create = &self.create;
-        self.post
-            .get_or_insert_with(|| BundleBuilder::new_with_options(create.clone()))
+        let Self {
+            rpc, options, post, ..
+        } = self;
+        post.get_or_insert_with(|| Self::new_bundle(rpc, options))
     }
 
     fn close_mut(&mut self) -> &mut BundleBuilder<'a, C> {
-        let create = &self.create;
-        self.close
-            .get_or_insert_with(|| BundleBuilder::new_with_options(create.clone()))
+        let Self {
+            rpc,
+            options,
+            close,
+            ..
+        } = self;
+        close.get_or_insert_with(|| Self::new_bundle(rpc, options))
     }
 }
 
@@ -262,27 +273,31 @@ impl<'a, C: Deref<Target = impl Signer> + Clone> PriceUpdateInstructions<'a, C> 
 
     /// Get the mutable references to the [`BundleBuilder`]s.
     pub fn split_mut(&mut self) -> (&mut BundleBuilder<'a, C>, &mut BundleBuilder<'a, C>) {
-        let create = &self.create;
-        let post = self
-            .post
-            .get_or_insert_with(|| BundleBuilder::new_with_options(create.clone()));
-        let close = self
-            .close
-            .get_or_insert_with(|| BundleBuilder::new_with_options(create.clone()));
-        (post, close)
-    }
-
-    /// Returns the inner [`BundleBuilder`].
-    pub fn split(self) -> (BundleBuilder<'a, C>, BundleBuilder<'a, C>) {
         let Self {
-            create,
+            rpc,
+            options,
             post,
             close,
             ..
         } = self;
         (
-            post.unwrap_or_else(|| BundleBuilder::new_with_options(create.clone())),
-            close.unwrap_or_else(|| BundleBuilder::new_with_options(create)),
+            post.get_or_insert_with(|| Self::new_bundle(rpc, options)),
+            close.get_or_insert_with(|| Self::new_bundle(rpc, options)),
+        )
+    }
+
+    /// Returns the inner [`BundleBuilder`].
+    pub fn split(self) -> (BundleBuilder<'a, C>, BundleBuilder<'a, C>) {
+        let Self {
+            rpc,
+            options,
+            post,
+            close,
+            ..
+        } = self;
+        (
+            post.unwrap_or_else(|| Self::new_bundle(&rpc, &options)),
+            close.unwrap_or_else(|| Self::new_bundle(&rpc, &options)),
         )
     }
 
@@ -728,5 +743,53 @@ mod tests {
                 "post {post:?} close {close:?}"
             );
         }
+    }
+
+    #[test]
+    fn everything_a_client_builds_shares_its_rpc_client() {
+        let client = Client::new(Cluster::Devnet, Arc::new(Keypair::new())).unwrap();
+        let shared = client.shared_rpc();
+        let same = |rpc: &solana_client::nonblocking::rpc_client::RpcClient| {
+            std::ptr::eq(rpc, Arc::as_ptr(&shared))
+        };
+
+        assert!(same(client.rpc()));
+        assert!(same(&client.store_program().shared_rpc()));
+        assert!(same(&client.program(Pubkey::new_unique()).shared_rpc()));
+        assert!(same(client.bundle().client()));
+        assert!(same(
+            client.bundle_with_options(Default::default()).client()
+        ));
+
+        let mut updates = PriceUpdateInstructions::new(&client, Default::default());
+        let (post, close) = updates.split_mut();
+        assert!(same(post.client()));
+        assert!(same(close.client()));
+        let (post, close) = updates.split();
+        assert!(same(post.client()));
+        assert!(same(close.client()));
+
+        // A fresh price update that only gets a post side still builds on the same client.
+        let mut updates = PriceUpdateInstructions::new(&client, Default::default());
+        updates.try_push_post(instruction(&client, 1)).must();
+        let (post, _close) = updates.split();
+        assert!(same(post.client()));
+
+        // A clone of the client reads through the same connection pool.
+        assert!(same(client.try_clone().unwrap().rpc()));
+        assert!(Arc::ptr_eq(
+            &client.try_clone().unwrap().shared_rpc(),
+            &shared
+        ));
+    }
+
+    #[test]
+    fn a_client_on_another_cluster_gets_its_own_rpc_client() {
+        let client = Client::new(Cluster::Devnet, Arc::new(Keypair::new())).unwrap();
+        let other = Client::new(Cluster::Mainnet, Arc::new(Keypair::new())).unwrap();
+
+        assert!(!Arc::ptr_eq(&client.shared_rpc(), &other.shared_rpc()));
+        assert_eq!(other.shared_rpc().url(), Cluster::Mainnet.url());
+        assert_eq!(client.shared_rpc().url(), Cluster::Devnet.url());
     }
 }

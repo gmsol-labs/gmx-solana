@@ -4,6 +4,9 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(client)]
+use std::sync::OnceLock;
+
 use solana_sdk::{
     address_lookup_table::AddressLookupTableAccount,
     commitment_config::CommitmentConfig,
@@ -36,7 +39,7 @@ use crate::{
 
 #[cfg(client)]
 use crate::{
-    bundle_builder::{BundleBuilder, BundleOptions, CreateBundleOptions},
+    bundle_builder::{BundleBuilder, BundleOptions},
     client::SendAndConfirm,
     utils::WithSlot,
 };
@@ -49,6 +52,9 @@ pub struct Config<C> {
     options: CommitmentConfig,
     /// Shared by the clones of this config. Replaced when the cluster or options change.
     rent_cache: Arc<RentCache>,
+    /// Shared by the clones of this config. Replaced when the cluster or options change.
+    #[cfg(client)]
+    shared_rpc: Arc<OnceLock<Arc<RpcClient>>>,
 }
 
 impl<C> Config<C> {
@@ -59,6 +65,8 @@ impl<C> Config<C> {
             payer,
             options,
             rent_cache: Default::default(),
+            #[cfg(client)]
+            shared_rpc: Default::default(),
         }
     }
 
@@ -73,9 +81,22 @@ impl<C> Config<C> {
     }
 
     /// Create a Solana RPC Client.
+    ///
+    /// Every call creates a new client with its own connection pool. Prefer
+    /// [`Self::shared_rpc`] on paths that run repeatedly.
     #[cfg(client)]
     pub fn rpc(&self) -> RpcClient {
         self.cluster.rpc(self.options)
+    }
+
+    /// Get the Solana RPC Client shared by this config and all of its clones.
+    ///
+    /// The client is created on first use and keeps its connection pool for as long as any clone
+    /// of the config (or any bundle built from it) is alive. [`Self::set_cluster`] and
+    /// [`Self::set_options`] start a new one.
+    #[cfg(client)]
+    pub fn shared_rpc(&self) -> Arc<RpcClient> {
+        self.shared_rpc.get_or_init(|| Arc::new(self.rpc())).clone()
     }
 
     /// Get the minimum balance for rent exemption of an account with `data_len` bytes of data.
@@ -89,7 +110,7 @@ impl<C> Config<C> {
             return Ok(lamports);
         }
         let lamports = self
-            .rpc()
+            .shared_rpc()
             .get_minimum_balance_for_rent_exemption(data_len)
             .await
             .map_err(crate::Error::custom)?;
@@ -104,6 +125,8 @@ impl<C> Config<C> {
             payer,
             options: self.options,
             rent_cache: self.rent_cache,
+            #[cfg(client)]
+            shared_rpc: self.shared_rpc,
         }
     }
 
@@ -111,6 +134,10 @@ impl<C> Config<C> {
     pub fn set_cluster(mut self, url: impl AsRef<str>) -> crate::Result<Self> {
         self.cluster = url.as_ref().parse()?;
         self.rent_cache = Default::default();
+        #[cfg(client)]
+        {
+            self.shared_rpc = Default::default();
+        }
         Ok(self)
     }
 
@@ -118,6 +145,10 @@ impl<C> Config<C> {
     pub fn set_options(mut self, options: CommitmentConfig) -> Self {
         self.options = options;
         self.rent_cache = Default::default();
+        #[cfg(client)]
+        {
+            self.shared_rpc = Default::default();
+        }
         self
     }
 }
@@ -220,11 +251,8 @@ impl<'a, C: Deref<Target = impl Signer> + Clone> TransactionBuilder<'a, C> {
         self,
         options: BundleOptions,
     ) -> crate::Result<BundleBuilder<'a, C>> {
-        let mut bundle = BundleBuilder::new_with_options(CreateBundleOptions {
-            cluster: self.cfg.cluster.clone(),
-            commitment: *self.cfg.commitment(),
-            options,
-        });
+        let mut bundle =
+            BundleBuilder::from_shared_rpc_client_with_options(self.cfg.shared_rpc(), options);
         bundle.push(self)?;
         Ok(bundle)
     }
@@ -562,7 +590,7 @@ impl<'a, C: Deref<Target = impl Signer> + Clone, T> TransactionBuilder<'a, C, T>
         compute_unit_price_micro_lamports: Option<u64>,
         compute_unit_min_priority_lamports: Option<u64>,
     ) -> crate::Result<VersionedMessage> {
-        let client = self.cfg.rpc();
+        let client = self.cfg.shared_rpc();
         let latest_hash = client.get_latest_blockhash().await.map_err(Box::new)?;
 
         self.message_with_blockhash_and_options(
@@ -618,7 +646,8 @@ impl<'a, C: Deref<Target = impl Signer> + Clone, T> TransactionBuilder<'a, C, T>
     ) -> crate::Result<WithSlot<Signature>> {
         let tx =
             self.v1_transaction_with_blockhash(recent_blockhash, transaction_options, before_sign)?;
-        tx.send_and_confirm(&self.cfg.rpc(), send_config).await
+        tx.send_and_confirm(self.cfg.shared_rpc().as_ref(), send_config)
+            .await
     }
 
     /// Get signed transaction with blockhash and options.
@@ -657,7 +686,7 @@ impl<'a, C: Deref<Target = impl Signer> + Clone, T> TransactionBuilder<'a, C, T>
         compute_unit_min_priority_lamports: Option<u64>,
         before_sign: impl FnOnce(&VersionedMessage) -> crate::Result<()>,
     ) -> crate::Result<VersionedTransaction> {
-        let client = self.cfg.rpc();
+        let client = self.cfg.shared_rpc();
         let latest_hash = client.get_latest_blockhash().await.map_err(Box::new)?;
 
         self.signed_transaction_with_blockhash_and_options(
@@ -679,7 +708,7 @@ impl<'a, C: Deref<Target = impl Signer> + Clone, T> TransactionBuilder<'a, C, T>
         mut config: RpcSendTransactionConfig,
         before_sign: impl FnOnce(&VersionedMessage) -> crate::Result<()>,
     ) -> crate::Result<WithSlot<Signature>> {
-        let client = self.cfg.rpc();
+        let client = self.cfg.shared_rpc();
         let latest_hash = client.get_latest_blockhash().await.map_err(Box::new)?;
 
         let tx = self.signed_transaction_with_blockhash_and_options(

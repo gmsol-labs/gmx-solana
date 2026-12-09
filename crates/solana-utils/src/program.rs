@@ -25,6 +25,13 @@ impl<C> Program<C> {
         self.cfg.rpc()
     }
 
+    /// Get the Solana RPC Client shared with every clone of this program's config.
+    /// See [`Config::shared_rpc`].
+    #[cfg(client)]
+    pub fn shared_rpc(&self) -> std::sync::Arc<RpcClient> {
+        self.cfg.shared_rpc()
+    }
+
     /// Get the minimum balance for rent exemption of an account with `data_len` bytes of data.
     /// See [`Config::minimum_balance_for_rent_exemption`].
     #[cfg(client)]

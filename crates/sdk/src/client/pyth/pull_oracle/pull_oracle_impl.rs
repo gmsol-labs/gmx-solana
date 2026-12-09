@@ -585,4 +585,93 @@ mod tests {
         bench_report("empty updates, 2 passes", &mut empty_samples);
         bench_report("6 VAAs, 2 passes", &mut full_samples);
     }
+
+    /// INF-171 measurement of the RPC transport. Run with
+    /// `cargo test -p gmsol-sdk --all-features --release --lib -- --ignored --nocapture rpc_transport_bench`.
+    ///
+    /// Compares, in one binary, what the SDK did before (a new `RpcClient` for every bundle and
+    /// every program read) with what it does now (the client's shared `RpcClient`):
+    /// building the four bundle builders of one V1 build, and 20 reads against a local server.
+    /// Only connection setup is measured, not network latency or TLS, which add to the old path
+    /// on a real endpoint.
+    #[tokio::test]
+    #[ignore = "benchmark: run with --release --ignored --nocapture"]
+    async fn rpc_transport_bench() {
+        use gmsol_solana_utils::bundle_builder::{
+            BundleBuilder, BundleOptions, CreateBundleOptions,
+        };
+
+        const BUNDLES: usize = 4;
+        const READS: usize = 20;
+        let iterations: usize = std::env::var("BENCH_ITERS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(200);
+
+        for (label, url) in [
+            ("http ", bench_server()),
+            ("https", "https://rpc.bench.invalid".to_string()),
+        ] {
+            let client =
+                crate::Client::new(url.parse().unwrap(), Arc::new(Keypair::new())).unwrap();
+            let (mut before, mut after) = (vec![], vec![]);
+            for round in 0..20 + iterations {
+                let started = std::time::Instant::now();
+                for _ in 0..BUNDLES {
+                    std::hint::black_box(BundleBuilder::<Arc<Keypair>>::new_with_options(
+                        CreateBundleOptions {
+                            cluster: client.cluster().clone(),
+                            commitment: client.commitment(),
+                            options: BundleOptions::default(),
+                        },
+                    ));
+                }
+                let old = started.elapsed();
+                let started = std::time::Instant::now();
+                for _ in 0..BUNDLES {
+                    std::hint::black_box(client.bundle_with_options(BundleOptions::default()));
+                }
+                let new = started.elapsed();
+                if round >= 20 {
+                    before.push(old);
+                    after.push(new);
+                }
+            }
+            println!("\nrpc_transport_bench {label}: {BUNDLES} bundle builders");
+            bench_report("new client per bundle", &mut before);
+            bench_report("shared client", &mut after);
+        }
+
+        let client =
+            crate::Client::new(bench_server().parse().unwrap(), Arc::new(Keypair::new())).unwrap();
+        let program = client.store_program();
+        let (mut before, mut after) = (vec![], vec![]);
+        for round in 0..5 + iterations / 4 {
+            let started = std::time::Instant::now();
+            for _ in 0..READS {
+                program
+                    .rpc()
+                    .get_minimum_balance_for_rent_exemption(0)
+                    .await
+                    .unwrap();
+            }
+            let old = started.elapsed();
+            let started = std::time::Instant::now();
+            for _ in 0..READS {
+                program
+                    .shared_rpc()
+                    .get_minimum_balance_for_rent_exemption(0)
+                    .await
+                    .unwrap();
+            }
+            let new = started.elapsed();
+            if round >= 5 {
+                before.push(old);
+                after.push(new);
+            }
+        }
+        println!("\nrpc_transport_bench http : {READS} reads from one program");
+        bench_report("new client per read", &mut before);
+        bench_report("shared client", &mut after);
+    }
 }
