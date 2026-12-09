@@ -3289,9 +3289,13 @@ pub mod gmsol_store {
     /// checkpoints and zero-factor revocation.
     ///
     /// A Market Order accepts a checkpoint only in its creation slot, so this
-    /// refresh does not extend its expiration. An earlier oracle observation
-    /// from that same slot can still qualify. Later fee changes and revocation
-    /// are unavailable on a pending Market Order; the owner can cancel it.
+    /// refresh does not extend its expiration. While the store's
+    /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) is
+    /// not zero, every order accepts one only in the slot it was created or
+    /// last updated in, so that a checkpoint cannot change the outcome of an
+    /// execution already in flight. An earlier oracle observation from that
+    /// same slot can still qualify. After that slot, fee changes and revocation
+    /// are unavailable; to drop the fee, cancel the order.
     ///
     /// The checkpoint is bound to the order address and market, but not to the
     /// order's market-scoped ID. A transaction can therefore be withheld and
@@ -3321,7 +3325,10 @@ pub mod gmsol_store {
     ///   - Belong to the `store`
     ///   - Belong to the passed [`market`](SetBuilderFee::market)
     ///   - Still be pending execution
-    ///   - Be in its creation slot if it is a Market Order
+    ///   - Be in the slot it was created or last updated in if it is a Market
+    ///     Order or the store's
+    ///     [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay)
+    ///     is not zero
     ///   - Be a user-initiated position order, so swap orders and the
     ///     keeper-initiated kinds are rejected
     ///   - Have an initialized final output token, equal to the passed

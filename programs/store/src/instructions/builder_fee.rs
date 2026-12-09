@@ -406,10 +406,11 @@ impl SetBuilderFee<'_> {
 
         let builder = ctx.accounts.builder.key();
         let clock = Clock::get()?;
+        let delayed = ctx.accounts.store.load()?.request_change_delay() != 0;
         ctx.accounts
             .order
             .load_mut()?
-            .set_builder_fee(builder, factor, &clock)?;
+            .set_builder_fee(builder, factor, &clock, delayed)?;
 
         let event_emitter =
             EventEmitter::new(&ctx.accounts.event_authority, ctx.bumps.event_authority);
