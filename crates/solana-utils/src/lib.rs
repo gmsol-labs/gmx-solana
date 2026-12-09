@@ -21,6 +21,7 @@ pub mod transaction_group;
 /// Address Lookup Table.
 pub mod address_lookup_table;
 
+#[cfg(client)]
 mod rent_cache;
 
 /// Program.

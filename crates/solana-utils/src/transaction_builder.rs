@@ -1,11 +1,10 @@
 use std::{
     collections::{HashMap, HashSet},
     ops::Deref,
-    sync::Arc,
 };
 
 #[cfg(client)]
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use solana_sdk::{
     address_lookup_table::AddressLookupTableAccount,
@@ -32,7 +31,6 @@ use crate::{
     cluster::Cluster,
     compute_budget::ComputeBudget,
     instruction_group::{AtomicGroupOptions, ComputeBudgetOptions, GetInstructionsOptions},
-    rent_cache::RentCache,
     signer::{BoxClonableSigner, TransactionSigners},
     AtomicGroup,
 };
@@ -41,6 +39,7 @@ use crate::{
 use crate::{
     bundle_builder::{BundleBuilder, BundleOptions},
     client::SendAndConfirm,
+    rent_cache::RentCache,
     utils::WithSlot,
 };
 
@@ -51,6 +50,7 @@ pub struct Config<C> {
     payer: C,
     options: CommitmentConfig,
     /// Shared by the clones of this config. Replaced when the cluster or options change.
+    #[cfg(client)]
     rent_cache: Arc<RentCache>,
     /// Shared by the clones of this config. Replaced when the cluster or options change.
     #[cfg(client)]
@@ -64,6 +64,7 @@ impl<C> Config<C> {
             cluster,
             payer,
             options,
+            #[cfg(client)]
             rent_cache: Default::default(),
             #[cfg(client)]
             shared_rpc: Default::default(),
@@ -124,6 +125,7 @@ impl<C> Config<C> {
             cluster: self.cluster,
             payer,
             options: self.options,
+            #[cfg(client)]
             rent_cache: self.rent_cache,
             #[cfg(client)]
             shared_rpc: self.shared_rpc,
@@ -133,9 +135,9 @@ impl<C> Config<C> {
     /// Set cluster.
     pub fn set_cluster(mut self, url: impl AsRef<str>) -> crate::Result<Self> {
         self.cluster = url.as_ref().parse()?;
-        self.rent_cache = Default::default();
         #[cfg(client)]
         {
+            self.rent_cache = Default::default();
             self.shared_rpc = Default::default();
         }
         Ok(self)
@@ -144,9 +146,9 @@ impl<C> Config<C> {
     /// Set options.
     pub fn set_options(mut self, options: CommitmentConfig) -> Self {
         self.options = options;
-        self.rent_cache = Default::default();
         #[cfg(client)]
         {
+            self.rent_cache = Default::default();
             self.shared_rpc = Default::default();
         }
         self
