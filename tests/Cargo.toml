@@ -67,3 +67,7 @@ path = "anchor.rs"
 [[test]]
 name = "store_layout"
 path = "store_layout.rs"
+
+[[test]]
+name = "request_change"
+path = "request_change.rs"
