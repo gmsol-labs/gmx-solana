@@ -758,11 +758,31 @@ impl Order {
     }
 
     pub(crate) fn update(&mut self, id: u64, params: &UpdateOrderParams) -> Result<()> {
-        let current = &mut self.params;
-        require!(current.is_updatable()?, CoreError::InvalidArgument);
-        require!(!params.is_empty(), CoreError::InvalidArgument);
+        self.validate_update(params)?;
 
         self.header.id = id;
+        self.apply_update(params);
+        self.header.updated()?;
+
+        Ok(())
+    }
+
+    /// Validate an update of the order with `params`.
+    pub(crate) fn validate_update(&self, params: &UpdateOrderParams) -> Result<()> {
+        let current = &self.params;
+        require!(current.is_updatable()?, CoreError::InvalidArgument);
+        require!(!params.is_empty(), CoreError::InvalidArgument);
+        if let Some(min_output) = params.min_output {
+            if matches!(current.kind()?, OrderKind::LimitSwap) {
+                require_neq!(min_output, 0, CoreError::InvalidArgument);
+            }
+        }
+        Ok(())
+    }
+
+    /// CHECK: `params` must have passed [`Self::validate_update`].
+    fn apply_update(&mut self, params: &UpdateOrderParams) {
+        let current = &mut self.params;
 
         if let Some(size_delta_value) = params.size_delta_value {
             current.size_delta_value = size_delta_value;
@@ -777,19 +797,12 @@ impl Order {
         }
 
         if let Some(min_output) = params.min_output {
-            if matches!(current.kind()?, OrderKind::LimitSwap) {
-                require_neq!(min_output, 0, CoreError::InvalidArgument);
-            }
             current.min_output = min_output;
         }
 
         if let Some(ts) = params.valid_from_ts {
             current.valid_from_ts = ts;
         }
-
-        self.header.updated()?;
-
-        Ok(())
     }
 }
 
@@ -1234,6 +1247,62 @@ mod tests {
             min_output: None,
             valid_from_ts: None,
         };
+    }
+
+    #[test]
+    fn validate_update_rejects_empty_updates_and_zero_swap_output() {
+        let order = test_order(OrderKind::LimitSwap);
+        let empty = UpdateOrderParams {
+            size_delta_value: None,
+            acceptable_price: None,
+            trigger_price: None,
+            min_output: None,
+            valid_from_ts: None,
+        };
+        assert_eq!(
+            order.validate_update(&empty).unwrap_err(),
+            error!(CoreError::InvalidArgument)
+        );
+
+        let zero_output = UpdateOrderParams {
+            min_output: Some(0),
+            ..empty
+        };
+        assert_eq!(
+            order.validate_update(&zero_output).unwrap_err(),
+            error!(CoreError::InvalidArgument)
+        );
+    }
+
+    #[test]
+    fn validate_update_accepts_zero_output_for_non_swap_orders() {
+        let order = test_order(OrderKind::LimitDecrease);
+        let zero_output = UpdateOrderParams {
+            size_delta_value: None,
+            acceptable_price: None,
+            trigger_price: None,
+            min_output: Some(0),
+            valid_from_ts: None,
+        };
+        order.validate_update(&zero_output).unwrap();
+    }
+
+    #[test]
+    fn apply_update_writes_each_set_field() {
+        let mut order = test_order(OrderKind::LimitDecrease);
+        let params = UpdateOrderParams {
+            size_delta_value: Some(1),
+            acceptable_price: Some(2),
+            trigger_price: Some(3),
+            min_output: Some(4),
+            valid_from_ts: Some(5),
+        };
+        order.apply_update(&params);
+        assert_eq!(Some(order.params.size_delta_value), params.size_delta_value);
+        assert_eq!(Some(order.params.acceptable_price), params.acceptable_price);
+        assert_eq!(Some(order.params.trigger_price), params.trigger_price);
+        assert_eq!(Some(order.params.min_output), params.min_output);
+        assert_eq!(Some(order.params.valid_from_ts), params.valid_from_ts);
     }
 
     #[test]
