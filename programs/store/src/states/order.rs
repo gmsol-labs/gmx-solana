@@ -691,11 +691,20 @@ impl Order {
         clock: &Clock,
         delayed: bool,
     ) -> Result<()> {
-        // Market orders cannot use update_order, so their header still carries
-        // the creation slot. A later checkpoint would move updated_at and
-        // extend their execution window. Under a request change delay, a later
-        // checkpoint could change the outcome of an execution already in
-        // flight. To drop the fee after that slot, cancel the order.
+        // For market orders, or while a request change delay is set, nobody
+        // should be able to change an order's execution conditions through
+        // `set_builder_fee`. Refusing a checkpoint outside `updated_at_slot`
+        // mitigates two immediate changes to them:
+        // - moving `updated_at` and `updated_at_slot`, which postpones when
+        //   the order can execute and shifts the prices it may use;
+        // - changing the builder fee, which changes the position's collateral
+        //   or the output checked against the order's `min_output`.
+        //
+        // The `updated_at_slot` of a non-market order can change, and in that
+        // slot a checkpoint still passes this check and can change the
+        // execution conditions again. This is usually acceptable: two changes
+        // in the same slot leave little room for abuse, and where there is
+        // some, allowing only the creation slot would not remove it entirely.
         if self.params.kind()?.is_market() || delayed {
             require_eq!(
                 self.header.updated_at_slot,
