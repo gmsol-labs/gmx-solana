@@ -90,6 +90,38 @@ impl ActionState {
     }
 }
 
+/// A cancel or update the owner has requested on a pending action, which takes
+/// effect at a time fixed when it is requested.
+#[non_exhaustive]
+#[repr(u8)]
+#[derive(
+    Clone,
+    Copy,
+    Default,
+    num_enum::IntoPrimitive,
+    num_enum::TryFromPrimitive,
+    PartialEq,
+    Eq,
+    strum::EnumString,
+    strum::Display,
+    AnchorSerialize,
+    AnchorDeserialize,
+    InitSpace,
+)]
+#[strum(serialize_all = "snake_case")]
+#[cfg_attr(feature = "debug", derive(Debug))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum PendingChange {
+    /// No change is pending.
+    #[default]
+    None,
+    /// A cancel is pending.
+    Cancel,
+    /// An update is pending.
+    Update,
+}
+
 /// Callback kind for action.
 #[non_exhaustive]
 #[repr(u8)]

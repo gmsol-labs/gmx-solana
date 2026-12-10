@@ -63,6 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - sdk(sdk): Added `find_proxy_address` to derive an EVM proxy address and bump.
 - sdk(js): Added `find_proxy_address` with a hex EVM address and optional program ID.
 - programs(store): Added the `RequestChangeDelay` store amount, which a CONFIG_KEEPER sets up to one hour and which is `0` by default. While it is not zero, the owner cannot close a pending market order, deposit, withdrawal, shift, GLV deposit or GLV withdrawal before it expires (`RequestNotExpired`); GLV shifts are exempt. `set_builder_fee` then accepts a checkpoint only in the slot the order was created or last updated in. Taken from reserved space (`[Amount; 124]` to `[Amount; 123]`), so the account layout and size are unchanged. The same field appears in the IDLs that share the type.
+- programs(store): Added `ActionHeader::pending_change` and `ActionHeader::pending_effective_at`, the cancel or update an owner has requested and the time it takes effect. Only orders take requests. Existing accounts read as having none. Taken from reserved space (`[u8; 160]` to `[u8; 144]`), so the account layout and size are unchanged.
+- programs(utils): Added `action::PendingChange`.
 
 ### Changed
 

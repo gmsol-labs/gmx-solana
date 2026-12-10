@@ -12,7 +12,7 @@ use crate::{
     CoreError,
 };
 
-pub use gmsol_utils::action::{ActionFlag, ActionState};
+pub use gmsol_utils::action::{ActionFlag, ActionState, PendingChange};
 
 /// Action Header.
 #[zero_copy]
@@ -56,8 +56,14 @@ pub struct ActionHeader {
     pub callback_shared_data: Pubkey,
     /// The account holding partitioned data for callback use.
     pub callback_partitioned_data: Pubkey,
+    /// The cancel or update the owner has requested: `0` none, `1` cancel,
+    /// `2` update (the representation of [`PendingChange`]).
+    pending_change: u8,
+    padding_1: [u8; 7],
+    /// The time the pending change takes effect. Fixed when it is requested.
+    pending_effective_at: i64,
     #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
-    reserved: [u8; 160],
+    reserved: [u8; 144],
 }
 
 impl Default for ActionHeader {
@@ -207,6 +213,8 @@ impl ActionHeader {
     }
 
     /// Transition to Completed state.
+    ///
+    /// A pending change is dropped with the transition.
     pub(crate) fn completed(&mut self) -> Result<()> {
         self.set_action_state(
             self.action_state()?
@@ -214,10 +222,13 @@ impl ActionHeader {
                 .map_err(CoreError::from)
                 .map_err(|err| error!(err))?,
         );
+        self.clear_pending_change();
         Ok(())
     }
 
     /// Transition to Cancelled state.
+    ///
+    /// A pending change is dropped with the transition.
     pub(crate) fn cancelled(&mut self) -> Result<()> {
         self.set_action_state(
             self.action_state()?
@@ -225,7 +236,26 @@ impl ActionHeader {
                 .map_err(CoreError::from)
                 .map_err(|err| error!(err))?,
         );
+        self.clear_pending_change();
         Ok(())
+    }
+
+    /// Get the pending change.
+    pub fn pending_change(&self) -> Result<PendingChange> {
+        PendingChange::try_from(self.pending_change).map_err(|_| error!(CoreError::Internal))
+    }
+
+    /// Get the time the pending change takes effect if it is `change`.
+    pub fn pending_effective_at(&self, change: PendingChange) -> Result<Option<i64>> {
+        Ok(
+            (change != PendingChange::None && self.pending_change()? == change)
+                .then_some(self.pending_effective_at),
+        )
+    }
+
+    fn clear_pending_change(&mut self) {
+        self.pending_change = PendingChange::None.into();
+        self.pending_effective_at = 0;
     }
 
     /// Get action signer.
@@ -485,4 +515,82 @@ pub(crate) enum On {
     Updated(ActionKind),
     Executed(ActionKind, bool),
     Closed(ActionKind),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The `ActionHeader` byte layout. These must never change.
+    const EXPECTED_ACTION_HEADER_SIZE: usize = 520;
+    const CALLBACK_PARTITIONED_DATA_OFFSET: usize = 328;
+    const PENDING_CHANGE_OFFSET: usize = 360;
+    const PENDING_EFFECTIVE_AT_OFFSET: usize = 368;
+
+    const EFFECTIVE_AT: i64 = 1_030;
+
+    #[test]
+    fn action_header_layout() {
+        assert_eq!(
+            std::mem::size_of::<ActionHeader>(),
+            EXPECTED_ACTION_HEADER_SIZE
+        );
+        assert_eq!(
+            std::mem::offset_of!(ActionHeader, callback_partitioned_data),
+            CALLBACK_PARTITIONED_DATA_OFFSET
+        );
+        assert_eq!(
+            std::mem::offset_of!(ActionHeader, pending_change),
+            PENDING_CHANGE_OFFSET
+        );
+        assert_eq!(
+            std::mem::offset_of!(ActionHeader, pending_effective_at),
+            PENDING_EFFECTIVE_AT_OFFSET
+        );
+    }
+
+    #[test]
+    fn existing_zeroed_headers_read_as_no_pending_change() {
+        let header = ActionHeader::default();
+        assert!(header.pending_change().unwrap() == PendingChange::None);
+        for change in [
+            PendingChange::None,
+            PendingChange::Cancel,
+            PendingChange::Update,
+        ] {
+            assert!(header.pending_effective_at(change).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn pending_change_values() {
+        assert_eq!(u8::from(PendingChange::None), 0);
+        assert_eq!(u8::from(PendingChange::Cancel), 1);
+        assert_eq!(u8::from(PendingChange::Update), 2);
+    }
+
+    #[test]
+    fn completion_and_cancellation_drop_a_pending_change() {
+        type Transition = fn(&mut ActionHeader) -> Result<()>;
+        let transitions: [(Transition, ActionState); 2] = [
+            (ActionHeader::completed, ActionState::Completed),
+            (ActionHeader::cancelled, ActionState::Cancelled),
+        ];
+        for (transition, state) in transitions {
+            let mut header = ActionHeader {
+                pending_change: PendingChange::Cancel.into(),
+                pending_effective_at: EFFECTIVE_AT,
+                ..Default::default()
+            };
+            assert_eq!(
+                header.pending_effective_at(PendingChange::Cancel).unwrap(),
+                Some(EFFECTIVE_AT)
+            );
+
+            transition(&mut header).unwrap();
+            assert!(header.action_state().unwrap() == state);
+            assert!(header.pending_change().unwrap() == PendingChange::None);
+            assert_eq!(header.pending_effective_at, 0);
+        }
+    }
 }
