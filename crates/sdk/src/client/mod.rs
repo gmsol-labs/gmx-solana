@@ -170,7 +170,7 @@ pub struct Client<C> {
     #[cfg(feature = "evm-proxy")]
     evm_proxy_program: EvmProxyProgram,
     timelock_program: Program<C>,
-    rpc: OnceLock<RpcClient>,
+    rpc: OnceLock<Arc<RpcClient>>,
     pub_sub: OnceCell<PubsubClient>,
     subscription_config: SubscriptionConfig,
 }
@@ -295,7 +295,17 @@ impl<C: Clone + Deref<Target = impl Signer>> Client<C> {
 
     /// Get [`RpcClient`].
     pub fn rpc(&self) -> &RpcClient {
-        self.rpc.get_or_init(|| self.cfg.rpc())
+        self.cached_rpc()
+    }
+
+    fn cached_rpc(&self) -> &Arc<RpcClient> {
+        self.rpc.get_or_init(|| Arc::new(self.cfg.rpc()))
+    }
+
+    /// The RPC client that V1 bundles built with `options` share, or `None` for other bundles,
+    /// which create their own.
+    pub(crate) fn v1_bundle_rpc(&self, options: &BundleOptions) -> Option<Arc<RpcClient>> {
+        options.v1.is_some().then(|| self.cached_rpc().clone())
     }
 
     /// Get store program.
@@ -380,7 +390,12 @@ impl<C: Clone + Deref<Target = impl Signer>> Client<C> {
     }
 
     /// Create a [`BundleBuilder`] with the given options.
+    ///
+    /// V1 bundles use the client of [`Self::rpc`] instead of creating their own.
     pub fn bundle_with_options(&self, options: BundleOptions) -> BundleBuilder<'_, C> {
+        if let Some(rpc) = self.v1_bundle_rpc(&options) {
+            return BundleBuilder::from_shared_rpc_client_with_options(rpc, options);
+        }
         BundleBuilder::new_with_options(CreateBundleOptions {
             cluster: self.cluster().clone(),
             commitment: self.commitment(),

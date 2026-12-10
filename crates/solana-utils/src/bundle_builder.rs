@@ -1,4 +1,4 @@
-use std::{collections::HashMap, ops::Deref};
+use std::{collections::HashMap, ops::Deref, sync::Arc};
 
 use futures_util::{stream::FuturesOrdered, FutureExt, StreamExt};
 use solana_client::{
@@ -131,6 +131,25 @@ impl<C> BundleBuilder<'_, C> {
         Self::from_rpc_client_with_options(rpc, options.options)
     }
 
+    /// Create a new [`BundleBuilder`] that uses `client` instead of creating its own.
+    ///
+    /// Bundles built from the same client share its connection pool.
+    pub fn from_shared_rpc_client_with_options(
+        client: Arc<RpcClient>,
+        options: BundleOptions,
+    ) -> Self {
+        Self {
+            groups: Default::default(),
+            options,
+            ctx: Ctx {
+                client,
+                cfg_signers: Default::default(),
+                signers: Default::default(),
+            },
+            luts: Default::default(),
+        }
+    }
+
     /// Replaces the bundle options with the given.
     pub fn set_options(&mut self, options: BundleOptions) -> &mut Self {
         self.options = options;
@@ -144,16 +163,7 @@ impl<C> BundleBuilder<'_, C> {
 
     /// Create a new [`BundleBuilder`] from [`RpcClient`] with the given options.
     pub fn from_rpc_client_with_options(client: RpcClient, options: BundleOptions) -> Self {
-        Self {
-            groups: Default::default(),
-            options,
-            ctx: Ctx {
-                client,
-                cfg_signers: Default::default(),
-                signers: Default::default(),
-            },
-            luts: Default::default(),
-        }
+        Self::from_shared_rpc_client_with_options(Arc::new(client), options)
     }
 
     /// Get packet size.
@@ -370,7 +380,7 @@ impl<'a, C: Deref<Target = impl Signer> + Clone> BundleBuilder<'a, C> {
 }
 
 struct Ctx<'a, C> {
-    client: RpcClient,
+    client: Arc<RpcClient>,
     cfg_signers: TransactionSigners<C>,
     signers: HashMap<Pubkey, &'a dyn Signer>,
 }
@@ -452,7 +462,7 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
 
         let mut transaction_signers = cfg_signers.to_local();
         transaction_signers.extend(signers.clone().into_values());
-        f(client, group, transaction_signers)
+        f(client.as_ref(), group, transaction_signers)
     }
 
     /// Sign transactions packed with [`BundleOptions::v1`].
@@ -514,7 +524,7 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
             .preflight_commitment
             .or(Some(self.ctx.client.commitment().commitment));
         Ok(send_transaction_batches_detailed(
-            &self.ctx.client,
+            self.ctx.client.as_ref(),
             txns,
             config,
             continue_on_error,
@@ -672,7 +682,7 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
         tracing::debug!(commitment = ?client.commitment(), ?config, "sending bundle");
         let inspector_cluster = inspector_cluster.or_else(|| client.url().parse().ok());
         Ok(send_all_txns_detailed(
-            &client,
+            client.as_ref(),
             txns,
             config,
             continue_on_error,
@@ -1351,7 +1361,7 @@ mod tests {
                 .unwrap();
             let first = *signed[0][0].signature();
             let submitted = Arc::new(Mutex::new(vec![]));
-            bundle.ctx.client = RpcClient::new_sender(
+            bundle.ctx.client = Arc::new(RpcClient::new_sender(
                 V1Sender {
                     expected: signed
                         .iter()
@@ -1366,7 +1376,7 @@ mod tests {
                     commitment_config: CommitmentConfig::confirmed(),
                     ..Default::default()
                 },
-            );
+            ));
             let results = bundle
                 .send_all_v1_with_options(
                     hash,

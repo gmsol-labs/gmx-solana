@@ -1,12 +1,13 @@
-use std::{collections::HashMap, future::Future, ops::Deref};
+use std::{collections::HashMap, future::Future, ops::Deref, sync::Arc};
 
 use gmsol_solana_utils::{
-    bundle_builder::{BundleBuilder, BundleOptions},
+    bundle_builder::{BundleBuilder, BundleOptions, CreateBundleOptions},
     make_bundle_builder::{MakeBundleBuilder, SetExecutionFee},
     transaction_builder::TransactionBuilder,
 };
 
 use gmsol_utils::{oracle::PriceProviderKind, token_config::TokensWithFeed};
+use solana_client::nonblocking::rpc_client::RpcClient;
 use solana_sdk::{pubkey::Pubkey, signer::Signer};
 use time::OffsetDateTime;
 
@@ -114,15 +115,20 @@ where
         let consume = self.builder.build_with_options(options).await?;
 
         let PriceUpdateInstructions {
-            post: mut tx,
+            source,
+            post,
             close,
             temporary_accounts,
         } = instructions;
         // Overwrite, not extend: `EstimateFee` builds twice and only the last build is sent.
         self.temporary_accounts = temporary_accounts;
 
+        let mut tx = post.unwrap_or_else(|| source.bundle());
         tx.append(consume, false)?;
-        tx.append(close, true)?;
+        // A close bundle that was never used has nothing to append.
+        if let Some(close) = close {
+            tx.append(close, true)?;
+        }
 
         Ok(tx)
     }
@@ -196,10 +202,49 @@ pub trait PullOracle {
     ) -> impl Future<Output = crate::Result<Self::PriceUpdates>>;
 }
 
+/// What [`Client::bundle_with_options`] would build a bundle from.
+struct BundleSource {
+    create: CreateBundleOptions,
+    /// Set for V1 bundles, which share the client's RPC client.
+    rpc: Option<Arc<RpcClient>>,
+}
+
+impl BundleSource {
+    fn new<C: Deref<Target = impl Signer> + Clone>(
+        client: &Client<C>,
+        options: BundleOptions,
+    ) -> Self {
+        Self {
+            rpc: client.v1_bundle_rpc(&options),
+            create: CreateBundleOptions {
+                cluster: client.cluster().clone(),
+                commitment: client.commitment(),
+                options,
+            },
+        }
+    }
+
+    fn bundle<'a, C>(&self) -> BundleBuilder<'a, C> {
+        match &self.rpc {
+            Some(rpc) => BundleBuilder::from_shared_rpc_client_with_options(
+                rpc.clone(),
+                self.create.options.clone(),
+            ),
+            None => BundleBuilder::new_with_options(self.create.clone()),
+        }
+    }
+}
+
 /// Price Update Instructions.
+///
+/// The `post` and `close` bundles are created on first use, so an instance that never receives an
+/// instruction (for example a provider with no updates to post) allocates no bundles and no RPC
+/// clients. Everything observable through the public API is the same as if they were created up
+/// front.
 pub struct PriceUpdateInstructions<'a, C> {
-    post: BundleBuilder<'a, C>,
-    close: BundleBuilder<'a, C>,
+    source: BundleSource,
+    post: Option<BundleBuilder<'a, C>>,
+    close: Option<BundleBuilder<'a, C>>,
     temporary_accounts: Vec<Pubkey>,
 }
 
@@ -207,10 +252,27 @@ impl<'a, C: Deref<Target = impl Signer> + Clone> PriceUpdateInstructions<'a, C> 
     /// Create a new empty price update instructions.
     pub fn new(client: &'a Client<C>, options: BundleOptions) -> Self {
         Self {
-            post: client.bundle_with_options(options.clone()),
-            close: client.bundle_with_options(options),
+            source: BundleSource::new(client, options),
+            post: None,
+            close: None,
             temporary_accounts: vec![],
         }
+    }
+
+    /// Whether no bundle has been created yet.
+    #[cfg(test)]
+    pub(crate) fn is_unallocated(&self) -> bool {
+        self.post.is_none() && self.close.is_none()
+    }
+
+    fn post_mut(&mut self) -> &mut BundleBuilder<'a, C> {
+        let source = &self.source;
+        self.post.get_or_insert_with(|| source.bundle())
+    }
+
+    fn close_mut(&mut self) -> &mut BundleBuilder<'a, C> {
+        let source = &self.source;
+        self.close.get_or_insert_with(|| source.bundle())
     }
 }
 
@@ -221,18 +283,31 @@ impl<'a, C: Deref<Target = impl Signer> + Clone> PriceUpdateInstructions<'a, C> 
         &mut self,
         instruction: TransactionBuilder<'a, C>,
     ) -> Result<(), (TransactionBuilder<'a, C>, gmsol_solana_utils::Error)> {
-        self.post.try_push(instruction)?;
+        self.post_mut().try_push(instruction)?;
         Ok(())
     }
 
     /// Get the mutable references to the [`BundleBuilder`]s.
     pub fn split_mut(&mut self) -> (&mut BundleBuilder<'a, C>, &mut BundleBuilder<'a, C>) {
-        (&mut self.post, &mut self.close)
+        let source = &self.source;
+        (
+            self.post.get_or_insert_with(|| source.bundle()),
+            self.close.get_or_insert_with(|| source.bundle()),
+        )
     }
 
     /// Returns the inner [`BundleBuilder`].
     pub fn split(self) -> (BundleBuilder<'a, C>, BundleBuilder<'a, C>) {
-        (self.post, self.close)
+        let Self {
+            source,
+            post,
+            close,
+            ..
+        } = self;
+        (
+            post.unwrap_or_else(|| source.bundle()),
+            close.unwrap_or_else(|| source.bundle()),
+        )
     }
 
     /// Push a close instruction.
@@ -241,7 +316,7 @@ impl<'a, C: Deref<Target = impl Signer> + Clone> PriceUpdateInstructions<'a, C> 
         &mut self,
         instruction: TransactionBuilder<'a, C>,
     ) -> Result<(), (TransactionBuilder<'a, C>, gmsol_solana_utils::Error)> {
-        self.close.try_push(instruction)?;
+        self.close_mut().try_push(instruction)?;
         Ok(())
     }
 
@@ -258,9 +333,20 @@ impl<'a, C: Deref<Target = impl Signer> + Clone> PriceUpdateInstructions<'a, C> 
 
     /// Merge.
     pub fn merge(&mut self, other: Self) -> gmsol_solana_utils::Result<()> {
-        self.post.append(other.post, false)?;
-        self.close.append(other.close, false)?;
-        self.temporary_accounts.extend(other.temporary_accounts);
+        let Self {
+            post,
+            close,
+            temporary_accounts,
+            ..
+        } = other;
+        // A side that was never used holds nothing to append.
+        if let Some(post) = post {
+            self.post_mut().append(post, false)?;
+        }
+        if let Some(close) = close {
+            self.close_mut().append(close, false)?;
+        }
+        self.temporary_accounts.extend(temporary_accounts);
         Ok(())
     }
 }
@@ -424,5 +510,271 @@ mod tests {
         left.merge(right).unwrap();
 
         assert_eq!(left.temporary_accounts(), [a, b]);
+    }
+
+    /// `try_push*` hands the rejected builder back, which cannot be printed.
+    trait PushResult {
+        fn must(self);
+    }
+
+    impl<'a, T> PushResult
+        for Result<
+            T,
+            (
+                gmsol_solana_utils::transaction_builder::TransactionBuilder<'a, Arc<Keypair>>,
+                gmsol_solana_utils::Error,
+            ),
+        >
+    {
+        fn must(self) {
+            if let Err((_, err)) = self {
+                panic!("push rejected: {err}");
+            }
+        }
+    }
+
+    fn instruction(
+        client: &TestClient,
+        byte: u8,
+    ) -> gmsol_solana_utils::transaction_builder::TransactionBuilder<'_, Arc<Keypair>> {
+        client.store_transaction().pre_instruction(
+            solana_sdk::system_instruction::transfer(
+                &Pubkey::new_from_array([byte; 32]),
+                &Pubkey::new_from_array([byte.wrapping_add(1); 32]),
+                1,
+            ),
+            false,
+        )
+    }
+
+    fn groups(bundle: BundleBuilder<'_, Arc<Keypair>>) -> String {
+        format!("{:?}", bundle.into_parallel_groups())
+    }
+
+    fn new_client() -> TestClient {
+        Client::new(Cluster::Devnet, Arc::new(Keypair::new())).unwrap()
+    }
+
+    #[test]
+    fn nothing_is_allocated_until_a_bundle_is_used() {
+        let client = new_client();
+        let mut ixns = PriceUpdateInstructions::new(&client, Default::default());
+        assert!(ixns.is_unallocated());
+        ixns.push_temporary_account(Pubkey::new_unique());
+        assert!(ixns.is_unallocated());
+
+        ixns.try_push_post(instruction(&client, 1)).must();
+        assert!(ixns.post.is_some() && ixns.close.is_none());
+        ixns.try_push_close(instruction(&client, 3)).must();
+        assert!(ixns.post.is_some() && ixns.close.is_some());
+
+        let mut untouched = PriceUpdateInstructions::new(&client, Default::default());
+        let (post, close) = untouched.split_mut();
+        assert!(post.is_empty() && close.is_empty());
+        assert!(!untouched.is_unallocated());
+
+        let (post, close) = PriceUpdateInstructions::new(&client, Default::default()).split();
+        assert!(post.is_empty() && close.is_empty());
+    }
+
+    #[test]
+    fn lazy_bundles_use_the_clients_cluster_commitment_and_options() {
+        let cluster = Cluster::Custom("http://127.0.0.1:1".into(), "ws://127.0.0.1:2".into());
+        let client = Client::new(cluster, Arc::new(Keypair::new())).unwrap();
+        let options = BundleOptions {
+            max_packet_size: Some(777),
+            ..Default::default()
+        };
+        let eager = client.bundle_with_options(options.clone());
+        let lazy = PriceUpdateInstructions::new(&client, options).split().0;
+        assert_eq!(lazy.client().url(), eager.client().url());
+        assert_eq!(lazy.client().commitment(), eager.client().commitment());
+        assert_eq!(lazy.packet_size(), eager.packet_size());
+    }
+
+    /// Reference for `merge`: both bundles exist up front, as they did before they were lazy.
+    fn eager_merge(
+        client: &TestClient,
+        left: (Option<u8>, Option<u8>),
+        right: (Option<u8>, Option<u8>),
+    ) -> (String, String) {
+        let fill = |(post, close): (Option<u8>, Option<u8>)| {
+            let (mut p, mut c) = (client.bundle(), client.bundle());
+            if let Some(byte) = post {
+                p.try_push(instruction(client, byte)).must();
+            }
+            if let Some(byte) = close {
+                c.try_push(instruction(client, byte)).must();
+            }
+            (p, c)
+        };
+        let ((mut post, mut close), (other_post, other_close)) = (fill(left), fill(right));
+        post.append(other_post, false).unwrap();
+        close.append(other_close, false).unwrap();
+        (groups(post), groups(close))
+    }
+
+    #[test]
+    fn merge_matches_bundles_created_up_front() {
+        let client = new_client();
+        let cases = [
+            ((None, None), (None, None)),
+            ((Some(1), None), (None, Some(3))),
+            ((None, None), (Some(5), Some(7))),
+            ((Some(1), Some(3)), (None, None)),
+            ((Some(1), Some(3)), (Some(5), Some(7))),
+            ((None, Some(3)), (Some(5), None)),
+        ];
+        for (left, right) in cases {
+            let build = |(post, close): (Option<u8>, Option<u8>)| {
+                let mut ixns = PriceUpdateInstructions::new(&client, Default::default());
+                if let Some(byte) = post {
+                    ixns.try_push_post(instruction(&client, byte)).must();
+                }
+                if let Some(byte) = close {
+                    ixns.try_push_close(instruction(&client, byte)).must();
+                }
+                ixns
+            };
+            let mut merged = build(left);
+            merged.merge(build(right)).unwrap();
+            let (post, close) = merged.split();
+            assert_eq!(
+                (groups(post), groups(close)),
+                eager_merge(&client, left, right),
+                "left {left:?}, right {right:?}"
+            );
+        }
+    }
+
+    /// Posts `post`, closes with `close`, and returns nothing else.
+    struct PushingOracle<'a> {
+        client: &'a TestClient,
+        post: Option<u8>,
+        close: Option<u8>,
+    }
+
+    impl PullOracle for PushingOracle<'_> {
+        type PriceUpdates = ();
+
+        async fn fetch_price_updates(
+            &self,
+            _feed_ids: &FeedIds,
+            _after: Option<OffsetDateTime>,
+        ) -> crate::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> PostPullOraclePrices<'a, Arc<Keypair>> for PushingOracle<'a> {
+        async fn fetch_price_update_instructions(
+            &self,
+            _price_updates: &(),
+            options: BundleOptions,
+        ) -> crate::Result<(
+            PriceUpdateInstructions<'a, Arc<Keypair>>,
+            HashMap<PriceProviderKind, FeedAddressMap>,
+        )> {
+            let mut ixns = PriceUpdateInstructions::new(self.client, options);
+            if let Some(byte) = self.post {
+                ixns.try_push_post(instruction(self.client, byte))
+                    .map_err(|(_, err)| err)?;
+            }
+            if let Some(byte) = self.close {
+                ixns.try_push_close(instruction(self.client, byte))
+                    .map_err(|(_, err)| err)?;
+            }
+            Ok((ixns, HashMap::new()))
+        }
+    }
+
+    /// Builds one instruction, the way the order builder does.
+    struct OneInstruction<'a>(&'a TestClient);
+
+    impl PullOraclePriceConsumer for OneInstruction<'_> {
+        async fn feed_ids(&mut self) -> crate::Result<FeedIds> {
+            unreachable!("built with `with_price_updates`")
+        }
+
+        fn process_feeds(&mut self, _: PriceProviderKind, _: FeedAddressMap) -> crate::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeBundleBuilder<'a, Arc<Keypair>> for OneInstruction<'a> {
+        async fn build_with_options(
+            &mut self,
+            options: BundleOptions,
+        ) -> gmsol_solana_utils::Result<BundleBuilder<'a, Arc<Keypair>>> {
+            let mut bundle = self.0.bundle_with_options(options);
+            bundle
+                .try_push(instruction(self.0, 9))
+                .map_err(|(_, e)| e)?;
+            Ok(bundle)
+        }
+    }
+
+    #[tokio::test]
+    async fn built_bundle_orders_post_then_consumer_then_close() {
+        let client = new_client();
+        for (post, close) in [
+            (None, None),
+            (Some(1), None),
+            (None, Some(3)),
+            (Some(1), Some(3)),
+        ] {
+            let oracle = PushingOracle {
+                client: &client,
+                post,
+                close,
+            };
+            let mut with_oracle =
+                WithPullOracle::with_price_updates(oracle, OneInstruction(&client), ());
+            let built = with_oracle.build().await.unwrap();
+
+            // Up front: post, then the consumer's bundle appended to it, then the close bundle
+            // that must start a new transaction.
+            let (mut expected, mut closing) = (client.bundle(), client.bundle());
+            if let Some(byte) = post {
+                expected.try_push(instruction(&client, byte)).must();
+            }
+            if let Some(byte) = close {
+                closing.try_push(instruction(&client, byte)).must();
+            }
+            let mut consume = client.bundle();
+            consume.try_push(instruction(&client, 9)).must();
+            expected.append(consume, false).unwrap();
+            expected.append(closing, true).unwrap();
+
+            assert_eq!(
+                groups(built),
+                groups(expected),
+                "post {post:?} close {close:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_v1_bundles_share_the_clients_rpc_client() {
+        let client = Client::new(Cluster::Devnet, Arc::new(Keypair::new())).unwrap();
+        let v1 = BundleOptions::v1(Default::default());
+        let same =
+            |bundle: &BundleBuilder<'_, Arc<Keypair>>| std::ptr::eq(bundle.client(), client.rpc());
+
+        assert!(same(&client.bundle_with_options(v1.clone())));
+        assert!(!same(&client.bundle()));
+
+        let (post, close) = PriceUpdateInstructions::new(&client, v1.clone()).split();
+        assert!(same(&post) && same(&close));
+        let (post, close) = PriceUpdateInstructions::new(&client, Default::default()).split();
+        assert!(!same(&post) && !same(&close));
+
+        // A cloned client keeps its own RPC client.
+        let clone = client.try_clone().unwrap();
+        assert!(!std::ptr::eq(clone.rpc(), client.rpc()));
+        assert!(std::ptr::eq(
+            clone.bundle_with_options(v1).client(),
+            clone.rpc()
+        ));
     }
 }

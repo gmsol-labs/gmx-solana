@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - sdk(sdk): Added `find_rent_collector_address`, `Client::find_rent_collector_address` and `StoreOps::claim_rent` for deriving a receiver's rent collector and claiming from it.
 - sdk(sdk): Added `WithPullOracle::temporary_accounts` and `PriceUpdateInstructions::temporary_accounts`, which keep the addresses of the temporary oracle accounts a build creates, `PythPullOracle::close_temporary_accounts`, which builds a bundle closing the ones that still exist, and `PythPullOracle::open_temporary_accounts`, which lists the ones still open so a cleanup can be checked and retried. Calling either again after a partial cleanup is safe.
 - sdk(solana-utils): Added `SendBundleOptions::recent_blockhash` to sign a bundle with a caller-chosen blockhash, so the caller knows its last valid block height. Code that builds `SendBundleOptions` with a struct literal and no `..Default::default()` must add the field.
+- sdk(solana-utils): Added `BundleBuilder::from_shared_rpc_client_with_options`, which builds a bundle on an `RpcClient` the caller already has.
 - sdk(solana-utils): Added `client::wait_for_blockhash_expiry`, which waits until the block height at a given commitment passes a blockhash's last valid height, so a transaction using it can no longer land and is visible at that commitment. It tolerates short RPC outages and gives up after about 3 minutes. Also added `SetExecutionFee` for `&mut T`.
 - programs(store): Added `close_gt_exchange_v2` so a GT controller can close a confirmed GT exchange and credit its whole balance to the effective rent receiver's collector. The receiver can claim that credit separately or append a claim to completion. The existing `close_gt_exchange` still serves owner receivers and now rejects an exchange configured for another receiver.
 - programs(store): Added `request_gt_exchange_v2` for owner or delegate authorized GT burns with a separate rent payer, and records that payer as the receiver when an exchange is created.
@@ -70,6 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- sdk(sdk): V1 bundles from `Client::bundle_with_options`, including the price update bundles of a V1 build, use the client of `Client::rpc` instead of each creating one. Other bundles are unchanged, and `Client::try_clone` still gets its own client.
+- sdk(sdk): `PriceUpdateInstructions` creates its post and close bundles on first use instead of in `new`, so an oracle with nothing to post (for example Pyth with no updates) no longer builds two bundles with their own RPC clients that `merge` then discards. The built instructions, signers, lookup tables and bundle options are unchanged.
+- sdk(sdk): Building Pyth price update instructions reads the rent-exempt minimum once per encoded VAA size in each build, instead of once per VAA.
 - sdk(solana-utils): `compress_send_results` no longer lets a later failure replace a pending `Error::SendUnresolved`, so its signature stays visible.
 
 ### Fixed
