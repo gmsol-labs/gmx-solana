@@ -65,6 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - programs(store): Added the `RequestChangeDelay` store amount, which a CONFIG_KEEPER sets up to one hour and which is `0` by default. While it is not zero, the owner cannot close a pending market order, deposit, withdrawal, shift, GLV deposit or GLV withdrawal before it expires (`RequestNotExpired`); GLV shifts are exempt. `set_builder_fee` then accepts a checkpoint only in the slot the order was created or last updated in. Taken from reserved space (`[Amount; 124]` to `[Amount; 123]`), so the account layout and size are unchanged. The same field appears in the IDLs that share the type.
 - programs(store): Added `ActionHeader::pending_change` and `ActionHeader::pending_effective_at`, the cancel or update an owner has requested and the time it takes effect. Only orders take requests. Existing accounts read as having none. Taken from reserved space (`[u8; 160]` to `[u8; 144]`), so the account layout and size are unchanged.
 - programs(utils): Added `action::PendingChange`.
+- programs(store): Added `request_cancel_order`, which records an owner's cancel of a pending LimitSwap, LimitIncrease, LimitDecrease or StopLossDecrease order, taking effect at the request time plus `RequestChangeDelay`. Executions priced from then on expire, and the keeper is paid the execution fee as for an expired market order. An order takes one requested change at a time, and the owner cannot withdraw it; `update_order_v2` is refused while one is pending (`RequestChangePending`). Emits `OrderCancelRequested`.
+- sdk(decode): Added the `OrderCancelRequested` CPI event to `GMSOLCPIEvent`.
 
 ### Changed
 

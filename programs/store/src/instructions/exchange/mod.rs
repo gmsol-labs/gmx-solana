@@ -7,6 +7,9 @@ pub mod withdrawal;
 /// Order creation and cancellation.
 pub mod order;
 
+/// Owner-requested cancels and updates of orders.
+pub mod order_change;
+
 /// Execute Deposit.
 pub mod execute_deposit;
 
@@ -40,6 +43,7 @@ pub use execute_order::*;
 pub use execute_shift::*;
 pub use execute_withdrawal::*;
 pub use order::*;
+pub use order_change::*;
 pub use position_cut::*;
 pub use shift::*;
 pub use update_adl::*;

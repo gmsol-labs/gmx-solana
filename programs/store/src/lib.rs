@@ -2373,8 +2373,33 @@ pub mod gmsol_store {
     ///   - The order type must support updates
     /// - The feature must be enabled in the `store` for updating the given kind of `order`.
     /// - The updated parameters must be valid for the order type.
+    /// - No cancel or update may be pending on the `order`.
     pub fn update_order_v2(ctx: Context<UpdateOrderV2>, params: UpdateOrderParams) -> Result<()> {
         UpdateOrderV2::invoke(ctx, &params)
+    }
+
+    /// Request a cancel of a pending limit-type order by the owner.
+    ///
+    /// The cancel takes effect at the request time plus the store's
+    /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay), a
+    /// time fixed here. The order keeps executing with prices from before the
+    /// effective time. With prices from the effective time on, an execution
+    /// with `throw_on_execution_error` set to false expires instead: the order
+    /// is cancelled and the ORDER_KEEPER is paid the execution fee, as for an
+    /// expired market order. With it set to true the execution fails. A market
+    /// order is not cancelled this way: its owner can close it once it expires.
+    ///
+    /// # Accounts
+    /// *[See the documentation for the accounts.](RequestCancelOrder)*
+    ///
+    /// # Errors
+    /// - The [`owner`](RequestCancelOrder::owner) must be a signer and the owner of the `order`.
+    /// - The [`store`](RequestCancelOrder::store) must be initialized.
+    /// - The [`order`](RequestCancelOrder::order) must belong to the `store`, be a pending
+    ///   limit-type order and have no cancel or update pending.
+    /// - The cancel feature must be enabled for the order.
+    pub fn request_cancel_order(ctx: Context<RequestCancelOrder>) -> Result<()> {
+        RequestCancelOrder::invoke(ctx)
     }
 
     /// Set whether to keep position account for an order by the owner.
@@ -4734,6 +4759,9 @@ pub enum CoreError {
     /// The owner cannot cancel the request before it expires.
     #[msg("the request cannot be cancelled by its owner before it expires")]
     RequestNotExpired,
+    /// A cancel or update the owner requested is still pending on this action.
+    #[msg("a requested cancel or update is still pending")]
+    RequestChangePending,
     // NOTE: New variants must be appended here to keep existing error codes stable.
 }
 

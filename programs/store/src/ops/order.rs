@@ -20,7 +20,7 @@ use crate::{
     states::{
         callback::CallbackAuthority,
         common::{
-            action::{Action, ActionExt, ActionParams, On},
+            action::{Action, ActionExt, ActionParams, On, PendingChange},
             swap::SwapActionParamsExt,
         },
         market::{
@@ -1541,7 +1541,7 @@ impl ValidateOracleTime for ExecuteOrderOperation<'_, '_> {
     }
 
     fn oracle_updated_before(&self) -> crate::CoreResult<Option<i64>> {
-        let (kind, updated_at) = {
+        let (kind, updated_at, cancel_effective_at) = {
             let order = self.order.load().map_err(|_| CoreError::LoadAccountError)?;
             (
                 order
@@ -1549,6 +1549,10 @@ impl ValidateOracleTime for ExecuteOrderOperation<'_, '_> {
                     .kind()
                     .map_err(|_| CoreError::InvalidArgument)?,
                 order.header().updated_at,
+                order
+                    .header()
+                    .pending_effective_at(PendingChange::Cancel)
+                    .map_err(|_| CoreError::Internal)?,
             )
         };
         let ts = match kind {
@@ -1557,13 +1561,18 @@ impl ValidateOracleTime for ExecuteOrderOperation<'_, '_> {
             }
             _ => None,
         };
-        ts.map(|ts| {
-            self.store
-                .load()
-                .map_err(|_| CoreError::LoadAccountError)?
-                .request_expiration_at(ts)
-        })
-        .transpose()
+        let expiration = ts
+            .map(|ts| {
+                self.store
+                    .load()
+                    .map_err(|_| CoreError::LoadAccountError)?
+                    .request_expiration_at(ts)
+            })
+            .transpose()?;
+        // A cancel the owner requested applies to prices from its effective
+        // time on.
+        let last_allowed = cancel_effective_at.map(|effective_at| effective_at.saturating_sub(1));
+        Ok([expiration, last_allowed].into_iter().flatten().min())
     }
 
     fn oracle_updated_after_slot(&self) -> crate::CoreResult<Option<u64>> {
