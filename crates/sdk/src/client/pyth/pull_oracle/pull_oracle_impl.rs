@@ -292,24 +292,28 @@ mod tests {
         let requests = Arc::new(AtomicUsize::new(0));
         let counter = requests.clone();
         std::thread::spawn(move || {
+            // A thread per connection, so a second client does not wait behind the first.
             for stream in listener.incoming() {
-                let mut reader = BufReader::new(stream.unwrap());
-                // One connection carries several requests (keep-alive).
-                while let Some(body) = read_http_body(&mut reader) {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                    let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                    let response = serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "result": 1_000_000,
-                        "id": request["id"],
-                    })
-                    .to_string();
-                    let reply = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{response}",
-                        response.len()
-                    );
-                    reader.get_mut().write_all(reply.as_bytes()).unwrap();
-                }
+                let counter = counter.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.unwrap());
+                    // One connection carries several requests (keep-alive).
+                    while let Some(body) = read_http_body(&mut reader) {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                        let response = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "result": 1_000_000,
+                            "id": request["id"],
+                        })
+                        .to_string();
+                        let reply = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{response}",
+                            response.len()
+                        );
+                        reader.get_mut().write_all(reply.as_bytes()).unwrap();
+                    }
+                });
             }
         });
         (url, requests)
@@ -486,50 +490,6 @@ mod tests {
         assert!(post.is_empty() && close.is_empty());
     }
 
-    /// A local JSON-RPC server that answers every request with `1_000_000`; one thread per
-    /// connection so fresh clients do not queue behind each other.
-    fn bench_server() -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                std::thread::spawn(move || {
-                    let mut reader = BufReader::new(stream.unwrap());
-                    while let Some(body) = read_http_body(&mut reader) {
-                        let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                        let response = serde_json::json!({
-                            "jsonrpc": "2.0",
-                            "result": 1_000_000,
-                            "id": request["id"],
-                        })
-                        .to_string();
-                        let reply = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{response}",
-                            response.len()
-                        );
-                        if reader.get_mut().write_all(reply.as_bytes()).is_err() {
-                            return;
-                        }
-                    }
-                });
-            }
-        });
-        url
-    }
-
-    fn bench_update(len: usize, fill: u8, feed: u8) -> BinaryPriceUpdate {
-        let mut vaa = vec![1, 0, 0, 0, 0];
-        vaa.resize(len, fill);
-        let data = AccumulatorUpdateData::new(Proof::WormholeMerkle {
-            vaa: vaa.into(),
-            updates: vec![price_update([feed; 32])],
-        });
-        BinaryPriceUpdate {
-            encoding: EncodingType::Base64,
-            data: vec![STANDARD.encode(to_vec::<_, byteorder::BE>(&data).unwrap())],
-        }
-    }
-
     fn bench_report(name: &str, samples: &mut [std::time::Duration]) {
         samples.sort();
         let mean = samples.iter().sum::<std::time::Duration>() / samples.len() as u32;
@@ -556,24 +516,28 @@ mod tests {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(200);
-        let client =
-            crate::Client::new(bench_server().parse().unwrap(), Arc::new(Keypair::new())).unwrap();
+        let client = crate::Client::new(
+            serve_rent_rpc().0.parse().unwrap(),
+            Arc::new(Keypair::new()),
+        )
+        .unwrap();
         let hermes = Hermes::default();
         let pyth = PythPullOracle::try_new(&client).unwrap();
         let oracle = PythPullOracleWithHermes::from_parts(&client, &hermes, &pyth);
         let empty = PriceUpdates::from(vec![]);
         let full = PriceUpdates::from(
             (0..VAAS)
-                .map(|i| bench_update(100, i, i))
+                .map(|i| update_with_vaa(100, i, i))
                 .collect::<Vec<_>>(),
         );
 
+        let options = BundleOptions::v1(Default::default());
         let (mut empty_samples, mut full_samples) = (vec![], vec![]);
         for round in 0..20 + iterations {
             let started = std::time::Instant::now();
             for _ in 0..2 {
                 let built = oracle
-                    .fetch_price_update_instructions(&empty, Default::default())
+                    .fetch_price_update_instructions(&empty, options.clone())
                     .await
                     .unwrap();
                 std::hint::black_box(built);
@@ -582,7 +546,7 @@ mod tests {
             let started = std::time::Instant::now();
             for _ in 0..2 {
                 let built = oracle
-                    .fetch_price_update_instructions(&full, Default::default())
+                    .fetch_price_update_instructions(&full, options.clone())
                     .await
                     .unwrap();
                 std::hint::black_box(built);
