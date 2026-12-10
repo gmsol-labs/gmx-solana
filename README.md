@@ -105,6 +105,9 @@ Your project structure should now look like this:
     └── lib.rs
 ```
 
+> [!NOTE]
+> Derive account addresses from the seeds in the accounts definitions instead of resolving them from the IDL. As of Anchor v0.31.1, the IDL describes a seed that reads an account's data as that account's address, so the addresses resolved for such seeds are wrong.
+
 #### 3. Declaring Programs in `lib.rs`
 
 Use `declare_program!` to register the `gmsol-store` and `gmsol-treasury` programs:
