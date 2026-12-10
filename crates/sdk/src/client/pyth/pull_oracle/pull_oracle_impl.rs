@@ -17,7 +17,9 @@ use crate::client::{
 
 use super::{
     hermes::{BinaryPriceUpdate, EncodingType, Hermes},
-    utils, PythPullOracle, PythReceiverOps, WormholeOps, VAA_SPLIT_INDEX,
+    utils,
+    wormhole::{create_encoded_vaa_with_lamports, encoded_vaa_rent, encoded_vaa_space},
+    PythPullOracle, PythReceiverOps, WormholeOps, VAA_SPLIT_INDEX,
 };
 
 /// Pyth Pull Oracle.
@@ -176,11 +178,17 @@ impl<'a, C: Deref<Target = impl Signer> + Clone> PostPullOraclePrices<'a, C>
             }
         }
 
+        // The rent-exempt minimum depends only on the account size, and the VAAs of one build
+        // usually have the same size, so read it once per size.
+        let mut rents = HashMap::<u64, u64>::default();
         for (vaa, (pubkey, guardian_set_index)) in vaas.iter() {
             let draft_vaa = encoded_vaas.remove(pubkey).expect("must exist");
-            let create = wormhole
-                .create_encoded_vaa(draft_vaa, vaa.len() as u64)
-                .await?;
+            let space = encoded_vaa_space(vaa.len() as u64);
+            let lamports = match rents.entry(space) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => *entry.insert(encoded_vaa_rent(wormhole, space).await?),
+            };
+            let create = create_encoded_vaa_with_lamports(wormhole, draft_vaa, space, lamports);
             let draft_vaa = pubkey;
             // The split exists because a VAA can exceed what one transaction can carry, which is
             // not a property of every VAA: the length scales with the guardian signature count,
@@ -401,10 +409,10 @@ mod tests {
         }
     }
 
-    /// The rent-exempt minimum depends only on the account size, so it is read once per size and
-    /// reused by later builds from the same client, such as the second `EstimateFee` pass.
+    /// The rent-exempt minimum depends only on the account size, so one build reads it once per
+    /// size. Nothing is kept for the next build.
     #[tokio::test]
-    async fn reads_rent_exemption_once_per_account_size() {
+    async fn reads_rent_exemption_once_per_account_size_in_each_build() {
         let (url, rent_requests) = serve_rent_rpc();
         let client = crate::Client::new(url.parse().unwrap(), Arc::new(Keypair::new())).unwrap();
         let hermes = Hermes::default();
@@ -417,18 +425,22 @@ mod tests {
             update_with_vaa(100, 2, 2),
             update_with_vaa(120, 3, 3),
         ]);
-        for _ in 0..2 {
+        for build in 1..=2 {
             let (ixns, _) = oracle
                 .fetch_price_update_instructions(&updates, Default::default())
                 .await
                 .unwrap();
             // Three VAAs and three price updates, as before.
             assert_eq!(ixns.temporary_accounts().len(), 6);
+            assert_eq!(
+                rent_requests.load(Ordering::SeqCst),
+                2 * build,
+                "one per size"
+            );
         }
-        assert_eq!(rent_requests.load(Ordering::SeqCst), 2, "one per size");
     }
 
-    /// The posted accounts carry the cluster's rent-exempt minimum, cached or not.
+    /// The posted accounts carry the cluster's rent-exempt minimum.
     #[tokio::test]
     async fn encoded_vaa_creation_uses_the_rent_exempt_minimum() {
         let (url, _) = serve_rent_rpc();
@@ -584,94 +596,5 @@ mod tests {
         println!("\npyth_build_bench: two passes per sample, {VAAS} VAAs of one size");
         bench_report("empty updates, 2 passes", &mut empty_samples);
         bench_report("6 VAAs, 2 passes", &mut full_samples);
-    }
-
-    /// INF-171 measurement of the RPC transport. Run with
-    /// `cargo test -p gmsol-sdk --all-features --release --lib -- --ignored --nocapture rpc_transport_bench`.
-    ///
-    /// Compares, in one binary, what the SDK did before (a new `RpcClient` for every bundle and
-    /// every program read) with what it does now (the client's shared `RpcClient`):
-    /// building the four bundle builders of one V1 build, and 20 reads against a local server.
-    /// Only connection setup is measured, not network latency or TLS, which add to the old path
-    /// on a real endpoint.
-    #[tokio::test]
-    #[ignore = "benchmark: run with --release --ignored --nocapture"]
-    async fn rpc_transport_bench() {
-        use gmsol_solana_utils::bundle_builder::{
-            BundleBuilder, BundleOptions, CreateBundleOptions,
-        };
-
-        const BUNDLES: usize = 4;
-        const READS: usize = 20;
-        let iterations: usize = std::env::var("BENCH_ITERS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(200);
-
-        for (label, url) in [
-            ("http ", bench_server()),
-            ("https", "https://rpc.bench.invalid".to_string()),
-        ] {
-            let client =
-                crate::Client::new(url.parse().unwrap(), Arc::new(Keypair::new())).unwrap();
-            let (mut before, mut after) = (vec![], vec![]);
-            for round in 0..20 + iterations {
-                let started = std::time::Instant::now();
-                for _ in 0..BUNDLES {
-                    std::hint::black_box(BundleBuilder::<Arc<Keypair>>::new_with_options(
-                        CreateBundleOptions {
-                            cluster: client.cluster().clone(),
-                            commitment: client.commitment(),
-                            options: BundleOptions::default(),
-                        },
-                    ));
-                }
-                let old = started.elapsed();
-                let started = std::time::Instant::now();
-                for _ in 0..BUNDLES {
-                    std::hint::black_box(client.bundle_with_options(BundleOptions::default()));
-                }
-                let new = started.elapsed();
-                if round >= 20 {
-                    before.push(old);
-                    after.push(new);
-                }
-            }
-            println!("\nrpc_transport_bench {label}: {BUNDLES} bundle builders");
-            bench_report("new client per bundle", &mut before);
-            bench_report("shared client", &mut after);
-        }
-
-        let client =
-            crate::Client::new(bench_server().parse().unwrap(), Arc::new(Keypair::new())).unwrap();
-        let program = client.store_program();
-        let (mut before, mut after) = (vec![], vec![]);
-        for round in 0..5 + iterations / 4 {
-            let started = std::time::Instant::now();
-            for _ in 0..READS {
-                program
-                    .rpc()
-                    .get_minimum_balance_for_rent_exemption(0)
-                    .await
-                    .unwrap();
-            }
-            let old = started.elapsed();
-            let started = std::time::Instant::now();
-            for _ in 0..READS {
-                program
-                    .shared_rpc()
-                    .get_minimum_balance_for_rent_exemption(0)
-                    .await
-                    .unwrap();
-            }
-            let new = started.elapsed();
-            if round >= 5 {
-                before.push(old);
-                after.push(new);
-            }
-        }
-        println!("\nrpc_transport_bench http : {READS} reads from one program");
-        bench_report("new client per read", &mut before);
-        bench_report("shared client", &mut after);
     }
 }

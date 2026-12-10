@@ -323,7 +323,7 @@ impl<C: Deref<Target = impl Signer> + Clone> SquadsOps<C> for crate::Client<C> {
         options: VaultTransactionOptions,
         offset: Option<u64>,
     ) -> crate::Result<TransactionBuilder<C, Pubkey>> {
-        let multisig_data = get_multisig(self.rpc(), multisig)
+        let multisig_data = get_multisig(&self.store_program().rpc(), multisig)
             .await
             .map_err(crate::Error::custom)?;
 
@@ -378,7 +378,7 @@ impl<C: Deref<Target = impl Signer> + Clone> SquadsOps<C> for crate::Client<C> {
         let proposal = get_proposal_pda(multisig, vault_transaction.index, Some(&program_id)).0;
 
         let (remaining_accounts, luts) = message_to_execute_account_metas(
-            self.rpc(),
+            &self.store_program().rpc(),
             vault_transaction.message,
             vault_transaction.ephemeral_signer_bumps,
             &vault,
@@ -461,7 +461,7 @@ where
 
         let mut luts_cache = HashMap::<_, _>::default();
 
-        let multisig_data = get_multisig(self.client.rpc(), &self.multisig)
+        let multisig_data = get_multisig(&self.client.store_program().rpc(), &self.multisig)
             .await
             .map_err(gmsol_solana_utils::Error::custom)?;
         let mut txn_idx = multisig_data.transaction_index;

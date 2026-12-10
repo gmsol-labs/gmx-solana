@@ -120,7 +120,7 @@ pub async fn accounts_lazy_with_context<
             ..Default::default()
         },
     };
-    let client = program.shared_rpc();
+    let client = program.rpc();
     let res = get_program_accounts_with_context(&client, program.id(), config).await?;
     Ok(res.map(|accounts| {
         accounts

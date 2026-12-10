@@ -75,7 +75,7 @@ use gmsol_programs::{
     },
 };
 use gmsol_solana_utils::{
-    bundle_builder::{BundleBuilder, BundleOptions},
+    bundle_builder::{BundleBuilder, BundleOptions, CreateBundleOptions},
     cluster::Cluster,
     program::Program,
     transaction_builder::{default_before_sign, Config, TransactionBuilder},
@@ -294,16 +294,18 @@ impl<C: Clone + Deref<Target = impl Signer>> Client<C> {
     }
 
     /// Get [`RpcClient`].
-    ///
-    /// It is the client every program, bundle and price update of this [`Client`] (and of its
-    /// clones) reads through, so they share one connection pool.
     pub fn rpc(&self) -> &RpcClient {
-        self.rpc.get_or_init(|| self.cfg.shared_rpc())
+        self.cached_rpc()
     }
 
-    /// Get the [`RpcClient`] shared by this client, its programs and the bundles it creates.
-    pub fn shared_rpc(&self) -> Arc<RpcClient> {
-        self.rpc.get_or_init(|| self.cfg.shared_rpc()).clone()
+    fn cached_rpc(&self) -> &Arc<RpcClient> {
+        self.rpc.get_or_init(|| Arc::new(self.cfg.rpc()))
+    }
+
+    /// The RPC client that V1 bundles built with `options` share, or `None` for other bundles,
+    /// which create their own.
+    pub(crate) fn v1_bundle_rpc(&self, options: &BundleOptions) -> Option<Arc<RpcClient>> {
+        options.v1.is_some().then(|| self.cached_rpc().clone())
     }
 
     /// Get store program.
@@ -388,8 +390,17 @@ impl<C: Clone + Deref<Target = impl Signer>> Client<C> {
     }
 
     /// Create a [`BundleBuilder`] with the given options.
+    ///
+    /// V1 bundles use the client of [`Self::rpc`] instead of creating their own.
     pub fn bundle_with_options(&self, options: BundleOptions) -> BundleBuilder<'_, C> {
-        BundleBuilder::from_shared_rpc_client_with_options(self.shared_rpc(), options)
+        if let Some(rpc) = self.v1_bundle_rpc(&options) {
+            return BundleBuilder::from_shared_rpc_client_with_options(rpc, options);
+        }
+        BundleBuilder::new_with_options(CreateBundleOptions {
+            cluster: self.cluster().clone(),
+            commitment: self.commitment(),
+            options,
+        })
     }
 
     /// Create a [`BundleBuilder`] with default options.
@@ -714,6 +725,7 @@ impl<C: Clone + Deref<Target = impl Signer>> Client<C> {
     /// Get latest slot.
     pub async fn get_slot(&self, commitment: Option<CommitmentConfig>) -> crate::Result<u64> {
         let slot = self
+            .store_program()
             .rpc()
             .get_slot_with_commitment(commitment.unwrap_or(self.commitment()))
             .await
@@ -753,8 +765,8 @@ impl<C: Clone + Deref<Target = impl Signer>> Client<C> {
         address: &Pubkey,
         config: RpcAccountInfoConfig,
     ) -> crate::Result<WithSlot<Option<Account>>> {
-        let client = self.rpc();
-        get_account_with_context(client, address, config).await
+        let client = self.store_program().rpc();
+        get_account_with_context(&client, address, config).await
     }
 
     /// Fetch account and decode.
@@ -794,8 +806,8 @@ impl<C: Clone + Deref<Target = impl Signer>> Client<C> {
     where
         T: AccountDeserialize,
     {
-        let client = self.rpc();
-        account_with_context(client, address, config).await
+        let client = self.store_program().rpc();
+        account_with_context(&client, address, config).await
     }
 
     /// Fetch account with the given address.
@@ -995,7 +1007,7 @@ impl<C: Clone + Deref<Target = impl Signer>> Client<C> {
             maximize_pool_value,
         );
         let status = view::view::<MarketStatus>(
-            self.rpc(),
+            &self.store_program().rpc(),
             &req.signed_transaction_with_options(true, None, None, default_before_sign)
                 .await?,
         )
@@ -1014,7 +1026,7 @@ impl<C: Clone + Deref<Target = impl Signer>> Client<C> {
     ) -> crate::Result<u128> {
         let req = self.get_market_token_price(store, market_token, prices, pnl_factor, maximize);
         let price = view::view::<u128>(
-            self.rpc(),
+            &self.store_program().rpc(),
             &req.signed_transaction_with_options(true, None, None, default_before_sign)
                 .await?,
         )
@@ -1307,7 +1319,7 @@ impl<C: Clone + Deref<Target = impl Signer>> Client<C> {
 
         let program_id = self.store_program_id();
         let event_authority = self.store_event_authority();
-        let query = self.shared_rpc();
+        let query = Arc::new(self.store_program().rpc());
         let commitment = commitment.unwrap_or(self.subscription_config.commitment);
         let signatures = self
             .pub_sub()
@@ -1357,7 +1369,7 @@ impl<C: Clone + Deref<Target = impl Signer>> Client<C> {
         use transaction_history::{extract_cpi_events, fetch_transaction_history_with_config};
 
         let commitment = commitment.unwrap_or(self.commitment());
-        let client = self.shared_rpc();
+        let client = Arc::new(self.store_program().rpc());
         let signatures = fetch_transaction_history_with_config(
             client.clone(),
             address,

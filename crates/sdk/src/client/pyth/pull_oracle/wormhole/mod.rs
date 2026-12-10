@@ -38,6 +38,52 @@ pub fn find_guardian_set_pda(guardian_set_index: i32) -> (Pubkey, u8) {
     )
 }
 
+/// Size of the encoded VAA account holding a VAA of `vaa_buffer_len` bytes.
+pub(super) fn encoded_vaa_space(vaa_buffer_len: u64) -> u64 {
+    vaa_buffer_len + VAA_START
+}
+
+/// Rent-exempt minimum for an encoded VAA account of `space` bytes.
+pub(super) async fn encoded_vaa_rent<S: Signer, C: Deref<Target = S> + Clone>(
+    program: &Program<C>,
+    space: u64,
+) -> crate::Result<u64> {
+    program
+        .rpc()
+        .get_minimum_balance_for_rent_exemption(space as usize)
+        .await
+        .map_err(crate::Error::custom)
+}
+
+/// Create and initialize an encoded vaa account whose rent-exempt minimum is already known.
+pub(super) fn create_encoded_vaa_with_lamports<S: Signer, C: Deref<Target = S> + Clone>(
+    program: &Program<C>,
+    encoded_vaa: Keypair,
+    space: u64,
+    lamports: u64,
+) -> TransactionBuilder<'_, C, Pubkey> {
+    program
+        .transaction()
+        .pre_instruction(
+            system_instruction::create_account(
+                &program.payer(),
+                &encoded_vaa.pubkey(),
+                lamports,
+                space,
+                program.id(),
+            ),
+            false,
+        )
+        .anchor_args(instruction::InitEncodedVaa {})
+        .anchor_accounts(accounts::InitEncodedVaa {
+            write_authority: program.payer(),
+            encoded_vaa: encoded_vaa.pubkey(),
+        })
+        .output(encoded_vaa.pubkey())
+        .owned_signer(Arc::new(encoded_vaa))
+        .compute_budget(ComputeBudget::default().with_limit(INIT_ENCODED_VAA_COMPUTE_BUDGET))
+}
+
 /// Wormhole Ops.
 pub trait WormholeOps<C> {
     /// Create and initialize an encoded vaa account.
@@ -76,31 +122,14 @@ where
         encoded_vaa: Keypair,
         vaa_buffer_len: u64,
     ) -> crate::Result<TransactionBuilder<C, Pubkey>> {
-        let space = vaa_buffer_len + VAA_START;
-        let lamports = self
-            .minimum_balance_for_rent_exemption(space as usize)
-            .await?;
-        let request = self
-            .transaction()
-            .pre_instruction(
-                system_instruction::create_account(
-                    &self.payer(),
-                    &encoded_vaa.pubkey(),
-                    lamports,
-                    space,
-                    self.id(),
-                ),
-                false,
-            )
-            .anchor_args(instruction::InitEncodedVaa {})
-            .anchor_accounts(accounts::InitEncodedVaa {
-                write_authority: self.payer(),
-                encoded_vaa: encoded_vaa.pubkey(),
-            })
-            .output(encoded_vaa.pubkey())
-            .owned_signer(Arc::new(encoded_vaa))
-            .compute_budget(ComputeBudget::default().with_limit(INIT_ENCODED_VAA_COMPUTE_BUDGET));
-        Ok(request)
+        let space = encoded_vaa_space(vaa_buffer_len);
+        let lamports = encoded_vaa_rent(self, space).await?;
+        Ok(create_encoded_vaa_with_lamports(
+            self,
+            encoded_vaa,
+            space,
+            lamports,
+        ))
     }
 
     fn write_encoded_vaa(

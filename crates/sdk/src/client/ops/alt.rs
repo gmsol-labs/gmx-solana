@@ -65,8 +65,8 @@ impl<C: Deref<Target = impl Signer> + Clone> AddressLookupTableOps<C> for crate:
         address: &Pubkey,
         config: RpcAccountInfoConfig,
     ) -> crate::Result<WithSlot<Option<AddressLookupTableAccount>>> {
-        let client = self.rpc();
-        let account: WithSlot<_> = get_account_with_context(client, address, config).await?;
+        let client = self.store_program().rpc();
+        let account: WithSlot<_> = get_account_with_context(&client, address, config).await?;
         account
             .map(|a| {
                 a.map(|account| {
