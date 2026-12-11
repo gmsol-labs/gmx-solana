@@ -301,10 +301,21 @@ pub struct EventPositionState {
     pub long_token_claimable_funding_amount_per_size: u128,
     /// Short token claimable funding amount per size.
     pub short_token_claimable_funding_amount_per_size: u128,
+    /// Increase orders on the position with an id up to this one cannot
+    /// execute, `0` if none.
+    pub invalidated_increase_order_id: u64,
+    /// Decrease orders on the position with an id up to this one cannot
+    /// execute, `0` if none.
+    pub invalidated_decrease_order_id: u64,
+    /// Flags, see [`PositionFlag`](crate::states::position::PositionFlag).
+    pub flags: u8,
+    /// Padding.
+    #[cfg_attr(feature = "debug", debug(skip))]
+    pub(crate) padding_0: [u8; 15],
     /// Reserved.
     #[cfg_attr(feature = "debug", debug(skip))]
     #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
-    pub(crate) reserved: [u8; 128],
+    pub(crate) reserved: [u8; 96],
 }
 
 static_assertions::const_assert_eq!(EventPositionState::INIT_SPACE, PositionState::INIT_SPACE);

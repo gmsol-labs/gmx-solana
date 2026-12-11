@@ -372,16 +372,19 @@ async fn disabled_update_flag_blocks_the_request_not_the_apply() -> eyre::Result
 
     let (owner, market_token) = deployment.funded_owner().await?;
     let requested = deployment.create_stop_loss(&owner, &market_token).await?;
-    deployment
-        .request_update_order(
-            &owner,
-            &market_token,
-            &requested,
-            trigger_update(new_trigger_price),
-        )
-        .await?
-        .send()
-        .await?;
+    {
+        let _flags = deployment.lock_stop_loss_decrease_flags().await;
+        deployment
+            .request_update_order(
+                &owner,
+                &market_token,
+                &requested,
+                trigger_update(new_trigger_price),
+            )
+            .await?
+            .send()
+            .await?;
+    }
     let effective_at = owner.order(&requested).await?.header.pending_effective_at;
 
     let (other_owner, _) = deployment.funded_owner().await?;

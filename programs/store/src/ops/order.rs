@@ -374,6 +374,10 @@ impl CreateIncreaseOrderOperation<'_, '_> {
     pub(crate) fn execute(self) -> Result<()> {
         self.common.validate()?;
         self.validate_params_excluding_swap()?;
+        require!(
+            !self.position.load()?.is_cut_rent_released(),
+            CoreError::PositionCutRentReleased
+        );
 
         let collateral_token = if self.common.params.is_collateral_long {
             self.common.market.load()?.meta().long_token_mint
@@ -962,6 +966,18 @@ impl ExecuteOrderOperation<'_, '_> {
     ) -> Result<(RemovePosition, Box<TransferOut>, ShouldSendTradeEvent)> {
         let mut remove_position = false;
 
+        // Every order up to the recorded id is invalidated. An increase order
+        // that carried its own position cut rent could stay valid; a later
+        // version may add that path.
+        if self.is_invalidated_by_position()? {
+            require!(
+                !self.throw_on_execution_error,
+                CoreError::OrderInvalidatedByPosition
+            );
+            msg!("Order invalidated by a full close of its position");
+            return Ok((false, Box::new(TransferOut::new_failed()), false));
+        }
+
         self.order.load()?.validate_valid_from_ts()?;
 
         match self.validate_oracle() {
@@ -1016,10 +1032,101 @@ impl ExecuteOrderOperation<'_, '_> {
 
         let keep_position_account = self.order.load()?.params().should_keep_position_account();
         if remove_position && !keep_position_account {
-            self.close_position()?;
+            // While the request change delay is not zero, the account stays
+            // open: closing it would cancel every pending order on the
+            // position at once. A full close by the owner keeps the position
+            // cut rent, so the increase orders on the position stay valid; a
+            // position cut pays it out to the keeper.
+            if self.store.load()?.request_change_delay() == 0 {
+                self.close_position()?;
+            } else if transfer_out.executed() {
+                let kind = self.order.load()?.params().kind()?;
+                if matches!(kind, OrderKind::Liquidation | OrderKind::AutoDeleveraging) {
+                    self.release_position_cut_rent()?;
+                } else {
+                    self.invalidate_position_decreases()?;
+                }
+            }
         }
 
         Ok((remove_position, transfer_out, should_send_trade_event))
+    }
+
+    fn is_invalidated_by_position(&self) -> Result<bool> {
+        let Some(position) = self.position else {
+            return Ok(false);
+        };
+        let (kind, order_id) = {
+            let order = self.order.load()?;
+            (order.params().kind()?, order.header().id())
+        };
+        Ok(position.load()?.invalidates(kind, order_id))
+    }
+
+    /// Decrease orders on the emptied position created so far can no longer
+    /// execute.
+    fn invalidate_position_decreases(&self) -> Result<()> {
+        let Some(position) = self.position else {
+            return err!(CoreError::PositionIsRequired);
+        };
+        let last_order_id = self.market.load()?.indexer().order_count();
+        position
+            .load_mut()?
+            .state
+            .invalidate_decreases(last_order_id);
+        self.sync_trade_event_state(position)
+    }
+
+    /// Write the position state into the trade event, which took it from the
+    /// revertible position before the full close was recorded.
+    ///
+    /// The revertible position was committed and dropped in
+    /// `perform_execution`, so nothing overwrites the recorded state.
+    fn sync_trade_event_state(&self, position: &AccountLoader<'_, Position>) -> Result<()> {
+        if let Some(event) = self.event {
+            event.load_mut()?.after = position.load()?.state;
+        }
+        Ok(())
+    }
+
+    /// Pay the position cut rent out of the emptied position, as
+    /// [`close_position`](Self::close_position) does with the whole balance,
+    /// and keep the account open with its rent-exempt balance. Orders on the
+    /// position created so far can no longer execute, and neither can increase
+    /// orders until the cut rent is restored.
+    fn release_position_cut_rent(&self) -> Result<()> {
+        let Some(position) = self.position else {
+            return err!(CoreError::PositionIsRequired);
+        };
+
+        let balance = position.get_lamports();
+        let rent_exempt = Rent::get()?.minimum_balance(position.to_account_info().data_len());
+        let released = balance.saturating_sub(rent_exempt);
+
+        if released < self.refund {
+            msg!(
+                "Warn: not enough balance to pay the executor, released = {}, refund = {}",
+                released,
+                self.refund,
+            );
+        }
+
+        let refund_to_executor = released.min(self.refund);
+        let refund_to_owner = released - refund_to_executor;
+
+        if released != 0 {
+            position.sub_lamports(released)?;
+        }
+        if refund_to_owner != 0 {
+            self.owner.add_lamports(refund_to_owner)?;
+        }
+        if refund_to_executor != 0 {
+            self.executor.add_lamports(refund_to_executor)?;
+        }
+
+        let last_order_id = self.market.load()?.indexer().order_count();
+        position.load_mut()?.state.release_cut_rent(last_order_id);
+        self.sync_trade_event_state(position)
     }
 
     #[inline(never)]

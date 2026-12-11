@@ -157,7 +157,7 @@
 //! - [`execute_increase_or_swap_order_v2`]: Execute an order by keepers.
 //! - [`execute_decrease_order_v2`]: Execute a decrease order by keepers.
 //! - [`close_order_v2`]: Close an order, either by the owner or by keepers.
-//! - [`cancel_order_if_no_position`]: Cancel an order if the position does not exist.
+//! - [`cancel_order_if_no_position`]: Cancel an order that its position no longer accepts.
 //! - [`liquidate`]: Perform a liquidation by keepers.
 //! - [`auto_deleverage`]: Perform an ADL by keepers.
 //! - [`update_adl_state`]: Update the ADL state of the market.
@@ -2174,6 +2174,11 @@ pub mod gmsol_store {
     ///   `owner` and expected seeds.
     /// - The position account is neither uninitialized nor validly initialized with `store` as the
     ///   store and `owner` as the owner.
+    ///
+    /// # Note
+    /// A position whose cut rent a liquidation or auto-deleveraging released
+    /// has it restored here, paid by the `owner`. Increase orders on the
+    /// position created or updated before then cannot execute.
     pub fn prepare_position(
         ctx: Context<PreparePosition>,
         params: CreateOrderParams,
@@ -2204,6 +2209,9 @@ pub mod gmsol_store {
     /// - For increase/decrease orders:
     ///   - The [`position`](CreateOrderV2::position) is missing, not validly initialized, or not
     ///     owned by both the `owner` and `store`.
+    ///   - For increase orders, a liquidation or auto-deleveraging released the position cut
+    ///     rent and [`prepare_position`](crate::gmsol_store::prepare_position) has not
+    ///     restored it.
     ///   - The [`long_token`](CreateOrderV2::long_token) or [`short_token`](CreateOrderV2::short_token)
     ///     are missing, or do not match the those defined in the [`market`](CreateOrderV2::market).
     ///   - The [`long_token_escrow`](CreateOrderV2::long_token_escrow) or
@@ -2257,10 +2265,17 @@ pub mod gmsol_store {
     /// - The escrow accounts must be owned and recorded in the `order`.
     /// - The addresses of the ATAs must be valid.
     /// - The `order` must be cancelled or completed if the `executor` is not the owner.
-    /// - If the `executor` is the owner and the `order` is a pending market order, it must have
-    ///   expired while the store's
-    ///   [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) is not zero.
-    /// - The feature must be enabled for closing the given kind of `order`.
+    /// - If the `executor` is the owner and the `order` is pending:
+    ///   - A market order must have expired while the store's
+    ///     [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) is not zero.
+    ///   - A limit-type order must have a cancel requested with
+    ///     [`request_cancel_order`](crate::gmsol_store::request_cancel_order) while that
+    ///     delay is not zero. With a cancel requested,
+    ///     [`Store::request_change_completion_delay`](crate::states::Store::request_change_completion_delay)
+    ///     must have passed since it took effect.
+    /// - The feature must be enabled for closing the given kind of `order`, unless the owner
+    ///   completes a cancel requested with
+    ///   [`request_cancel_order`](crate::gmsol_store::request_cancel_order).
     /// - The accounts related to callback must be provided if
     ///   [`callback_authority`](CloseOrderV2::callback_authority) is provided.
     pub fn close_order_v2<'info>(
@@ -2298,22 +2313,30 @@ pub mod gmsol_store {
         SettleBuilderFee::invoke(ctx)
     }
 
-    /// Cancel order if the corresponding position does not exist.
+    /// Cancel an order that its position no longer accepts.
+    ///
+    /// The position does not exist, or, while the store's
+    /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) was
+    /// not zero, a full close of it invalidated the order: a decrease order
+    /// created before any full close, or an increase order created before a
+    /// liquidation or auto-deleveraging, or since, until
+    /// [`prepare_position`](crate::gmsol_store::prepare_position) restored the
+    /// position cut rent.
     ///
     /// # Accounts
     /// *[See the documentation for the accounts.](CancelOrderIfNoPosition)*
     ///
     /// # Errors
     /// - The [`authority`](CancelOrderIfNoPosition::authority) must be a signed ORDER_KEEPER
-    ///   in the store.
+    ///   in the store, or the owner of the `order`.
     /// - The [`store`](CancelOrderIfNoPosition::authority) must be initialized.
     /// - The [`order`](CancelOrderIfNoPosition::order) must be initialized and owned by the
     ///   `store`. It must be in the pending state.
     /// - The [`position`](CancelOrderIfNoPosition::position) must be recorded in the order.
-    ///   It must be owned by the system program (i.e., considered to be missing).
-    #[access_control(internal::Authenticate::only_order_keeper(&ctx))]
+    ///   It must be owned by the system program (i.e., considered to be missing), or be a
+    ///   position account that invalidated the `order`.
     pub fn cancel_order_if_no_position(ctx: Context<CancelOrderIfNoPosition>) -> Result<()> {
-        instructions::unchecked_cancel_order_if_no_position(ctx)
+        CancelOrderIfNoPosition::invoke(ctx)
     }
 
     /// Close an empty position account.
@@ -2326,6 +2349,12 @@ pub mod gmsol_store {
     /// - [`store`](CloseEmptyPosition::store) must be initialized.
     /// - [`position`](CloseEmptyPosition::position) must be empty and older than
     ///   [`MinPositionAgeForManualClose`](crate::states::store::AmountKey::MinPositionAgeForManualClose).
+    /// - The store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay)
+    ///   must be zero.
+    ///
+    /// # Note
+    /// The refusal while the request change delay is not zero is temporary. The
+    /// next version lifts it.
     pub fn close_empty_position(ctx: Context<CloseEmptyPosition>) -> Result<()> {
         CloseEmptyPosition::invoke(ctx)
     }
@@ -2373,7 +2402,9 @@ pub mod gmsol_store {
     ///   - The order type must support updates
     /// - The feature must be enabled in the `store` for updating the given kind of `order`.
     /// - The updated parameters must be valid for the order type.
-    /// - No cancel or update may be pending on the `order`.
+    /// - No cancel or update may be pending on the `order`, and the store's
+    ///   [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) must be zero.
+    ///   Otherwise the owner uses [`request_update_order`](crate::gmsol_store::request_update_order).
     pub fn update_order_v2(ctx: Context<UpdateOrderV2>, params: UpdateOrderParams) -> Result<()> {
         UpdateOrderV2::invoke(ctx, &params)
     }
@@ -2386,8 +2417,12 @@ pub mod gmsol_store {
     /// effective time. With prices from the effective time on, an execution
     /// with `throw_on_execution_error` set to false expires instead: the order
     /// is cancelled and the ORDER_KEEPER is paid the execution fee, as for an
-    /// expired market order. With it set to true the execution fails. A market
-    /// order is not cancelled this way: its owner can close it once it expires.
+    /// expired market order. With it set to true the execution fails. The owner
+    /// can close it with [`close_order_v2`](crate::gmsol_store::close_order_v2)
+    /// once
+    /// [`Store::request_change_completion_delay`](crate::states::Store::request_change_completion_delay)
+    /// has passed since then. A market order is not cancelled this way: its
+    /// owner can close it once it expires.
     ///
     /// # Accounts
     /// *[See the documentation for the accounts.](RequestCancelOrder)*
@@ -2398,6 +2433,8 @@ pub mod gmsol_store {
     /// - The [`order`](RequestCancelOrder::order) must belong to the `store`, be a pending
     ///   limit-type order and have no cancel or update pending.
     /// - The cancel feature must be enabled for the order.
+    /// - The store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) must
+    ///   not be zero.
     pub fn request_cancel_order(ctx: Context<RequestCancelOrder>) -> Result<()> {
         RequestCancelOrder::invoke(ctx)
     }
@@ -2431,6 +2468,8 @@ pub mod gmsol_store {
     /// - The [`order_update`](RequestUpdateOrder::order_update) must not exist yet.
     /// - The update feature must be enabled for the order.
     /// - The updated parameters must be valid for the order type.
+    /// - The store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) must
+    ///   not be zero.
     pub fn request_update_order(
         ctx: Context<RequestUpdateOrder>,
         params: UpdateOrderParams,
@@ -4854,6 +4893,24 @@ pub enum CoreError {
     /// update must be applied first.
     #[msg("the requested update of the order must be applied first")]
     OrderUpdateNotApplied,
+    /// The owner's cancel or update must be requested first and takes effect
+    /// after the delay.
+    #[msg("owner cancels and updates take effect only after the request change delay")]
+    RequestChangeDelayed,
+    /// The request change delay is zero, so the owner cancels or updates
+    /// directly instead of requesting it.
+    #[msg("owner requests are taken only while the request change delay is not zero")]
+    RequestChangeNotDelayed,
+    /// A full close of the order's position invalidated the order.
+    #[msg("a full close of the position invalidated the order")]
+    OrderInvalidatedByPosition,
+    /// The order's position exists and has not invalidated the order.
+    #[msg("the position exists and has not invalidated the order")]
+    OrderNotInvalidatedByPosition,
+    /// A liquidation or auto-deleveraging released the position cut rent,
+    /// which `prepare_position` restores.
+    #[msg("the position cut rent must be restored with `prepare_position` first")]
+    PositionCutRentReleased,
     // NOTE: New variants must be appended here to keep existing error codes stable.
 }
 

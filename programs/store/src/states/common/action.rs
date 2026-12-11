@@ -257,7 +257,8 @@ impl ActionHeader {
     ///
     /// The effective time is fixed here and nothing changes it afterwards: a
     /// pending change cannot be withdrawn or replaced, and another one cannot
-    /// be requested until it is completed. Returns the effective time.
+    /// be requested until it is completed. With no `delay` the owner changes
+    /// the order directly instead. Returns the effective time.
     pub(crate) fn request_change(
         &mut self,
         change: PendingChange,
@@ -273,6 +274,7 @@ impl ActionHeader {
             self.pending_change()? == PendingChange::None,
             CoreError::RequestChangePending
         );
+        require_neq!(delay, 0, CoreError::RequestChangeNotDelayed);
         let effective_at = clock
             .unix_timestamp
             .checked_add_unsigned(delay)
@@ -291,6 +293,12 @@ impl ActionHeader {
         require_gte!(now, effective_at, CoreError::RequestChangePending);
         self.clear_pending_change();
         Ok(effective_at)
+    }
+
+    /// Drop the pending change, if any, as the owner changes the action
+    /// directly while the request change delay is zero.
+    pub(crate) fn drop_pending_change(&mut self) {
+        self.clear_pending_change();
     }
 
     fn clear_pending_change(&mut self) {
@@ -658,6 +666,20 @@ mod tests {
             .pending_effective_at(PendingChange::Update)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn a_change_needs_a_delay() {
+        let mut header = ActionHeader::default();
+        for change in [PendingChange::Cancel, PendingChange::Update] {
+            assert_eq!(
+                header
+                    .request_change(change, 0, &request_clock())
+                    .unwrap_err(),
+                error!(CoreError::RequestChangeNotDelayed)
+            );
+        }
+        assert!(header.pending_change().unwrap() == PendingChange::None);
     }
 
     #[test]
