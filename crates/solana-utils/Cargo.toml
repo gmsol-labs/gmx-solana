@@ -32,6 +32,7 @@ client-traits = [
     "serde_json",
 ]
 http-rpc-sender = ["client-traits", "reqwest/json", "backon", "dep:web-time"]
+native-tls = ["dep:reqwest-0-11", "dep:tokio-tungstenite"]
 openssl-vendored = ["reqwest?/native-tls-vendored"]
 jito = ["client", "serde_json", "dep:serde", "reqwest/json", "dep:jito-sdk-rust", "dep:bincode"]
 
@@ -66,6 +67,10 @@ backon = { workspace = true, optional = true }
 web-time = { workspace = true, optional = true }
 jito-sdk-rust = { workspace = true, optional = true }
 bincode = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest-0-11 = { workspace = true, optional = true, features = ["default-tls"] }
+tokio-tungstenite = { workspace = true, optional = true, features = ["native-tls"] }
 
 [build-dependencies]
 cfg_aliases = { workspace = true }
