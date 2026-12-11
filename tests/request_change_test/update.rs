@@ -1,0 +1,413 @@
+//! An owner's update of a pending limit-type order takes effect at a time
+//! fixed when it is requested, and an order keeper, or anyone later, applies it.
+
+use gmsol_programs::gmsol_store::types::UpdateOrderParams;
+use gmsol_sdk::{client::ops::ExchangeOps, constants::MARKET_USD_UNIT};
+use gmsol_store::CoreError;
+use gmsol_utils::{action::ActionState, config::ActionDisabledFlag};
+
+use super::{
+    assert_core_error, assert_execution_error, request_change_deployment, setup::Deployment,
+    wait_for_clock, COLLATERAL_AMOUNT, PRICE_AFTER_CREATION_SECS, SIZE_USD, TEST_ORACLE_MAX_AGE,
+    TEST_REQUEST_CHANGE_DELAY,
+};
+
+/// How far past a change's effective time an execution meant to land after it
+/// is sent.
+const LANDING_MARGIN_SECS: i64 = 1;
+/// How long past an update's effective time the keeper applies it, so that the
+/// bounds the update sets are later than the effective time.
+const APPLY_MARGIN_SECS: i64 = 1;
+/// The trigger price an update sets on a limit increase, in USD. A long limit
+/// increase still executes at the current price with it.
+const UPDATED_LIMIT_TRIGGER_PRICE_USD: u128 = 500_000;
+/// The trigger price an update sets on a stop loss, in USD. The stop loss still
+/// does not execute.
+const UPDATED_STOP_LOSS_TRIGGER_PRICE_USD: u128 = 2;
+
+fn trigger_update(trigger_price: u128) -> UpdateOrderParams {
+    UpdateOrderParams {
+        trigger_price: Some(trigger_price),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn requesting_an_update_keeps_the_order_as_it_was() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("requesting_an_update_keeps_the_order_as_it_was");
+    let _enter = span.enter();
+
+    let (owner, market_token) = deployment.funded_owner().await?;
+    let order = deployment
+        .create_limit_increase(&owner, &market_token, false)
+        .await?;
+    let before = owner.order(&order).await?;
+    let new_trigger_price = deployment.collateral_unit_price(UPDATED_LIMIT_TRIGGER_PRICE_USD);
+
+    deployment
+        .request_update_order(
+            &owner,
+            &market_token,
+            &order,
+            trigger_update(new_trigger_price),
+        )
+        .await?
+        .send()
+        .await?;
+
+    let requested = deployment.last_update_requested(&owner, &order).await?;
+    assert_eq!(requested.order, order);
+    assert_eq!(requested.id, before.header.id);
+    assert_eq!(requested.market_token, market_token);
+    assert_eq!(requested.params.trigger_price, Some(new_trigger_price));
+    assert_eq!(
+        requested.effective_at,
+        requested
+            .requested_at
+            .saturating_add_unsigned(TEST_REQUEST_CHANGE_DELAY)
+    );
+    let update_address =
+        deployment.order_update_address(&order, &before.header.market, before.header.id);
+    assert_eq!(requested.order_update, update_address);
+    let update = deployment
+        .order_update(&owner, &update_address)
+        .await?
+        .expect("the update must be recorded");
+    assert_eq!(update.order, order);
+    assert_eq!(update.market, before.header.market);
+    assert_eq!(update.order_id, before.header.id);
+    assert_eq!(update.next_id, requested.next_id);
+    assert_eq!(update.effective_at, requested.effective_at);
+
+    let after = owner.order(&order).await?;
+    assert_eq!(after.header.id, before.header.id);
+    assert_eq!(after.header.updated_at, before.header.updated_at);
+    assert_eq!(after.params.trigger_price, before.params.trigger_price);
+    assert_eq!(after.header.pending_effective_at, requested.effective_at);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unapplied_update_blocks_prices_from_its_effective_time() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("an_unapplied_update_blocks_prices_from_its_effective_time");
+    let _enter = span.enter();
+
+    let (owner, market_token) = deployment.funded_owner().await?;
+    let new_trigger_price = deployment.collateral_unit_price(UPDATED_LIMIT_TRIGGER_PRICE_USD);
+
+    // Prices from the effective time on need the update applied first, and the
+    // refusal does not cancel the order.
+    let blocked = deployment
+        .create_limit_increase(&owner, &market_token, true)
+        .await?;
+    deployment
+        .request_update_order(
+            &owner,
+            &market_token,
+            &blocked,
+            trigger_update(new_trigger_price),
+        )
+        .await?
+        .send()
+        .await?;
+    let effective_at = owner.order(&blocked).await?.header.pending_effective_at;
+    wait_for_clock(&owner, effective_at).await?;
+    let err = deployment
+        .execute_order(&blocked, true, Some(effective_at), None, false)
+        .await
+        .expect_err("prices from the effective time on must wait for the update");
+    assert_execution_error(err, CoreError::OrderUpdateNotApplied);
+    assert!(matches!(
+        owner.order(&blocked).await?.header.action_state()?,
+        ActionState::Pending
+    ));
+
+    // Prices from before the effective time still execute the order as it was.
+    let (other_owner, _) = deployment.funded_owner().await?;
+    let executed = deployment
+        .create_limit_increase(&other_owner, &market_token, true)
+        .await?;
+    let created = other_owner.order(&executed).await?;
+    wait_for_clock(
+        &other_owner,
+        created.header.updated_at + PRICE_AFTER_CREATION_SECS,
+    )
+    .await?;
+    deployment
+        .request_update_order(
+            &other_owner,
+            &market_token,
+            &executed,
+            trigger_update(new_trigger_price),
+        )
+        .await?
+        .send()
+        .await?;
+    let effective_at = other_owner
+        .order(&executed)
+        .await?
+        .header
+        .pending_effective_at;
+    deployment
+        .execute_order(
+            &executed,
+            false,
+            None,
+            Some(effective_at + LANDING_MARGIN_SECS),
+            false,
+        )
+        .await?;
+    let completed = other_owner.order(&executed).await?;
+    assert!(matches!(
+        completed.header.action_state()?,
+        ActionState::Completed
+    ));
+    assert_eq!(completed.params.trigger_price, created.params.trigger_price);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn keeper_applies_from_the_effective_time_and_others_after_the_completion_delay(
+) -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!(
+        "keeper_applies_from_the_effective_time_and_others_after_the_completion_delay"
+    );
+    let _enter = span.enter();
+
+    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
+    let anyone = deployment.funded_client().await?;
+    let (owner, market_token) = deployment.funded_owner().await?;
+    let new_trigger_price = deployment.collateral_unit_price(UPDATED_LIMIT_TRIGGER_PRICE_USD);
+
+    let order = deployment
+        .create_limit_increase(&owner, &market_token, false)
+        .await?;
+    let order_header = owner.order(&order).await?.header;
+    deployment
+        .request_update_order(
+            &owner,
+            &market_token,
+            &order,
+            trigger_update(new_trigger_price),
+        )
+        .await?
+        .send()
+        .await?;
+    let requested = deployment.last_update_requested(&owner, &order).await?;
+
+    let err = deployment
+        .apply_order_update(&keeper, &order)
+        .await?
+        .send()
+        .await
+        .expect_err("the update must not apply before it takes effect");
+    assert_core_error(err, CoreError::RequestChangePending);
+    let err = deployment
+        .apply_order_update(&anyone, &order)
+        .await?
+        .send()
+        .await
+        .expect_err("anyone but a keeper must wait past the completion delay");
+    assert_core_error(err, CoreError::PermissionDenied);
+
+    wait_for_clock(&keeper, requested.effective_at + APPLY_MARGIN_SECS).await?;
+    deployment
+        .apply_order_update(&keeper, &order)
+        .await?
+        .send()
+        .await?;
+    let applied = owner.order(&order).await?;
+    assert_eq!(applied.params.trigger_price, new_trigger_price);
+    assert_eq!(applied.header.id, requested.next_id);
+    assert!(applied.header.updated_at >= requested.effective_at + APPLY_MARGIN_SECS);
+    assert_eq!(applied.header.pending_change, 0);
+    assert!(deployment
+        .order_update(
+            &owner,
+            &deployment.order_update_address(&order, &order_header.market, order_header.id),
+        )
+        .await?
+        .is_none());
+
+    let (other_owner, _) = deployment.funded_owner().await?;
+    let order = deployment
+        .create_limit_increase(&other_owner, &market_token, false)
+        .await?;
+    deployment
+        .request_update_order(
+            &other_owner,
+            &market_token,
+            &order,
+            trigger_update(new_trigger_price),
+        )
+        .await?
+        .send()
+        .await?;
+    let requested = deployment
+        .last_update_requested(&other_owner, &order)
+        .await?;
+    wait_for_clock(
+        &anyone,
+        requested
+            .effective_at
+            .saturating_add_unsigned(TEST_ORACLE_MAX_AGE),
+    )
+    .await?;
+    deployment
+        .apply_order_update(&anyone, &order)
+        .await?
+        .send()
+        .await?;
+    assert_eq!(
+        other_owner.order(&order).await?.params.trigger_price,
+        new_trigger_price
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_applied_update_executes_with_prices_from_after_it() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("an_applied_update_executes_with_prices_from_after_it");
+    let _enter = span.enter();
+
+    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
+    let (owner, market_token) = deployment.funded_owner().await?;
+    let new_trigger_price = deployment.collateral_unit_price(UPDATED_LIMIT_TRIGGER_PRICE_USD);
+
+    let order = deployment
+        .create_limit_increase(&owner, &market_token, true)
+        .await?;
+    deployment
+        .request_update_order(
+            &owner,
+            &market_token,
+            &order,
+            trigger_update(new_trigger_price),
+        )
+        .await?
+        .send()
+        .await?;
+    let effective_at = owner.order(&order).await?.header.pending_effective_at;
+    wait_for_clock(&keeper, effective_at).await?;
+    deployment
+        .apply_order_update(&keeper, &order)
+        .await?
+        .send()
+        .await?;
+    let applied_at = owner.order(&order).await?.header.updated_at;
+
+    deployment
+        .execute_order(&order, false, Some(applied_at), None, false)
+        .await?;
+    let executed = owner.order(&order).await?;
+    assert!(matches!(
+        executed.header.action_state()?,
+        ActionState::Completed
+    ));
+    assert_eq!(executed.params.trigger_price, new_trigger_price);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn market_orders_cannot_request_an_update() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("market_orders_cannot_request_an_update");
+    let _enter = span.enter();
+
+    let (owner, market_token) = deployment.funded_owner().await?;
+    let (rpc, order) = owner
+        .market_increase(
+            &deployment.store,
+            &market_token,
+            true,
+            COLLATERAL_AMOUNT,
+            true,
+            SIZE_USD * MARKET_USD_UNIT,
+        )
+        .build_with_address()
+        .await?;
+    rpc.send().await?;
+
+    let err = deployment
+        .request_update_order(
+            &owner,
+            &market_token,
+            &order,
+            trigger_update(deployment.collateral_unit_price(UPDATED_LIMIT_TRIGGER_PRICE_USD)),
+        )
+        .await?
+        .send()
+        .await
+        .expect_err("a market order must not take an update request");
+    assert_core_error(err, CoreError::OrderKindNotAllowed);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn disabled_update_flag_blocks_the_request_not_the_apply() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("disabled_update_flag_blocks_the_request_not_the_apply");
+    let _enter = span.enter();
+
+    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
+    let new_trigger_price = deployment.collateral_unit_price(UPDATED_STOP_LOSS_TRIGGER_PRICE_USD);
+
+    let (owner, market_token) = deployment.funded_owner().await?;
+    let requested = deployment.create_stop_loss(&owner, &market_token).await?;
+    deployment
+        .request_update_order(
+            &owner,
+            &market_token,
+            &requested,
+            trigger_update(new_trigger_price),
+        )
+        .await?
+        .send()
+        .await?;
+    let effective_at = owner.order(&requested).await?.header.pending_effective_at;
+
+    let (other_owner, _) = deployment.funded_owner().await?;
+    let refused = deployment
+        .create_stop_loss(&other_owner, &market_token)
+        .await?;
+
+    deployment
+        .with_stop_loss_decrease_flag_disabled(ActionDisabledFlag::Update, async {
+            let err = deployment
+                .request_update_order(
+                    &other_owner,
+                    &market_token,
+                    &refused,
+                    trigger_update(new_trigger_price),
+                )
+                .await?
+                .send()
+                .await
+                .expect_err("a disabled Update flag must block the request");
+            assert_core_error(err, CoreError::FeatureDisabled);
+
+            wait_for_clock(&keeper, effective_at).await?;
+            deployment
+                .apply_order_update(&keeper, &requested)
+                .await?
+                .send()
+                .await?;
+            Ok(())
+        })
+        .await?;
+    assert_eq!(
+        owner.order(&requested).await?.params.trigger_price,
+        new_trigger_price
+    );
+
+    Ok(())
+}

@@ -10,7 +10,7 @@ use gmsol_utils::InitSpace;
 use crate::states::{
     common::action::{Action, ActionState},
     order::OrderKind,
-    Order,
+    Order, UpdateOrderParams,
 };
 
 use super::Event;
@@ -404,3 +404,40 @@ impl InitSpace for OrderCancelRequested {
 }
 
 impl Event for OrderCancelRequested {}
+
+/// An event indicating that the owner requested an update of a pending
+/// limit-type order.
+///
+/// The update takes effect at `effective_at`, and an [`OrderUpdated`] event is
+/// emitted when it is applied.
+#[event]
+#[cfg_attr(feature = "debug", derive(Debug))]
+#[derive(Clone, InitSpace)]
+pub struct OrderUpdateRequested {
+    /// Store.
+    pub store: Pubkey,
+    /// Order.
+    pub order: Pubkey,
+    /// Order ID.
+    pub id: u64,
+    /// Market token.
+    pub market_token: Pubkey,
+    /// Owner.
+    pub owner: Pubkey,
+    /// The account holding the requested update.
+    pub order_update: Pubkey,
+    /// The id the order gets when the update is applied.
+    pub next_id: u64,
+    /// The requested parameters.
+    pub params: UpdateOrderParams,
+    /// The time the update was requested.
+    pub requested_at: i64,
+    /// The time the update takes effect.
+    pub effective_at: i64,
+}
+
+impl InitSpace for OrderUpdateRequested {
+    const INIT_SPACE: usize = <Self as Space>::INIT_SPACE;
+}
+
+impl Event for OrderUpdateRequested {}

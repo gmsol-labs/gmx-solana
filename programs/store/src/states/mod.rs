@@ -28,6 +28,9 @@ pub mod withdrawal;
 /// Order.
 pub mod order;
 
+/// Order update requested by the owner.
+pub mod order_update;
+
 /// Position.
 pub mod position;
 
@@ -56,6 +59,7 @@ pub use market::{
 };
 pub use oracle::*;
 pub use order::{Order, OrderActionParams, UpdateOrderParams};
+pub use order_update::OrderUpdate;
 pub use position::Position;
 pub use roles::*;
 pub use shift::*;

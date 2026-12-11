@@ -282,6 +282,17 @@ impl ActionHeader {
         Ok(effective_at)
     }
 
+    /// Take the pending `change`, which must have taken effect at `now`.
+    /// Returns its effective time.
+    pub(crate) fn take_change(&mut self, change: PendingChange, now: i64) -> Result<i64> {
+        let effective_at = self
+            .pending_effective_at(change)?
+            .ok_or_else(|| error!(CoreError::PreconditionsAreNotMet))?;
+        require_gte!(now, effective_at, CoreError::RequestChangePending);
+        self.clear_pending_change();
+        Ok(effective_at)
+    }
+
     fn clear_pending_change(&mut self) {
         self.pending_change = PendingChange::None.into();
         self.pending_effective_at = 0;
@@ -679,5 +690,36 @@ mod tests {
                 .unwrap_err(),
             error!(CoreError::PreconditionsAreNotMet)
         );
+    }
+
+    #[test]
+    fn a_change_is_taken_only_from_its_fixed_time() {
+        let mut header = ActionHeader::default();
+        let effective_at = header
+            .request_change(PendingChange::Update, DELAY, &request_clock())
+            .unwrap();
+
+        assert_eq!(
+            header
+                .take_change(PendingChange::Update, effective_at - 1)
+                .unwrap_err(),
+            error!(CoreError::RequestChangePending)
+        );
+        assert_eq!(
+            header
+                .take_change(PendingChange::Cancel, effective_at)
+                .unwrap_err(),
+            error!(CoreError::PreconditionsAreNotMet)
+        );
+        assert!(header.pending_change().unwrap() == PendingChange::Update);
+
+        assert_eq!(
+            header
+                .take_change(PendingChange::Update, effective_at)
+                .unwrap(),
+            effective_at
+        );
+        assert!(header.pending_change().unwrap() == PendingChange::None);
+        assert!(header.action_state().unwrap().is_pending());
     }
 }

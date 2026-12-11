@@ -3,6 +3,9 @@ use anchor_lang::prelude::*;
 /// Max number of order flags.
 pub const MAX_ORDER_FLAGS: usize = 8;
 
+/// Max number of order update flags.
+pub const MAX_ORDER_UPDATE_FLAGS: usize = 8;
+
 /// Order Kind.
 #[derive(
     AnchorSerialize,
@@ -212,6 +215,24 @@ pub enum OrderFlag {
     /// Whether to keep position account when empty.
     ShouldKeepPositionAccount,
     // CHECK: should have no more than `MAX_ORDER_FLAGS` of flags.
+}
+
+/// Order Update Flags: which of the parameters an order update sets.
+#[repr(u8)]
+#[non_exhaustive]
+#[derive(num_enum::IntoPrimitive, num_enum::TryFromPrimitive)]
+pub enum OrderUpdateFlag {
+    /// The size delta value is set.
+    SizeDeltaValue,
+    /// The acceptable price is set.
+    AcceptablePrice,
+    /// The trigger price is set.
+    TriggerPrice,
+    /// The min output is set.
+    MinOutput,
+    /// The valid-from timestamp is set.
+    ValidFromTs,
+    // CHECK: should have no more than `MAX_ORDER_UPDATE_FLAGS` of flags.
 }
 
 #[cfg(test)]

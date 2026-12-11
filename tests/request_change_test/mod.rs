@@ -10,6 +10,7 @@ pub mod setup;
 mod builder_fee;
 mod cancel;
 mod expiry;
+mod update;
 
 use std::{
     future::Future,
@@ -20,13 +21,16 @@ use std::{
 use eyre::OptionExt;
 use futures_util::FutureExt;
 use gmsol_programs::gmsol_store::{
+    accounts::OrderUpdate,
     client::{accounts, args},
-    events::OrderCancelRequested,
+    events::{OrderCancelRequested, OrderUpdateRequested},
+    types::UpdateOrderParams,
 };
 use gmsol_sdk::{
     client::ops::{ConfigOps, ExchangeOps, UserOps},
     constants::MARKET_USD_UNIT,
     decode::gmsol::programs::GMSOLCPIEvent,
+    utils::zero_copy::ZeroCopy,
     Client,
 };
 use gmsol_solana_utils::{
@@ -38,7 +42,7 @@ use gmsol_utils::{
     action::ActionState,
     config::{ActionDisabledFlag, AmountKey, DomainDisabledFlag},
 };
-use solana_sdk::{commitment_config::CommitmentConfig, pubkey::Pubkey};
+use solana_sdk::{commitment_config::CommitmentConfig, pubkey::Pubkey, system_program};
 use tokio::sync::{Mutex, OnceCell};
 
 use setup::{current_deployment, CurrentOrderTimestamp, Deployment, Guard};
@@ -77,8 +81,10 @@ pub(crate) const COLLATERAL_TOKEN: &str = "fBTC";
 pub(crate) const COLLATERAL_AMOUNT: u64 = 100_000;
 /// The position size of the tests' orders, in USD.
 pub(crate) const SIZE_USD: u128 = 5_000;
-const LONG_TOKEN_LIQUIDITY: u64 = 1_000_019;
-const SHORT_TOKEN_LIQUIDITY: u64 = 6_000_000_000_019;
+/// The liquidity added once to [`MARKET`], enough reserve for every position
+/// the set opens.
+const LONG_TOKEN_LIQUIDITY: u64 = 10_000_019;
+const SHORT_TOKEN_LIQUIDITY: u64 = 60_000_000_000_019;
 
 /// The trigger price, in USD, of the tests' limit increases: a long one
 /// executes at the current price, and a short one does not.
@@ -115,6 +121,9 @@ pub(crate) fn assert_execution_error(err: eyre::Report, expected: CoreError) {
         "unexpected error: {err:?}"
     );
 }
+
+/// The seed of the `OrderUpdate` account.
+const ORDER_UPDATE_SEED: &[u8] = b"order_update";
 
 /// Wait until the validator clock reaches `timestamp`.
 pub(crate) async fn wait_for_clock(client: &Client<SignerRef>, timestamp: i64) -> eyre::Result<()> {
@@ -173,7 +182,7 @@ impl Deployment {
         Ok(self.get_ata_amount(&token, owner).await?.unwrap_or(0))
     }
 
-    fn collateral_unit_price(&self, price_usd: u128) -> u128 {
+    pub(crate) fn collateral_unit_price(&self, price_usd: u128) -> u128 {
         let decimals = self
             .token(COLLATERAL_TOKEN)
             .expect("must exist")
@@ -324,6 +333,106 @@ impl Deployment {
                 _ => None,
             })
             .ok_or_eyre("no `OrderCancelRequested` event was emitted")
+    }
+
+    /// The address of the `OrderUpdate` requested for `order` on `market` while
+    /// it had `order_id`.
+    pub(crate) fn order_update_address(
+        &self,
+        order: &Pubkey,
+        market: &Pubkey,
+        order_id: u64,
+    ) -> Pubkey {
+        Pubkey::find_program_address(
+            &[
+                ORDER_UPDATE_SEED,
+                order.as_ref(),
+                market.as_ref(),
+                &order_id.to_le_bytes(),
+            ],
+            &gmsol_store::ID,
+        )
+        .0
+    }
+
+    /// Read the `OrderUpdate` at `address`, if it exists.
+    pub(crate) async fn order_update(
+        &self,
+        client: &Client<SignerRef>,
+        address: &Pubkey,
+    ) -> eyre::Result<Option<OrderUpdate>> {
+        Ok(client
+            .account::<ZeroCopy<OrderUpdate>>(address)
+            .await?
+            .map(|update| update.0))
+    }
+
+    /// Build `request_update_order` for `order` with `params`, signed by `owner`.
+    pub(crate) async fn request_update_order<'a>(
+        &self,
+        owner: &'a Client<SignerRef>,
+        market_token: &Pubkey,
+        order: &Pubkey,
+        params: UpdateOrderParams,
+    ) -> eyre::Result<TransactionBuilder<'a, SignerRef>> {
+        let order_id = owner.order(order).await?.header.id;
+        let market = owner.find_market_address(&self.store, market_token);
+        Ok(owner
+            .store_transaction()
+            .anchor_args(args::RequestUpdateOrder { params })
+            .anchor_accounts(accounts::RequestUpdateOrder {
+                owner: owner.payer(),
+                store: self.store,
+                market,
+                order: *order,
+                order_update: self.order_update_address(order, &market, order_id),
+                system_program: system_program::ID,
+                event_authority: owner.store_event_authority(),
+                program: *owner.store_program_id(),
+            }))
+    }
+
+    /// Build `apply_order_update` for `order`, signed by `authority`.
+    pub(crate) async fn apply_order_update<'a>(
+        &self,
+        authority: &'a Client<SignerRef>,
+        order: &Pubkey,
+    ) -> eyre::Result<TransactionBuilder<'a, SignerRef>> {
+        let header = authority.order(order).await?.header;
+        Ok(authority
+            .store_transaction()
+            .anchor_args(args::ApplyOrderUpdate {})
+            .anchor_accounts(accounts::ApplyOrderUpdate {
+                authority: authority.payer(),
+                store: self.store,
+                owner: header.owner,
+                order: *order,
+                order_update: self.order_update_address(order, &header.market, header.id),
+                callback_authority: None,
+                callback_program: None,
+                callback_shared_data_account: None,
+                callback_partitioned_data_account: None,
+                event_authority: authority.store_event_authority(),
+                program: *authority.store_program_id(),
+            }))
+    }
+
+    /// Read the [`OrderUpdateRequested`] event of `order`'s last transaction.
+    pub(crate) async fn last_update_requested(
+        &self,
+        client: &Client<SignerRef>,
+        order: &Pubkey,
+    ) -> eyre::Result<OrderUpdateRequested> {
+        let slot = client.get_slot(None).await?;
+        client
+            .last_order_events(order, slot, CommitmentConfig::confirmed())
+            .await?
+            .into_iter()
+            .find_map(|event| match event {
+                GMSOLCPIEvent::OrderUpdateRequested(event) => Some(event),
+                _ => None,
+            })
+            .ok_or_eyre("no `OrderUpdateRequested` event was emitted")
     }
 
     /// Run `fut` with `action` disabled for StopLossDecrease orders, and
