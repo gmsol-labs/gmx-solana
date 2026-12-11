@@ -409,7 +409,8 @@ impl Event for OrderCancelRequested {}
 /// limit-type order.
 ///
 /// The update takes effect at `effective_at`, and an [`OrderUpdated`] event is
-/// emitted when it is applied.
+/// emitted when it is applied, or an [`OrderUpdateClosed`] event when it is
+/// closed without being applied.
 #[event]
 #[cfg_attr(feature = "debug", derive(Debug))]
 #[derive(Clone, InitSpace)]
@@ -441,3 +442,25 @@ impl InitSpace for OrderUpdateRequested {
 }
 
 impl Event for OrderUpdateRequested {}
+
+/// An event indicating that an update its order no longer waits for was closed
+/// without being applied.
+#[event]
+#[cfg_attr(feature = "debug", derive(Debug))]
+#[derive(Clone, InitSpace)]
+pub struct OrderUpdateClosed {
+    /// Store.
+    pub store: Pubkey,
+    /// Order.
+    pub order: Pubkey,
+    /// Owner.
+    pub owner: Pubkey,
+    /// The closed update account.
+    pub order_update: Pubkey,
+}
+
+impl InitSpace for OrderUpdateClosed {
+    const INIT_SPACE: usize = <Self as Space>::INIT_SPACE;
+}
+
+impl Event for OrderUpdateClosed {}

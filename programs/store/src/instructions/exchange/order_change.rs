@@ -1,4 +1,4 @@
-use anchor_lang::prelude::*;
+use anchor_lang::{prelude::*, Discriminator};
 use gmsol_callback::{
     interface::{ActionKind, CallbackInterface},
     CALLBACK_AUTHORITY_SEED,
@@ -6,7 +6,9 @@ use gmsol_callback::{
 use gmsol_utils::{action::ActionCallbackKind, InitSpace};
 
 use crate::{
-    events::{EventEmitter, OrderCancelRequested, OrderUpdateRequested, OrderUpdated},
+    events::{
+        EventEmitter, OrderCancelRequested, OrderUpdateClosed, OrderUpdateRequested, OrderUpdated,
+    },
     ops::execution_fee::{PayExecutionFeeOperation, TransferExecutionFeeOperation},
     states::{
         callback::CallbackAuthority,
@@ -328,6 +330,75 @@ impl ApplyOrderUpdate<'_> {
                 msg!("[Callback] unsupported callback kind: {}", kind);
             }
         }
+        Ok(())
+    }
+}
+
+/// The accounts definition for [`close_order_update`](crate::gmsol_store::close_order_update).
+#[event_cpi]
+#[derive(Accounts)]
+pub struct CloseOrderUpdate<'info> {
+    /// The owner of the order, receiving the rent and the deposit of the
+    /// update account.
+    /// CHECK: checked against the update account.
+    #[account(mut)]
+    pub owner: UncheckedAccount<'info>,
+    /// The order the update was requested for. It may have been closed.
+    /// CHECK: checked against the update account, and read only while it is
+    /// an order.
+    pub order: UncheckedAccount<'info>,
+    /// The update to close.
+    #[account(
+        mut,
+        close = owner,
+        has_one = order,
+        has_one = owner,
+        seeds = [
+            OrderUpdate::SEED,
+            order.key().as_ref(),
+            order_update.load()?.market.as_ref(),
+            &order_update.load()?.order_id.to_le_bytes(),
+        ],
+        bump = order_update.load()?.bump,
+    )]
+    pub order_update: AccountLoader<'info, OrderUpdate>,
+}
+
+impl CloseOrderUpdate<'_> {
+    pub(crate) fn invoke(ctx: Context<Self>) -> Result<()> {
+        let (store, order_id, market) = {
+            let update = ctx.accounts.order_update.load()?;
+            (update.store, update.order_id, update.market)
+        };
+        // The order the update was requested for keeps it while the update is
+        // pending.
+        let order = ctx.accounts.order.to_account_info();
+        if *order.owner == crate::ID {
+            let data = order.try_borrow_data()?;
+            if data.get(..Order::DISCRIMINATOR.len()) == Some(Order::DISCRIMINATOR) {
+                let start = Order::DISCRIMINATOR.len();
+                let bytes = data
+                    .get(start..start + std::mem::size_of::<Order>())
+                    .ok_or_else(|| error!(CoreError::Internal))?;
+                let order: &Order =
+                    bytemuck::try_from_bytes(bytes).map_err(|_| error!(CoreError::Internal))?;
+                let is_waiting = order.header.id == order_id
+                    && order.header.market == market
+                    && order
+                        .header
+                        .pending_effective_at(PendingChange::Update)?
+                        .is_some();
+                require!(!is_waiting, CoreError::RequestChangePending);
+            }
+        }
+        EventEmitter::new(&ctx.accounts.event_authority, ctx.bumps.event_authority).emit_cpi(
+            &OrderUpdateClosed {
+                store,
+                order: ctx.accounts.order.key(),
+                owner: ctx.accounts.owner.key(),
+                order_update: ctx.accounts.order_update.key(),
+            },
+        )?;
         Ok(())
     }
 }

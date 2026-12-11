@@ -1,14 +1,14 @@
 //! An owner's update of a pending limit-type order takes effect at a time
 //! fixed when it is requested, and an order keeper, or anyone later, applies it.
 
-use gmsol_programs::gmsol_store::types::UpdateOrderParams;
+use gmsol_programs::{anchor_lang::error::ErrorCode, gmsol_store::types::UpdateOrderParams};
 use gmsol_sdk::{client::ops::ExchangeOps, constants::MARKET_USD_UNIT};
 use gmsol_store::CoreError;
 use gmsol_utils::{action::ActionState, config::ActionDisabledFlag};
 
 use super::{
     assert_core_error, assert_execution_error, request_change_deployment, setup::Deployment,
-    transaction_fee, wait_for_clock, COLLATERAL_AMOUNT, EXECUTION_FEE_LAMPORTS,
+    transaction_fee, wait_for_clock, COLLATERAL_AMOUNT, COLLATERAL_TOKEN, EXECUTION_FEE_LAMPORTS,
     PRICE_AFTER_CREATION_SECS, SIZE_USD, TEST_ORACLE_MAX_AGE, TEST_REQUEST_CHANGE_DELAY,
 };
 
@@ -545,6 +545,231 @@ async fn others_apply_unpaid() -> eyre::Result<()> {
         anyone.rpc().get_balance(&owner.payer()).await?,
         owner_lamports + update_lamports
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn close_order_update_waits_for_a_pending_update() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("close_order_update_waits_for_a_pending_update");
+    let _enter = span.enter();
+
+    let anyone = deployment.funded_client().await?;
+    let (owner, order, update, _) = requested_update(deployment).await?;
+
+    let err = deployment
+        .close_order_update(&anyone, &owner.payer(), &order, &update)
+        .send()
+        .await
+        .expect_err("the order still waits for the update");
+    assert_core_error(err, CoreError::RequestChangePending);
+    assert!(deployment.order_update(&owner, &update).await?.is_some());
+
+    Ok(())
+}
+
+/// Request an update of a new long limit increase, at the address of `nonce`
+/// if one is given, and execute the order with prices from before the update
+/// takes effect, which leaves the update over. Returns the owner, the market
+/// token, the executed order and its `OrderUpdate`.
+async fn leftover_update(
+    deployment: &Deployment,
+    nonce: Option<[u8; 32]>,
+) -> eyre::Result<(
+    gmsol_sdk::Client<gmsol_solana_utils::signer::SignerRef>,
+    solana_sdk::pubkey::Pubkey,
+    solana_sdk::pubkey::Pubkey,
+    solana_sdk::pubkey::Pubkey,
+)> {
+    let (owner, market_token) = deployment.funded_owner().await?;
+    let order = deployment
+        .create_limit_increase_at(&owner, &market_token, true, nonce)
+        .await?;
+    let created = owner.order(&order).await?.header;
+    wait_for_clock(&owner, created.updated_at + PRICE_AFTER_CREATION_SECS).await?;
+    deployment
+        .request_update_order(
+            &owner,
+            &market_token,
+            &order,
+            trigger_update(deployment.collateral_unit_price(UPDATED_LIMIT_TRIGGER_PRICE_USD)),
+        )
+        .await?
+        .send()
+        .await?;
+    let effective_at = owner.order(&order).await?.header.pending_effective_at;
+    deployment
+        .execute_order(
+            &order,
+            false,
+            None,
+            Some(effective_at + LANDING_MARGIN_SECS),
+            false,
+        )
+        .await?;
+    let executed = owner.order(&order).await?;
+    assert!(matches!(
+        executed.header.action_state()?,
+        ActionState::Completed
+    ));
+    Ok((
+        owner,
+        market_token,
+        order,
+        deployment.order_update_address(&order, &created.market, created.id),
+    ))
+}
+
+#[tokio::test]
+async fn leftover_update_after_execution_is_closable_by_anyone() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("leftover_update_after_execution_is_closable_by_anyone");
+    let _enter = span.enter();
+
+    let anyone = deployment.funded_client().await?;
+    let (owner, _, order, update) = leftover_update(deployment, None).await?;
+    let update_lamports = anyone.rpc().get_balance(&update).await?;
+    let owner_lamports = anyone.rpc().get_balance(&owner.payer()).await?;
+
+    deployment
+        .close_order_update(&anyone, &owner.payer(), &order, &update)
+        .send()
+        .await?;
+    assert!(deployment.order_update(&owner, &update).await?.is_none());
+    let closed = deployment.last_update_closed(&anyone, &order).await?;
+    assert_eq!(closed.order, order);
+    assert_eq!(closed.owner, owner.payer());
+    assert_eq!(closed.order_update, update);
+    assert_eq!(
+        anyone.rpc().get_balance(&owner.payer()).await?,
+        owner_lamports + update_lamports
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn leftover_update_after_the_order_is_closed_is_closable() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("leftover_update_after_the_order_is_closed_is_closable");
+    let _enter = span.enter();
+
+    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
+    let (owner, _, order, update) = leftover_update(deployment, None).await?;
+    keeper.close_order(&order)?.build().await?.send().await?;
+    assert!(keeper
+        .order_with_config(&order, Default::default())
+        .await?
+        .into_value()
+        .is_none());
+
+    deployment
+        .close_order_update(&keeper, &owner.payer(), &order, &update)
+        .send()
+        .await?;
+    assert!(deployment.order_update(&owner, &update).await?.is_none());
+    assert_eq!(
+        deployment
+            .last_update_closed(&keeper, &order)
+            .await?
+            .order_update,
+        update
+    );
+
+    Ok(())
+}
+
+/// The nonce an order is created at again in a test, after its first order is
+/// closed.
+const REUSED_NONCE: [u8; 32] = [1; 32];
+
+#[tokio::test]
+async fn close_order_update_refuses_another_owner_or_order() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("close_order_update_refuses_another_owner_or_order");
+    let _enter = span.enter();
+
+    let anyone = deployment.funded_client().await?;
+    let (owner, market_token, order, update) = leftover_update(deployment, None).await?;
+
+    let err = deployment
+        .close_order_update(&anyone, &anyone.payer(), &order, &update)
+        .send()
+        .await
+        .expect_err("the update must be closed to the recorded owner");
+    assert_eq!(
+        gmsol_sdk::Error::from(err).anchor_error_code(),
+        Some(ErrorCode::ConstraintHasOne.into())
+    );
+
+    let (other_owner, _) = deployment.funded_owner().await?;
+    let other_order = deployment
+        .create_limit_increase(&other_owner, &market_token, false)
+        .await?;
+    let err = deployment
+        .close_order_update(&anyone, &owner.payer(), &other_order, &update)
+        .send()
+        .await
+        .expect_err("the update must be closed with the order it was requested for");
+    assert_eq!(
+        gmsol_sdk::Error::from(err).anchor_error_code(),
+        Some(ErrorCode::ConstraintSeeds.into())
+    );
+    assert!(deployment.order_update(&owner, &update).await?.is_some());
+
+    deployment
+        .close_order_update(&anyone, &owner.payer(), &order, &update)
+        .send()
+        .await?;
+    assert!(deployment.order_update(&owner, &update).await?.is_none());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn leftover_update_is_closable_once_its_order_address_is_reused() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("leftover_update_is_closable_once_its_order_address_is_reused");
+    let _enter = span.enter();
+
+    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
+    let (owner, market_token, order, update) =
+        leftover_update(deployment, Some(REUSED_NONCE)).await?;
+    keeper.close_order(&order)?.build().await?.send().await?;
+
+    // The order created again at the address has another id, and waits for an
+    // update of its own. The executed order used up the owner's collateral.
+    deployment
+        .mint_or_transfer_to(COLLATERAL_TOKEN, &owner.payer(), COLLATERAL_AMOUNT)
+        .await?;
+    let reused = deployment
+        .create_limit_increase_at(&owner, &market_token, false, Some(REUSED_NONCE))
+        .await?;
+    assert_eq!(reused, order);
+    deployment
+        .request_update_order(
+            &owner,
+            &market_token,
+            &reused,
+            trigger_update(deployment.collateral_unit_price(UPDATED_LIMIT_TRIGGER_PRICE_USD)),
+        )
+        .await?
+        .send()
+        .await?;
+    let header = owner.order(&reused).await?.header;
+    let own_update = deployment.order_update_address(&reused, &header.market, header.id);
+    assert_ne!(own_update, update);
+
+    deployment
+        .close_order_update(&keeper, &owner.payer(), &order, &update)
+        .send()
+        .await?;
+    assert!(deployment.order_update(&owner, &update).await?.is_none());
+    assert!(deployment
+        .order_update(&owner, &own_update)
+        .await?
+        .is_some());
 
     Ok(())
 }

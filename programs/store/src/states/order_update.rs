@@ -10,7 +10,9 @@ gmsol_utils::flags!(OrderUpdateFlag, MAX_ORDER_UPDATE_FLAGS, u8);
 /// Its address is derived from the order's address, its market and the order's
 /// id at the request, so it belongs to that order only. Created by [`request_update_order`](crate::gmsol_store::request_update_order).
 /// Closed, with its rent and the rest of its deposit returned to the owner, by
-/// [`apply_order_update`](crate::gmsol_store::apply_order_update).
+/// [`apply_order_update`](crate::gmsol_store::apply_order_update), or by
+/// [`close_order_update`](crate::gmsol_store::close_order_update) once the
+/// order no longer waits for it.
 #[account(zero_copy)]
 #[cfg_attr(feature = "debug", derive(derive_more::Debug))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
