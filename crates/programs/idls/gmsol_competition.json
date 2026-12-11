@@ -1134,11 +1134,32 @@
             "type": "u128"
           },
           {
+            "name": "invalidated_increase_order_id",
+            "type": "u64"
+          },
+          {
+            "name": "invalidated_decrease_order_id",
+            "type": "u64"
+          },
+          {
+            "name": "flags",
+            "type": "u8"
+          },
+          {
+            "name": "padding_0",
+            "type": {
+              "array": [
+                "u8",
+                15
+              ]
+            }
+          },
+          {
             "name": "reserved",
             "type": {
               "array": [
                 "u8",
-                128
+                96
               ]
             }
           }
