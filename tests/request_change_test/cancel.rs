@@ -232,7 +232,7 @@ async fn execution_priced_from_the_cancel_expires() -> eyre::Result<()> {
         "the keeper must have been paid the execution fee"
     );
 
-    keeper.close_order(&order)?.build().await?.send().await?;
+    owner.close_order(&order)?.build().await?.send().await?;
     assert_eq!(
         deployment.collateral_balance(&owner.payer()).await?,
         balance_before

@@ -9,7 +9,9 @@ pub mod setup;
 
 mod builder_fee;
 mod cancel;
+mod direct_paths;
 mod expiry;
+mod position;
 mod update;
 
 use std::{
@@ -47,7 +49,7 @@ use solana_client::rpc_config::RpcTransactionConfig;
 use solana_sdk::{
     commitment_config::CommitmentConfig, pubkey::Pubkey, signature::Signature, system_program,
 };
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::{Mutex, OnceCell, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use setup::{current_deployment, CurrentOrderTimestamp, Deployment, Guard};
 
@@ -107,6 +109,10 @@ pub(crate) const EXECUTION_FEE_LAMPORTS: u64 = 5_000;
 /// Serializes the tests that toggle a StopLossDecrease feature flag.
 static STOP_LOSS_DECREASE_FLAG_LOCK: Mutex<()> = Mutex::const_new(());
 
+/// Held shared by every test of the set for its whole run, and exclusively by
+/// a test that changes the store amounts.
+static STORE_AMOUNTS_LOCK: RwLock<()> = RwLock::const_new(());
+
 /// Assert that a transaction failed with `expected`.
 pub(crate) fn assert_core_error(err: gmsol_solana_utils::Error, expected: CoreError) {
     assert_eq!(
@@ -160,21 +166,51 @@ pub(crate) async fn transaction_fee(
         .fee)
 }
 
+/// Keeps a test's accounts in use, and holds `L`, a guard of
+/// [`STORE_AMOUNTS_LOCK`].
+pub(crate) struct SetGuard<L> {
+    _accounts: Guard,
+    _amounts: L,
+}
+
 /// Get the deployment of this set, with its store amounts in place, and the
-/// guard that keeps its accounts in use.
+/// guard that keeps its accounts in use and its store amounts unchanged.
 ///
-/// Tests in this set get the deployment only through this function. The guard
-/// is taken before the amounts are inserted, so that `teardown` cannot refund
-/// the users in between.
-pub(crate) async fn request_change_deployment() -> eyre::Result<(&'static Deployment, Guard)> {
+/// Tests in this set get the deployment only through this function or
+/// [`request_change_deployment_alone`]. The accounts are taken in use before
+/// the lock and the amounts, so that `teardown` cannot refund the users while
+/// a test waits for the lock or the amounts are inserted.
+pub(crate) async fn request_change_deployment(
+) -> eyre::Result<(&'static Deployment, SetGuard<RwLockReadGuard<'static, ()>>)> {
+    configured_deployment(STORE_AMOUNTS_LOCK.read()).await
+}
+
+/// Get the deployment like [`request_change_deployment`], with no other test of
+/// the set running until the guard drops. For tests that change the store
+/// amounts.
+pub(crate) async fn request_change_deployment_alone(
+) -> eyre::Result<(&'static Deployment, SetGuard<RwLockWriteGuard<'static, ()>>)> {
+    configured_deployment(STORE_AMOUNTS_LOCK.write()).await
+}
+
+async fn configured_deployment<L>(
+    lock: impl Future<Output = L>,
+) -> eyre::Result<(&'static Deployment, SetGuard<L>)> {
     static CONFIGURED: OnceCell<()> = OnceCell::const_new();
 
     let deployment = current_deployment().await?;
-    let guard = deployment.use_accounts().await?;
+    let accounts = deployment.use_accounts().await?;
+    let amounts = lock.await;
     CONFIGURED
         .get_or_try_init(|| deployment.insert_store_amounts(&STORE_AMOUNTS))
         .await?;
-    Ok((deployment, guard))
+    Ok((
+        deployment,
+        SetGuard {
+            _accounts: accounts,
+            _amounts: amounts,
+        },
+    ))
 }
 
 impl Deployment {
@@ -268,9 +304,9 @@ impl Deployment {
         Ok(order)
     }
 
-    /// Open a long position of `owner` with [`COLLATERAL_AMOUNT`], and create a
-    /// StopLossDecrease on it that does not execute.
-    pub(crate) async fn create_stop_loss(
+    /// Open a long position of `owner` with [`COLLATERAL_AMOUNT`]. Returns the
+    /// position.
+    pub(crate) async fn open_position(
         &self,
         owner: &Client<SignerRef>,
         market_token: &Pubkey,
@@ -288,8 +324,20 @@ impl Deployment {
             .await?;
         rpc.send().await?;
         let created_at = owner.order(&increase).await?.header.updated_at;
+        let position = owner.order(&increase).await?.params.position;
         self.execute_order(&increase, false, Some(created_at), None, true)
             .await?;
+        Ok(position)
+    }
+
+    /// Open a long position of `owner` with [`COLLATERAL_AMOUNT`], and create a
+    /// StopLossDecrease on it that does not execute.
+    pub(crate) async fn create_stop_loss(
+        &self,
+        owner: &Client<SignerRef>,
+        market_token: &Pubkey,
+    ) -> eyre::Result<Pubkey> {
+        self.open_position(owner, market_token).await?;
 
         let (rpc, order) = owner
             .stop_loss(
@@ -528,6 +576,14 @@ impl Deployment {
             .ok_or_eyre("no `OrderUpdateClosed` event was emitted")
     }
 
+    /// Hold the lock of the StopLossDecrease feature flags, so that a request
+    /// on a StopLossDecrease does not meet another test's disabled flag.
+    pub(crate) async fn lock_stop_loss_decrease_flags(
+        &self,
+    ) -> tokio::sync::MutexGuard<'static, ()> {
+        STOP_LOSS_DECREASE_FLAG_LOCK.lock().await
+    }
+
     /// Run `fut` with `action` disabled for StopLossDecrease orders, and
     /// enable it again however `fut` ends.
     pub(crate) async fn with_stop_loss_decrease_flag_disabled<Fut, T>(
@@ -538,7 +594,7 @@ impl Deployment {
     where
         Fut: Future<Output = eyre::Result<T>>,
     {
-        let _lock = STOP_LOSS_DECREASE_FLAG_LOCK.lock().await;
+        let _lock = self.lock_stop_loss_decrease_flags().await;
         let keeper = self.user_client(Self::DEFAULT_KEEPER)?;
         keeper
             .toggle_feature(
@@ -560,6 +616,34 @@ impl Deployment {
                 true,
             )
             .send_without_preflight()
+            .await;
+
+        let value = match result {
+            Ok(result) => result?,
+            Err(panic) => resume_unwind(panic),
+        };
+        restored?;
+        Ok(value)
+    }
+
+    /// Run `fut` with the store's request change delay set to `delay`, and set
+    /// it back however `fut` ends. The caller holds the guard of
+    /// [`request_change_deployment_alone`].
+    pub(crate) async fn with_request_change_delay<Fut, T>(
+        &self,
+        delay: u64,
+        fut: Fut,
+    ) -> eyre::Result<T>
+    where
+        Fut: Future<Output = eyre::Result<T>>,
+    {
+        self.insert_store_amounts(&[(AmountKey::RequestChangeDelay, delay)])
+            .await?;
+
+        let result = AssertUnwindSafe(fut).catch_unwind().await;
+
+        let restored = self
+            .insert_store_amounts(&[(AmountKey::RequestChangeDelay, TEST_REQUEST_CHANGE_DELAY)])
             .await;
 
         let value = match result {

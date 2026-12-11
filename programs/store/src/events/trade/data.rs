@@ -415,7 +415,11 @@ mod tests {
             funding_fee_amount_per_size: u128::MAX,
             long_token_claimable_funding_amount_per_size: u128::MAX,
             short_token_claimable_funding_amount_per_size: u128::MAX,
-            reserved: [0; 128],
+            invalidated_increase_order_id: u64::MAX,
+            invalidated_decrease_order_id: u64::MAX,
+            flags: u8::MAX,
+            padding_0: [0; 15],
+            reserved: [0; 96],
         };
 
         let transfer_out = EventTransferOut {

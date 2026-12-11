@@ -163,6 +163,10 @@ impl From<EventPositionState> for PositionState {
             funding_fee_amount_per_size,
             long_token_claimable_funding_amount_per_size,
             short_token_claimable_funding_amount_per_size,
+            invalidated_increase_order_id,
+            invalidated_decrease_order_id,
+            flags,
+            padding_0,
             reserved,
         } = event;
 
@@ -178,6 +182,10 @@ impl From<EventPositionState> for PositionState {
             funding_fee_amount_per_size,
             long_token_claimable_funding_amount_per_size,
             short_token_claimable_funding_amount_per_size,
+            invalidated_increase_order_id,
+            invalidated_decrease_order_id,
+            flags,
+            padding_0,
             reserved,
         }
     }

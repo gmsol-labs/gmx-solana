@@ -75,6 +75,7 @@ pub(crate) fn prepare_position(
     let meta = *ctx.accounts.market.load()?.meta();
     let market_token = meta.market_token_mint;
     let collateral_token = params.collateral_token(&meta);
+    let last_order_id = ctx.accounts.market.load()?.indexer().order_count();
     validate_and_initialize_position_if_needed(
         &ctx.accounts.position,
         ctx.bumps.position,
@@ -84,6 +85,7 @@ pub(crate) fn prepare_position(
         &market_token,
         meta.is_pure(),
         &store,
+        last_order_id,
         ctx.accounts.system_program.to_account_info(),
     )?;
     Ok(())
@@ -99,6 +101,7 @@ fn validate_and_initialize_position_if_needed<'info>(
     market_token: &Pubkey,
     is_pure_market: bool,
     store: &Pubkey,
+    last_order_id: u64,
     system_program: AccountInfo<'info>,
 ) -> Result<()> {
     let mut should_transfer_in = false;
@@ -137,15 +140,33 @@ fn validate_and_initialize_position_if_needed<'info>(
         store,
     )?;
 
-    if should_transfer_in {
-        TransferExecutionFeeOperation::builder()
-            .payment(position_loader.to_account_info())
-            .payer(owner.clone())
-            .execution_lamports(Order::position_cut_rent(is_pure_market, true)?)
-            .system_program(system_program)
-            .build()
-            .execute()?;
-    }
+    let position_cut_rent = Order::position_cut_rent(is_pure_market, true)?;
+    let lamports = if should_transfer_in {
+        position_cut_rent
+    } else if position_loader.load()?.is_cut_rent_released() {
+        // A position cut released the position cut rent; the owner restores
+        // it before increasing the position again, which also invalidates the
+        // increase orders updated since.
+        position_loader
+            .load_mut()?
+            .state
+            .restore_cut_rent(last_order_id);
+        let rent_exempt =
+            Rent::get()?.minimum_balance(position_loader.to_account_info().data_len());
+        rent_exempt
+            .saturating_add(position_cut_rent)
+            .saturating_sub(position_loader.get_lamports())
+    } else {
+        0
+    };
+
+    TransferExecutionFeeOperation::builder()
+        .payment(position_loader.to_account_info())
+        .payer(owner.clone())
+        .execution_lamports(lamports)
+        .system_program(system_program)
+        .build()
+        .execute()?;
     Ok(())
 }
 
@@ -715,10 +736,16 @@ impl<'info> internal::Close<'info, Order> for CloseOrderV2<'info> {
             CoreError::UnsettledBuilderFee
         );
         if order.header.action_state()?.is_pending() {
-            self.store
-                .load()?
-                .validate_not_restarted()?
-                .validate_feature_enabled(
+            let store = self.store.load()?;
+            let store = store.validate_not_restarted()?;
+            // The `Cancel` flag gates the owner's requests, not the completion
+            // of a cancel already requested.
+            if order
+                .header
+                .pending_effective_at(PendingChange::Cancel)?
+                .is_none()
+            {
+                store.validate_feature_enabled(
                     order
                         .params()
                         .kind()?
@@ -727,6 +754,7 @@ impl<'info> internal::Close<'info, Order> for CloseOrderV2<'info> {
                         .map_err(|err| error!(err))?,
                     ActionDisabledFlag::Cancel,
                 )?;
+            }
         }
         Ok(())
     }
@@ -736,8 +764,32 @@ impl<'info> internal::Close<'info, Order> for CloseOrderV2<'info> {
     }
 
     fn validate_owner_cancel(&self) -> Result<()> {
-        if self.order.load()?.params().kind()?.is_market() {
+        let order = self.order.load()?;
+        if order.params().kind()?.is_market() {
+            drop(order);
             return self.validate_request_expired();
+        }
+        // A limit-type order does not expire. Under a request change delay its
+        // owner requests the cancel first, and closes the order once
+        // executions priced before the cancel took effect can no longer land.
+        // With no delay the owner closes it directly, also after requesting a
+        // cancel.
+        let store = self.store.load()?;
+        if store.request_change_delay() == 0 {
+            return Ok(());
+        }
+        match order.header.pending_effective_at(PendingChange::Cancel)? {
+            Some(effective_at) => {
+                let closable_at = effective_at
+                    .checked_add_unsigned(store.request_change_completion_delay())
+                    .ok_or_else(|| error!(CoreError::ValueOverflow))?;
+                require_gte!(
+                    Clock::get()?.unix_timestamp,
+                    closable_at,
+                    CoreError::RequestChangePending
+                );
+            }
+            None => return err!(CoreError::RequestChangeDelayed),
         }
         Ok(())
     }
@@ -1064,11 +1116,18 @@ impl UpdateOrderV2<'_> {
                         .map_err(|err| error!(err))?,
                     ActionDisabledFlag::Update,
                 )?;
-            require!(
-                order.header.pending_change()? == PendingChange::None,
-                CoreError::RequestChangePending
-            );
+            // Under a request change delay the owner uses `request_update_order`.
+            // With no delay the owner updates directly, which drops a change
+            // requested before the delay was cleared.
+            if ctx.accounts.store.load()?.request_change_delay() != 0 {
+                require!(
+                    order.header.pending_change()? == PendingChange::None,
+                    CoreError::RequestChangePending
+                );
+                return err!(CoreError::RequestChangeDelayed);
+            }
         }
+        ctx.accounts.order.load_mut()?.header.drop_pending_change();
 
         let id = ctx
             .accounts
@@ -1136,7 +1195,7 @@ impl UpdateOrderV2<'_> {
 /// instruction.
 #[derive(Accounts)]
 pub struct CancelOrderIfNoPosition<'info> {
-    /// Authority.
+    /// Authority, an ORDER_KEEPER or the owner of the order.
     pub authority: Signer<'info>,
     /// Store.
     pub store: AccountLoader<'info, Store>,
@@ -1147,18 +1206,48 @@ pub struct CancelOrderIfNoPosition<'info> {
         constraint = order.load()?.params.position().copied() == Some(position.key()) @ CoreError::PositionMismatched,
     )]
     pub order: AccountLoader<'info, Order>,
-    /// Validate that the position does not exist (or is owned by the system program).
-    pub position: SystemAccount<'info>,
+    /// The position of the order. It must not exist (be owned by the system
+    /// program), or it must have invalidated the order.
+    /// CHECK: checked in the instruction.
+    pub position: UncheckedAccount<'info>,
 }
 
-/// Cancel order if the position does not exist (or is owned by the system program).
-/// # CHECK
-/// Only [`ORDER_KEEPER`](crate::states::roles::RoleKey::ORDER_KEEPER) can use.
-pub(crate) fn unchecked_cancel_order_if_no_position(
-    ctx: Context<CancelOrderIfNoPosition>,
-) -> Result<()> {
-    // Order must be in the pending state which is checked before the transition.
-    ctx.accounts.order.load_mut()?.header.cancelled()
+impl CancelOrderIfNoPosition<'_> {
+    pub(crate) fn invoke(ctx: Context<Self>) -> Result<()> {
+        use internal::Authentication;
+
+        let accounts = &ctx.accounts;
+        if accounts.order.load()?.header.owner != accounts.authority.key() {
+            accounts.only_role(RoleKey::ORDER_KEEPER)?;
+        }
+
+        let position = accounts.position.to_account_info();
+        if *position.owner != anchor_lang::system_program::ID {
+            require_keys_eq!(*position.owner, crate::ID, CoreError::InvalidPosition);
+            let data = position.try_borrow_data()?;
+            require!(
+                data.get(..Position::DISCRIMINATOR.len()) == Some(Position::DISCRIMINATOR),
+                CoreError::InvalidPosition
+            );
+            let start = Position::DISCRIMINATOR.len();
+            let bytes = data
+                .get(start..start + std::mem::size_of::<Position>())
+                .ok_or_else(|| error!(CoreError::InvalidPosition))?;
+            let position: &Position =
+                bytemuck::try_from_bytes(bytes).map_err(|_| error!(CoreError::InvalidPosition))?;
+            let (kind, order_id) = {
+                let order = accounts.order.load()?;
+                (order.params().kind()?, order.header.id())
+            };
+            require!(
+                position.invalidates(kind, order_id),
+                CoreError::OrderNotInvalidatedByPosition
+            );
+        }
+
+        // Order must be in the pending state which is checked before the transition.
+        accounts.order.load_mut()?.header.cancelled()
+    }
 }
 
 impl<'info> internal::Authentication<'info> for CancelOrderIfNoPosition<'info> {
@@ -1198,10 +1287,9 @@ impl CloseEmptyPosition<'_> {
         let now = Clock::get()?.unix_timestamp;
         let position = self.position.load()?;
         require!(position.state.is_empty(), CoreError::PreconditionsAreNotMet);
-        let min_age = *self
-            .store
-            .load()?
-            .validate_not_restarted()?
+        let store = self.store.load()?;
+        let store = store.validate_not_restarted()?;
+        let min_age = *store
             .get_amount_by_key(AmountKey::MinPositionAgeForManualClose)
             .ok_or_else(|| error!(CoreError::Internal))?;
         let min_age = min_age
@@ -1209,6 +1297,14 @@ impl CloseEmptyPosition<'_> {
             .map_err(|_| error!(CoreError::ValueOverflow))?;
         let closable_after = position.created_at.saturating_add(min_age);
         require_gte!(now, closable_after, CoreError::PreconditionsAreNotMet);
+
+        // Closing the account cancels every pending order on the position at
+        // once, so it is refused while the request change delay is not zero.
+        require_eq!(
+            store.request_change_delay(),
+            0,
+            CoreError::RequestChangeDelayed
+        );
         Ok(())
     }
 }

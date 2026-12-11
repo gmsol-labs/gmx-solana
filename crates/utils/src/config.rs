@@ -135,10 +135,18 @@ pub enum AmountKey {
     MinPositionAgeForManualClose,
     /// Maximum prices staleness allowed when the market is closed (in seconds).
     MarketClosedPricesMaxStaleness,
-    /// Request change delay (seconds, at most one hour). While it is not zero,
-    /// owners cannot cancel pending market orders, deposits, withdrawals,
-    /// shifts, GLV deposits and GLV withdrawals before they expire. `0`
-    /// keeps owner cancels immediate.
+    /// Delay before an owner's cancel or update of a pending limit-type order
+    /// takes effect (seconds, at most one hour). Executions priced from the
+    /// effective time on see the change. An ORDER_KEEPER applies a requested
+    /// update from the effective time. The owner completes a requested cancel,
+    /// and anyone applies an update, once `OracleMaxAge` has passed since
+    /// then. While it is not zero, owners also cannot cancel pending market
+    /// orders, deposits, withdrawals, shifts, GLV deposits and GLV withdrawals
+    /// before they expire, or close empty position accounts. A full close of a
+    /// position keeps its account and invalidates its decrease orders; a
+    /// liquidation or auto-deleveraging also pays the position cut rent out
+    /// and invalidates its increase orders until the cut rent is restored. `0`
+    /// turns these rules off, also for changes already requested.
     RequestChangeDelay,
 }
 

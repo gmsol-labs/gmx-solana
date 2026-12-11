@@ -6,6 +6,9 @@ pub const MAX_ORDER_FLAGS: usize = 8;
 /// Max number of order update flags.
 pub const MAX_ORDER_UPDATE_FLAGS: usize = 8;
 
+/// Max number of position flags.
+pub const MAX_POSITION_FLAGS: usize = 8;
+
 /// Order Kind.
 #[derive(
     AnchorSerialize,
@@ -206,6 +209,19 @@ pub enum TradeFlag {
 }
 
 crate::flags!(TradeFlag, 8, u8);
+
+/// Position Flags.
+#[repr(u8)]
+#[non_exhaustive]
+#[derive(num_enum::IntoPrimitive, num_enum::TryFromPrimitive)]
+pub enum PositionFlag {
+    /// A liquidation or auto-deleveraging paid the position cut rent out of the
+    /// position account, and `prepare_position` has not restored it.
+    CutRentReleased,
+    // CHECK: should have no more than `MAX_POSITION_FLAGS` of flags.
+}
+
+crate::flags!(PositionFlag, MAX_POSITION_FLAGS, u8);
 
 /// Order Flags.
 #[repr(u8)]
