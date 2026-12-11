@@ -9,7 +9,7 @@ gmsol_utils::flags!(OrderUpdateFlag, MAX_ORDER_UPDATE_FLAGS, u8);
 ///
 /// Its address is derived from the order's address, its market and the order's
 /// id at the request, so it belongs to that order only. Created by [`request_update_order`](crate::gmsol_store::request_update_order).
-/// Closed, with its rent returned to the owner, by
+/// Closed, with its rent and the rest of its deposit returned to the owner, by
 /// [`apply_order_update`](crate::gmsol_store::apply_order_update).
 #[account(zero_copy)]
 #[cfg_attr(feature = "debug", derive(derive_more::Debug))]
@@ -27,7 +27,8 @@ pub struct OrderUpdate {
     pub market: Pubkey,
     /// The order to update.
     pub order: Pubkey,
-    /// The owner of the order, who paid for this account and receives its rent.
+    /// The owner of the order, who paid for this account and its deposit, and
+    /// receives the rent and the rest of the deposit.
     pub owner: Pubkey,
     /// The id the order had when the update was requested, which is part of
     /// this account's seeds.
@@ -46,9 +47,12 @@ pub struct OrderUpdate {
     trigger_price: u128,
     min_output: u128,
     valid_from_ts: i64,
+    /// The execution lamports deposited with the request, out of which the
+    /// order keeper applying the update is paid.
+    pub max_execution_lamports: u64,
     #[cfg_attr(feature = "debug", debug(skip))]
     #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
-    reserved: [u8; 40],
+    reserved: [u8; 32],
 }
 
 impl Seed for OrderUpdate {
@@ -72,6 +76,7 @@ impl OrderUpdate {
         next_id: u64,
         params: &UpdateOrderParams,
         effective_at: i64,
+        max_execution_lamports: u64,
         clock: &Clock,
     ) {
         self.bump = bump;
@@ -81,6 +86,7 @@ impl OrderUpdate {
         self.owner = owner;
         self.order_id = order_id;
         self.next_id = next_id;
+        self.max_execution_lamports = max_execution_lamports;
         self.requested_at = clock.unix_timestamp;
         self.requested_at_slot = clock.slot;
         self.effective_at = effective_at;
@@ -141,6 +147,7 @@ mod tests {
     const EXPECTED_ORDER_UPDATE_SIZE: usize = 288;
     const ORDER_ID_OFFSET: usize = 136;
     const SIZE_DELTA_VALUE_OFFSET: usize = 176;
+    const MAX_EXECUTION_LAMPORTS_OFFSET: usize = 248;
     const U128_ALIGNMENT: usize = 16;
 
     const REQUESTED_SIZE_DELTA_VALUE: u128 = 2_000;
@@ -161,6 +168,10 @@ mod tests {
         );
         assert_eq!(SIZE_DELTA_VALUE_OFFSET % U128_ALIGNMENT, 0);
         assert_eq!(std::mem::offset_of!(OrderUpdate, order_id), ORDER_ID_OFFSET);
+        assert_eq!(
+            std::mem::offset_of!(OrderUpdate, max_execution_lamports),
+            MAX_EXECUTION_LAMPORTS_OFFSET
+        );
     }
 
     #[test]

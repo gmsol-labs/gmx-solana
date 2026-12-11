@@ -2408,8 +2408,8 @@ pub mod gmsol_store {
     /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay), a
     /// time fixed here. The requested parameters, the order's current id and
     /// the id the update gives the order, allocated here, are kept in the
-    /// [`order_update`](RequestUpdateOrder::order_update) account, which the
-    /// owner pays for.
+    /// [`order_update`](RequestUpdateOrder::order_update) account. The owner
+    /// pays for it and deposits the order's max execution lamports in it.
     ///
     /// The order keeps executing with its current parameters and prices from
     /// before the effective time. With prices from the effective time on, it
@@ -2443,15 +2443,20 @@ pub mod gmsol_store {
     /// The order gets the requested parameters and the id allocated with the
     /// request. It then needs prices from the time the update is applied.
     ///
-    /// An ORDER_KEEPER can apply the update from its effective time. Anyone
-    /// else can apply it once
+    /// An ORDER_KEEPER can apply the update from its effective time, and is
+    /// paid the execution fee out of the deposit in the
+    /// [`order_update`](ApplyOrderUpdate::order_update) account. Anyone else
+    /// can apply it, unpaid, once
     /// [`Store::request_change_completion_delay`](crate::states::Store::request_change_completion_delay)
     /// has passed since then. The `Update` feature flag does not gate this
-    /// instruction. The [`order_update`](ApplyOrderUpdate::order_update)
-    /// account is closed and its rent returned to the owner.
+    /// instruction. The `order_update` account is closed and the rest of it
+    /// returned to the owner.
     ///
     /// # Accounts
     /// *[See the documentation for the accounts.](ApplyOrderUpdate)*
+    ///
+    /// # Arguments
+    /// - `execution_fee`: The execution fee claimed by an ORDER_KEEPER, capped by the deposit.
     ///
     /// # Errors
     /// - The [`authority`](ApplyOrderUpdate::authority) must be a signer, and an ORDER_KEEPER
@@ -2462,8 +2467,8 @@ pub mod gmsol_store {
     /// - The [`order_update`](ApplyOrderUpdate::order_update) must be the update of the `order`,
     ///   requested while the `order` had its current id.
     /// - The accounts related to callback must be provided if the `order` has a callback.
-    pub fn apply_order_update(ctx: Context<ApplyOrderUpdate>) -> Result<()> {
-        ApplyOrderUpdate::invoke(ctx)
+    pub fn apply_order_update(ctx: Context<ApplyOrderUpdate>, execution_fee: u64) -> Result<()> {
+        ApplyOrderUpdate::invoke(ctx, execution_fee)
     }
 
     /// Set whether to keep position account for an order by the owner.

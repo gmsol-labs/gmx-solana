@@ -27,7 +27,7 @@ use gmsol_programs::gmsol_store::{
     types::UpdateOrderParams,
 };
 use gmsol_sdk::{
-    client::ops::{ConfigOps, ExchangeOps, UserOps},
+    client::ops::{ConfigOps, ExchangeOps, RoleOps, UserOps},
     constants::MARKET_USD_UNIT,
     decode::gmsol::programs::GMSOLCPIEvent,
     utils::zero_copy::ZeroCopy,
@@ -41,8 +41,12 @@ use gmsol_store::CoreError;
 use gmsol_utils::{
     action::ActionState,
     config::{ActionDisabledFlag, AmountKey, DomainDisabledFlag},
+    role::RoleKey,
 };
-use solana_sdk::{commitment_config::CommitmentConfig, pubkey::Pubkey, system_program};
+use solana_client::rpc_config::RpcTransactionConfig;
+use solana_sdk::{
+    commitment_config::CommitmentConfig, pubkey::Pubkey, signature::Signature, system_program,
+};
 use tokio::sync::{Mutex, OnceCell};
 
 use setup::{current_deployment, CurrentOrderTimestamp, Deployment, Guard};
@@ -133,6 +137,29 @@ pub(crate) async fn wait_for_clock(client: &Client<SignerRef>, timestamp: i64) -
     Ok(())
 }
 
+/// The fee the payer paid for the confirmed transaction `signature`.
+pub(crate) async fn transaction_fee(
+    client: &Client<SignerRef>,
+    signature: &Signature,
+) -> eyre::Result<u64> {
+    let transaction = client
+        .rpc()
+        .get_transaction_with_config(
+            signature,
+            RpcTransactionConfig {
+                encoding: None,
+                commitment: Some(CommitmentConfig::confirmed()),
+                max_supported_transaction_version: Some(0),
+            },
+        )
+        .await?;
+    Ok(transaction
+        .transaction
+        .meta
+        .ok_or_eyre("the transaction must have a status")?
+        .fee)
+}
+
 /// Get the deployment of this set, with its store amounts in place, and the
 /// guard that keeps its accounts in use.
 ///
@@ -174,6 +201,17 @@ impl Deployment {
         self.mint_or_transfer_to(COLLATERAL_TOKEN, &owner.payer(), COLLATERAL_AMOUNT)
             .await?;
         Ok((owner, market_token))
+    }
+
+    /// A fresh funded client with the ORDER_KEEPER role, so that its balance
+    /// changes only with what a test does.
+    pub(crate) async fn funded_order_keeper(&self) -> eyre::Result<Client<SignerRef>> {
+        let keeper = self.funded_client().await?;
+        self.client
+            .grant_role(&self.store, &keeper.payer(), RoleKey::ORDER_KEEPER)
+            .send()
+            .await?;
+        Ok(keeper)
     }
 
     /// The collateral token balance of `owner`.
@@ -392,16 +430,18 @@ impl Deployment {
             }))
     }
 
-    /// Build `apply_order_update` for `order`, signed by `authority`.
+    /// Build `apply_order_update` for `order`, signed by `authority`, which
+    /// claims `execution_fee`.
     pub(crate) async fn apply_order_update<'a>(
         &self,
         authority: &'a Client<SignerRef>,
         order: &Pubkey,
+        execution_fee: u64,
     ) -> eyre::Result<TransactionBuilder<'a, SignerRef>> {
         let header = authority.order(order).await?.header;
         Ok(authority
             .store_transaction()
-            .anchor_args(args::ApplyOrderUpdate {})
+            .anchor_args(args::ApplyOrderUpdate { execution_fee })
             .anchor_accounts(accounts::ApplyOrderUpdate {
                 authority: authority.payer(),
                 store: self.store,
