@@ -1217,6 +1217,7 @@ impl CancelOrderIfNoPosition<'_> {
         use internal::Authentication;
 
         let accounts = &ctx.accounts;
+        accounts.store.load()?.validate_not_restarted()?;
         if accounts.order.load()?.header.owner != accounts.authority.key() {
             accounts.only_role(RoleKey::ORDER_KEEPER)?;
         }

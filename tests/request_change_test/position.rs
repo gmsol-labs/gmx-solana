@@ -234,6 +234,43 @@ async fn a_failed_increase_keeps_the_empty_position_open() -> eyre::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn a_full_close_keeping_the_account_keeps_decreases_valid() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("a_full_close_keeping_the_account_keeps_decreases_valid");
+    let _enter = span.enter();
+
+    let store = &deployment.store;
+    let (owner, market_token) = deployment.funded_owner().await?;
+    add_lamports(deployment, &owner).await?;
+    let stop_loss = deployment.create_stop_loss(&owner, &market_token).await?;
+    let decrease = create_full_decrease(deployment, &owner, &market_token).await?;
+    owner
+        .set_should_keep_position_account(store, &decrease, true)?
+        .send()
+        .await?;
+    let position = owner.order(&decrease).await?.params.position;
+    execute(deployment, &owner, &decrease, false).await?;
+
+    assert_eq!(
+        owner
+            .position(&position)
+            .await?
+            .state
+            .invalidated_decrease_order_id,
+        0
+    );
+    let err = owner
+        .cancel_order_if_no_position(store, &stop_loss, None)
+        .await?
+        .send()
+        .await
+        .expect_err("a decrease must stay valid when the full close keeps the account");
+    assert_core_error(err, CoreError::OrderNotInvalidatedByPosition);
+
+    Ok(())
+}
+
 /// The market of this set whose positions the tests liquidate. No other test
 /// uses it.
 async fn liquidation_market(deployment: &Deployment) -> eyre::Result<Pubkey> {
