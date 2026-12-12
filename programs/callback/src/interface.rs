@@ -10,6 +10,14 @@ pub use crate::{
 const COMPETITION_ID: Pubkey = pubkey!("2AxuNr6euZPKQbTwNsLBjzFTZFAevA85F4PW9m9Dv8pc");
 
 /// Callback interface for GMX-Solana.
+///
+/// Only the programs listed in [`ids`](Ids::ids) can be callbacks.
+///
+/// # Note
+/// A failing callback fails the action with it. Before listing a program,
+/// check that the owner of an order cannot make its callback fail at a time
+/// they pick: that would stop an execution the way a cancel does, without the
+/// request change delay.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CallbackInterface;
 
