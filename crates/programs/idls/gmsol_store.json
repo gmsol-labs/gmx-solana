@@ -997,7 +997,8 @@
         "# Errors",
         "- The [`authority`](CancelOrderIfNoPosition::authority) must be a signed ORDER_KEEPER",
         "in the store, or the owner of the `order`.",
-        "- The [`store`](CancelOrderIfNoPosition::authority) must be initialized.",
+        "- The [`store`](CancelOrderIfNoPosition::store) must be initialized and must not be",
+        "outdated by a cluster restart.",
         "- The [`order`](CancelOrderIfNoPosition::order) must be initialized and owned by the",
         "`store`. It must be in the pending state.",
         "- The [`position`](CancelOrderIfNoPosition::position) must be recorded in the order.",
@@ -21881,7 +21882,13 @@
         "- The [`owner`](SetShouldKeepPositionAccount::owner) must be a signer and the owner of the `order`.",
         "- The [`order`](SetShouldKeepPositionAccount::order) must be:",
         "- Initialized and owned by the `owner`",
-        "- In a pending state"
+        "- In a pending state",
+        "",
+        "# Note",
+        "While the store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay)",
+        "is not zero, a full close keeps the position account in any case. With this flag set,",
+        "it also keeps the decrease orders on the position valid, as it does while the delay is",
+        "zero."
       ],
       "discriminator": [
         139,
