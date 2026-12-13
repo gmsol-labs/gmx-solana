@@ -1089,11 +1089,23 @@ impl ExecuteOrderOperation<'_, '_> {
         Ok(())
     }
 
-    /// Pay the position cut rent out of the emptied position, as
-    /// [`close_position`](Self::close_position) does with the whole balance,
-    /// and keep the account open with its rent-exempt balance. Orders on the
-    /// position created so far can no longer execute, and neither can increase
-    /// orders until the cut rent is restored.
+    /// Pay the position cut rent out of the emptied position to the executor,
+    /// and keep the account open. Orders on the position created so far can no
+    /// longer execute, and neither can increase orders until the cut rent is
+    /// restored.
+    ///
+    /// Nothing is paid to the owner: a payment below the rent-exempt minimum
+    /// to an owner's wallet holding 0 lamports would fail the transaction. The
+    /// rest of the balance stays in the account, and restoring the cut rent in
+    /// `prepare_position` counts it.
+    ///
+    /// Above its rent-exempt minimum, a position account holds the position
+    /// cut rent the owner deposited, until a position cut pays it to the
+    /// executor; after that, the part of the deposit the executor was not
+    /// paid (`Order::MIN_EXECUTION_LAMPORTS` for an auto-deleveraging, and any
+    /// drop in rent since the deposit). The owner's own lamports in the
+    /// account never exceed what they deposited for it; anything beyond that
+    /// was sent to the account directly.
     fn release_position_cut_rent(&self) -> Result<()> {
         let Some(position) = self.position else {
             return err!(CoreError::PositionIsRequired);
@@ -1101,26 +1113,19 @@ impl ExecuteOrderOperation<'_, '_> {
 
         let balance = position.get_lamports();
         let rent_exempt = Rent::get()?.minimum_balance(position.to_account_info().data_len());
-        let released = balance.saturating_sub(rent_exempt);
+        let available = balance.saturating_sub(rent_exempt);
 
-        if released < self.refund {
+        if available < self.refund {
             msg!(
-                "Warn: not enough balance to pay the executor, released = {}, refund = {}",
-                released,
+                "Warn: not enough balance to pay the executor, available = {}, refund = {}",
+                available,
                 self.refund,
             );
         }
 
-        let refund_to_executor = released.min(self.refund);
-        let refund_to_owner = released - refund_to_executor;
-
-        if released != 0 {
-            position.sub_lamports(released)?;
-        }
-        if refund_to_owner != 0 {
-            self.owner.add_lamports(refund_to_owner)?;
-        }
+        let refund_to_executor = available.min(self.refund);
         if refund_to_executor != 0 {
+            position.sub_lamports(refund_to_executor)?;
             self.executor.add_lamports(refund_to_executor)?;
         }
 
