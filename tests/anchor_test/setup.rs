@@ -16,7 +16,10 @@ use eyre::{eyre, OptionExt};
 
 use futures_util::{FutureExt, StreamExt};
 use gmsol_programs::{
-    gmsol_evm_proxy::types::ConfigAddressKind,
+    gmsol_evm_proxy::{
+        client::{accounts as proxy_accounts, args as proxy_args},
+        types::ConfigAddressKind,
+    },
     gmsol_store::client::{accounts as store_accounts, args as store_args},
 };
 use gmsol_sdk::{
@@ -42,6 +45,7 @@ use gmsol_solana_utils::{
     make_bundle_builder::MakeBundleBuilder,
     signer::{shared_signer, SignerRef},
     transaction_builder::default_before_sign,
+    ProgramExt,
 };
 use gmsol_utils::{
     config::{ActionDisabledFlag, AmountKey, DomainDisabledFlag, FactorKey},
@@ -56,6 +60,7 @@ use solana_client::rpc_config::RpcSendTransactionConfig;
 use solana_sdk::{
     address_lookup_table::AddressLookupTableAccount,
     commitment_config::CommitmentConfig,
+    instruction::Instruction,
     native_token::LAMPORTS_PER_SOL,
     pubkey::Pubkey,
     signature::{Keypair, Signature},
@@ -1753,16 +1758,11 @@ impl Deployment {
         payer: &Client<SignerRef>,
         evm_address: [u8; gmsol_evm_proxy::EVM_ADDRESS_LEN],
     ) -> eyre::Result<Pubkey> {
-        let proxy = gmsol_sdk::pda::find_proxy_address(&evm_address, &gmsol_evm_proxy::ID).0;
+        let program = payer.evm_proxy_program_for_builders();
+        let proxy = gmsol_sdk::pda::find_proxy_address(&evm_address, &program.id).0;
         payer
             .store_transaction()
-            .program(gmsol_evm_proxy::ID)
-            .anchor_args(gmsol_evm_proxy::instruction::CreateProxyIdempotent { evm_address })
-            .anchor_accounts(gmsol_evm_proxy::accounts::CreateProxyIdempotent {
-                payer: payer.payer(),
-                proxy,
-                system_program: solana_sdk::system_program::ID,
-            })
+            .pre_instruction(create_proxy_instruction(payer, proxy, evm_address), true)
             .send()
             .await?;
         Ok(proxy)
@@ -2764,6 +2764,28 @@ async fn teardown() -> eyre::Result<()> {
     }
 
     Ok(())
+}
+
+/// Takes the proxy address as given so a test can pass a mismatched pair.
+pub(super) fn create_proxy_instruction(
+    client: &Client<SignerRef>,
+    proxy: Pubkey,
+    evm_address: [u8; gmsol_evm_proxy::EVM_ADDRESS_LEN],
+) -> Instruction {
+    let program = client.evm_proxy_program_for_builders();
+    program
+        .anchor_instruction(proxy_args::CreateProxyIdempotent { evm_address })
+        .anchor_accounts(
+            proxy_accounts::CreateProxyIdempotent {
+                payer: client.payer(),
+                proxy,
+                system_program: system_program::ID,
+                event_authority: program.find_event_authority_address(),
+                program: *program.id,
+            },
+            false,
+        )
+        .build()
 }
 
 /// Validate the proxy bootstrap contract, then initialize its singleton.

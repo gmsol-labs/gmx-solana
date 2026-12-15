@@ -48,6 +48,15 @@ pub const STORE_REFERRAL_CODE_SPACE: usize =
 #[constant]
 pub const GT_SPENDER_SEED: &[u8] = b"gt_spender";
 
+/// First initialization of a permanent proxy.
+#[event]
+pub struct ProxyCreated {
+    /// Address of the newly initialized proxy.
+    pub proxy: Pubkey,
+    /// EVM address that owns the proxy.
+    pub evm_address: [u8; EVM_ADDRESS_LEN],
+}
+
 /// Kind of a consumed intent.
 #[derive(AnchorSerialize, AnchorDeserialize)]
 #[non_exhaustive]
@@ -793,25 +802,45 @@ pub mod gmsol_evm_proxy {
     /// # Arguments
     /// - `evm_address`: Raw EVM address identifying the proxy.
     ///
+    /// # Note
+    /// Emits [`ProxyCreated`] only when this call initializes the proxy. A call
+    /// that validates an existing proxy emits nothing, but its account list still
+    /// ends with `event_authority` and `program`.
+    ///
     /// # Errors
     /// - [`ProxyError::InvalidProxy`] if an existing proxy has a different version,
     ///   bump, or EVM address.
     /// - Anchor seed/account validation or System account creation fails.
+    /// - The event CPI fails on first initialization.
     pub fn create_proxy_idempotent(
         ctx: Context<CreateProxyIdempotent>,
         evm_address: [u8; EVM_ADDRESS_LEN],
     ) -> Result<()> {
-        match ctx.accounts.proxy.load_init() {
-            Ok(mut proxy) => proxy.init(ctx.bumps.proxy, evm_address),
+        let created = match ctx.accounts.proxy.load_init() {
+            Ok(mut proxy) => {
+                proxy.init(ctx.bumps.proxy, evm_address);
+                true
+            }
             Err(Error::AnchorError(err))
-                if err.error_code_number == ErrorCode::AccountDiscriminatorAlreadySet as u32 => {}
+                if err.error_code_number == ErrorCode::AccountDiscriminatorAlreadySet as u32 =>
+            {
+                false
+            }
             Err(err) => return Err(err),
-        }
+        };
         ctx.accounts.proxy.exit(&crate::ID)?;
-        let proxy = ctx.accounts.proxy.load()?;
-        proxy.validate()?;
-        require_eq!(proxy.bump, ctx.bumps.proxy, ProxyError::InvalidProxy);
-        require!(proxy.evm_address == evm_address, ProxyError::InvalidProxy);
+        {
+            let proxy = ctx.accounts.proxy.load()?;
+            proxy.validate()?;
+            require_eq!(proxy.bump, ctx.bumps.proxy, ProxyError::InvalidProxy);
+            require!(proxy.evm_address == evm_address, ProxyError::InvalidProxy);
+        }
+        if created {
+            emit_cpi!(ProxyCreated {
+                proxy: ctx.accounts.proxy.key(),
+                evm_address,
+            });
+        }
         Ok(())
     }
 
@@ -1385,6 +1414,7 @@ pub struct SetConfigAddress<'info> {
 }
 
 /// Accounts for permissionless, idempotent proxy creation.
+#[event_cpi]
 #[derive(Accounts)]
 #[instruction(evm_address: [u8; EVM_ADDRESS_LEN])]
 pub struct CreateProxyIdempotent<'info> {
