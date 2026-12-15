@@ -1194,9 +1194,9 @@ pub mod gmsol_evm_proxy {
     /// Each spend is on chain as an SR (sell request) under the proxy account. A
     /// CR (claim request) is GT Buyback's payout for an SR.
     ///
-    /// The program records no GT quota for an EVM address and checks no spend
-    /// against one. `gt_quota_spent` only records the total Vault GT spent
-    /// through the proxy account. The GT Verifier enforces the GT quota.
+    /// The program checks permissions and records each spend in the proxy
+    /// account's `gt_quota_spent`, but does not guarantee that the total GT
+    /// spent stays within the GT quota.
     ///
     /// The program assumes:
     ///
@@ -1206,8 +1206,8 @@ pub mod gmsol_evm_proxy {
     ///   indexer data, which never decreases; co-signs only an amount within
     ///   the EVM address's GT quota, less the proxy account's `gt_quota_spent`
     ///   and the amounts of its signed transactions that are neither finalized
-    ///   nor past their deadline on Solana's Clock; and fills in the proxy
-    ///   account's next SR sequence and a quota reference slot.
+    ///   nor past their deadline; and fills in the proxy account's next SR
+    ///   sequence and a quota reference slot.
     /// - SR Verifier: every spend lands as an authoritative SR; where one does
     ///   not, it is the SR Verifier's responsibility and is resolved through
     ///   governance. The SR Verifier co-signs only after checking the season
