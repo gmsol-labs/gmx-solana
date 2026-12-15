@@ -2,7 +2,7 @@
 //! that empties a position pays the position cut rent to the keeper and
 //! credits nothing to the owner's wallet: an owner whose wallet holds 0
 //! lamports cannot make the keeper's transaction fail. What the account holds
-//! above its rent-exempt minimum and the position cut rent stays in it.
+//! once the keeper is paid stays in it.
 //!
 //! Every test takes the set's exclusive guard: they change the liquidation
 //! market config, the synthetic SOL feed and the request change delay.
@@ -20,21 +20,22 @@ use solana_sdk::{pubkey::Pubkey, signature::Keypair, system_instruction};
 use std::collections::BTreeMap;
 use tokio::sync::OnceCell;
 
-use super::{request_change_deployment_alone, setup::Deployment, TEST_REQUEST_CHANGE_DELAY};
+use super::{
+    order_and_escrow_lamports,
+    position::{
+        execute, liquidate, liquidation_market, rent_exempt_balance, LIQUIDATION_COLLATERAL_AMOUNT,
+        LIQUIDATION_COLLATERAL_TOKEN, LIQUIDATION_POSITION_SIZE_USD,
+    },
+    request_change_deployment_alone,
+    setup::Deployment,
+    TEST_REQUEST_CHANGE_DELAY,
+};
 
 /// Lamports the owner sends straight to the position account.
 const SENT_TO_POSITION: u64 = 1;
-/// `Order::MIN_EXECUTION_LAMPORTS` of the store program: part of the position
-/// cut rent that an auto-deleveraging does not pay to the keeper.
-const ADL_UNPAID_CUT_RENT: u64 = 300_000;
-
-const LIQUIDATION_LONG_TOKEN_LIQUIDITY: u64 = 123_000 * 100_000_000;
-const LIQUIDATION_SHORT_TOKEN_LIQUIDITY: u64 = 1_500_000;
-const LIQUIDATION_COLLATERAL_AMOUNT: u64 = 125 * 100_000_000;
-const LIQUIDATION_POSITION_SIZE_USD: u128 = 50 * 125;
-const LIQUIDATABLE_MIN_COLLATERAL_FACTOR: u128 = MARKET_USD_UNIT;
-const RESTORED_MIN_COLLATERAL_FACTOR: u128 = MARKET_USD_UNIT / 200;
-const LIQUIDATION_FEE_FACTOR: u128 = 5 * MARKET_USD_UNIT / 10_000;
+/// `Order::MIN_EXECUTION_LAMPORTS` of the store program. An auto-deleveraging
+/// does not pay this part of the position cut rent to the keeper.
+const MIN_EXECUTION_LAMPORTS: u64 = 300_000;
 
 /// A pure WSOL market indexed by the synthetic SOL token. No other test of
 /// the set uses it.
@@ -86,35 +87,6 @@ async fn drain(
     Ok(())
 }
 
-async fn execute_order_as_keeper(
-    deployment: &Deployment,
-    owner: &Client<SignerRef>,
-    order: &Pubkey,
-) -> eyre::Result<()> {
-    let updated_at = owner.order(order).await?.header.updated_at;
-    deployment
-        .execute_order(order, false, Some(updated_at), None, true)
-        .await
-}
-
-async fn liquidation_market(deployment: &Deployment) -> eyre::Result<Pubkey> {
-    static MARKET_TOKEN: OnceCell<Pubkey> = OnceCell::const_new();
-    Ok(*MARKET_TOKEN
-        .get_or_try_init(|| async {
-            eyre::Ok(
-                *deployment
-                    .prepare_market(
-                        Deployment::SELECT_LIQUIDATION_MARKET,
-                        LIQUIDATION_LONG_TOKEN_LIQUIDITY,
-                        LIQUIDATION_SHORT_TOKEN_LIQUIDITY,
-                        true,
-                    )
-                    .await?,
-            )
-        })
-        .await?)
-}
-
 /// Open a short position on the liquidation market for a fresh owner.
 async fn liquidatable_position(
     deployment: &Deployment,
@@ -122,7 +94,11 @@ async fn liquidatable_position(
     let market_token = liquidation_market(deployment).await?;
     let (owner, signer) = owner_with_signer(deployment).await?;
     deployment
-        .mint_or_transfer_to("USDG", &owner.payer(), LIQUIDATION_COLLATERAL_AMOUNT)
+        .mint_or_transfer_to(
+            LIQUIDATION_COLLATERAL_TOKEN,
+            &owner.payer(),
+            LIQUIDATION_COLLATERAL_AMOUNT,
+        )
         .await?;
     let (rpc, open) = owner
         .market_increase(
@@ -136,65 +112,9 @@ async fn liquidatable_position(
         .build_with_address()
         .await?;
     rpc.send().await?;
-    execute_order_as_keeper(deployment, &owner, &open).await?;
+    execute(deployment, &owner, &open, false).await?;
     let position = owner.order(&open).await?.params.position;
     Ok((owner, signer, market_token, position))
-}
-
-/// Make the liquidation market's positions liquidatable, liquidate `position`
-/// with `close`, and restore the config however it ends.
-async fn liquidate(
-    deployment: &Deployment,
-    market_token: &Pubkey,
-    position: &Pubkey,
-    close: bool,
-) -> eyre::Result<()> {
-    let store = &deployment.store;
-    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
-    keeper
-        .update_market_config_by_key(
-            store,
-            market_token,
-            MarketConfigKey::LiquidationFeeFactor,
-            &LIQUIDATION_FEE_FACTOR,
-        )?
-        .send_without_preflight()
-        .await?;
-    keeper
-        .update_market_config_by_key(
-            store,
-            market_token,
-            MarketConfigKey::MinCollateralFactorForLiquidation,
-            &LIQUIDATABLE_MIN_COLLATERAL_FACTOR,
-        )?
-        .send_without_preflight()
-        .await?;
-    let liquidated = async {
-        let mut builder = keeper.liquidate(&deployment.oracle(), position)?;
-        builder.close(close);
-        deployment
-            .execute_with_pyth(
-                builder
-                    .add_alt(deployment.common_alt().clone())
-                    .add_alt(deployment.market_alt().clone()),
-                None,
-                true,
-                true,
-            )
-            .await?;
-        eyre::Ok(())
-    }
-    .await;
-    keeper
-        .update_market_config_by_key(
-            store,
-            market_token,
-            MarketConfigKey::MinCollateralFactorForLiquidation,
-            &RESTORED_MIN_COLLATERAL_FACTOR,
-        )?
-        .send_without_preflight()
-        .await?;
-    liquidated
 }
 
 async fn wsol_market(deployment: &Deployment) -> eyre::Result<Pubkey> {
@@ -246,7 +166,7 @@ async fn short_wsol_position(
         .build_with_address()
         .await?;
     rpc.send().await?;
-    execute_order_as_keeper(deployment, &owner, &open).await?;
+    execute(deployment, &owner, &open, false).await?;
     let position = owner.order(&open).await?.params.position;
     Ok((owner, signer, position))
 }
@@ -350,18 +270,18 @@ where
     Ok(value)
 }
 
-/// ADL `size` of `position` with `close`, with prices from now on.
+/// ADL `size` of `position` with prices from now on. The order the ADL
+/// creates stays open.
 async fn auto_deleverage(
     deployment: &Deployment,
     position: &Pubkey,
     size: u128,
-    close: bool,
 ) -> eyre::Result<()> {
     let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
     let now = Deployment::clock_timestamp(&keeper).await?;
     let mut builder = keeper.auto_deleverage(&deployment.oracle(), position, size)?;
     builder
-        .close(close)
+        .close(false)
         .add_alt(deployment.common_alt().clone())
         .add_alt(deployment.market_alt().clone());
     deployment
@@ -379,12 +299,6 @@ async fn auto_deleverage(
 
 async fn position_size(owner: &Client<SignerRef>, position: &Pubkey) -> eyre::Result<u128> {
     Ok(owner.position(position).await?.state.size_in_usd)
-}
-
-async fn rent_exempt_balance(client: &Client<SignerRef>, account: &Pubkey) -> eyre::Result<u64> {
-    let rpc = client.rpc();
-    let len = rpc.get_account(account).await?.data.len();
-    Ok(rpc.get_minimum_balance_for_rent_exemption(len).await?)
 }
 
 async fn orders_of(
@@ -410,11 +324,31 @@ async fn new_order(
         .ok_or_else(|| eyre::eyre!("the position cut must leave its order open"))
 }
 
-/// Close `order` as the keeper, and check that it is gone.
-async fn close_as_keeper(deployment: &Deployment, order: &Pubkey) -> eyre::Result<()> {
+/// Close the order a position cut left open as the keeper, and check that the
+/// owner gets exactly what the order and its escrow accounts hold.
+async fn close_as_keeper(
+    deployment: &Deployment,
+    owner: &Client<SignerRef>,
+    order: &Pubkey,
+) -> eyre::Result<()> {
+    let rpc = owner.rpc();
+    // The order holds its rent-exempt minimum and the `MIN_EXECUTION_LAMPORTS`
+    // the keeper funded it with: none of the position cut rent went to it.
+    assert_eq!(
+        rpc.get_balance(order).await?,
+        rent_exempt_balance(owner, order).await? + MIN_EXECUTION_LAMPORTS
+    );
+    let closed_lamports = order_and_escrow_lamports(owner, order).await?;
+    let owner_lamports = rpc.get_balance(&owner.payer()).await?;
+
     let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
     keeper.close_order(order)?.build().await?.send().await?;
-    assert_eq!(keeper.rpc().get_balance(order).await?, 0);
+
+    assert_eq!(rpc.get_balance(order).await?, 0);
+    assert_eq!(
+        rpc.get_balance(&owner.payer()).await?,
+        owner_lamports + closed_lamports
+    );
     Ok(())
 }
 
@@ -435,7 +369,7 @@ async fn a_liquidation_credits_nothing_to_an_empty_owner() -> eyre::Result<()> {
     let before = orders_of(deployment, &owner.payer()).await?;
 
     // The order stays open, so that only the liquidation pays out.
-    liquidate(deployment, &market_token, &position, false).await?;
+    liquidate(deployment, &market_token, &position).await?;
 
     assert_eq!(rpc.get_balance(&owner.payer()).await?, 0);
     // The keeper is paid the whole position cut rent; what was sent to the
@@ -445,10 +379,32 @@ async fn a_liquidation_credits_nothing_to_an_empty_owner() -> eyre::Result<()> {
         rent_exempt + SENT_TO_POSITION
     );
 
-    // The order, closed in a later transaction, pays its rent to the owner.
     let order = new_order(deployment, &owner.payer(), &before).await?;
-    close_as_keeper(deployment, &order).await?;
-    assert!(rpc.get_balance(&owner.payer()).await? > 0);
+    close_as_keeper(deployment, &owner, &order).await?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_liquidation_credits_nothing_to_a_funded_owner() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment_alone().await?;
+    let span = tracing::info_span!("a_liquidation_credits_nothing_to_a_funded_owner");
+    let _enter = span.enter();
+
+    let (owner, _signer, market_token, position) = liquidatable_position(deployment).await?;
+    let rpc = owner.rpc();
+    owner.transfer(&position, SENT_TO_POSITION)?.send().await?;
+    let rent_exempt = rent_exempt_balance(&owner, &position).await?;
+    let owner_lamports = rpc.get_balance(&owner.payer()).await?;
+
+    liquidate(deployment, &market_token, &position).await?;
+
+    // A payment to the funded wallet could not fail, and none is made.
+    assert_eq!(rpc.get_balance(&owner.payer()).await?, owner_lamports);
+    assert_eq!(
+        rpc.get_balance(&position).await?,
+        rent_exempt + SENT_TO_POSITION
+    );
 
     Ok(())
 }
@@ -468,7 +424,7 @@ async fn a_liquidation_with_zero_delay_closes_the_position_and_pays_the_owner() 
             drain(deployment, &owner, &signer).await?;
             let rent_exempt = rent_exempt_balance(&owner, &position).await?;
 
-            liquidate(deployment, &market_token, &position, false).await?;
+            liquidate(deployment, &market_token, &position).await?;
 
             assert_eq!(rpc.get_balance(&position).await?, 0);
             assert_eq!(
@@ -497,18 +453,18 @@ async fn a_full_adl_credits_nothing_to_an_empty_owner() -> eyre::Result<()> {
         let before = orders_of(deployment, &owner.payer()).await?;
         let size = position_size(&owner, &position).await?;
 
-        auto_deleverage(deployment, &position, size, false).await?;
+        auto_deleverage(deployment, &position, size).await?;
 
         assert_eq!(rpc.get_balance(&owner.payer()).await?, 0);
         // The part of the position cut rent an auto-deleveraging does not pay
         // to the keeper stays in the account.
         assert_eq!(
             rpc.get_balance(&position).await?,
-            rent_exempt + ADL_UNPAID_CUT_RENT
+            rent_exempt + MIN_EXECUTION_LAMPORTS
         );
 
         let order = new_order(deployment, &owner.payer(), &before).await?;
-        close_as_keeper(deployment, &order).await?;
+        close_as_keeper(deployment, &owner, &order).await?;
         eyre::Ok(())
     })
     .await?;
@@ -556,12 +512,12 @@ async fn a_full_adl_with_zero_delay_closes_the_position_and_pays_the_owner() -> 
                 drain(deployment, &owner, &signer).await?;
                 let size = position_size(&owner, &position).await?;
 
-                auto_deleverage(deployment, &position, size, false).await?;
+                auto_deleverage(deployment, &position, size).await?;
 
                 assert_eq!(rpc.get_balance(&position).await?, 0);
                 assert_eq!(
                     rpc.get_balance(&owner.payer()).await?,
-                    rent_exempt + ADL_UNPAID_CUT_RENT
+                    rent_exempt + MIN_EXECUTION_LAMPORTS
                 );
                 eyre::Ok(())
             })
