@@ -1045,7 +1045,14 @@ pub mod gmsol_evm_proxy {
     ///
     /// The submitter funds the rent shortfall of both Store accounts for the
     /// spaces Store allocates. A Store change to either space needs this program
-    /// upgraded first or together.
+    /// upgraded first or together. The rent stays in the proxy's Store User and
+    /// referral code accounts and is not returned: neither Store nor this
+    /// program has an instruction that closes them.
+    ///
+    /// The proxy owns the registered code. Store moves a code to another owner
+    /// only when the owner signs `transfer_referral_code` and the recipient
+    /// signs `accept_referral_code`. No intent calls either, so a code
+    /// registered through a proxy stays with that proxy.
     ///
     /// # Errors
     /// - Anchor account validation, account borrowing, Clock or Rent access fails.
