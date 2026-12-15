@@ -53,6 +53,11 @@ fn parse_evm_address(input: &str) -> crate::Result<EvmAddressBytes> {
 }
 
 /// Derive a proxy PDA from raw EVM address bytes encoded in hex.
+///
+/// # Note
+/// A proxy acts only on ECDSA signatures from its EVM address, so only an EOA
+/// can use it. Do not derive or fund a proxy for a contract wallet: tokens
+/// sent to that proxy cannot be withdrawn.
 #[wasm_bindgen]
 pub fn find_proxy_address(args: FindProxyAddressArgs) -> crate::Result<ProxyAddress> {
     let address_bytes = parse_evm_address(&args.evm_address)?;
