@@ -1094,17 +1094,15 @@ impl ExecuteOrderOperation<'_, '_> {
     /// longer execute, and neither can increase orders until the cut rent is
     /// restored.
     ///
-    /// Nothing is paid to the owner: a payment below the rent-exempt minimum
-    /// to an owner's wallet holding 0 lamports would fail the transaction.
+    /// Nothing is paid to the owner. The owner can empty their wallet, and a
+    /// transaction that leaves a wallet with more than 0 but less than the
+    /// rent-exempt minimum fails.
     ///
-    /// While the request change delay is set, the owner cannot withdraw what
-    /// they funded an emptied position account with: its rent-exempt minimum,
-    /// and the position cut rent or, after a position cut, the part of it the
-    /// executor was not paid (`Order::MIN_EXECUTION_LAMPORTS` for an
-    /// auto-deleveraging, and any drop in rent since the owner funded the
-    /// account). Increasing the position again uses them, since
-    /// `prepare_position` charges only what the account lacks. A later version
-    /// adds a way to withdraw them.
+    /// The owner cannot withdraw what the account holds once the executor is
+    /// paid: `close_empty_position` refuses while the request change delay is
+    /// set, until the next version lifts that refusal. It counts toward
+    /// increasing the position again: `prepare_position` charges exactly what
+    /// the account lacks of its rent-exempt minimum and the position cut rent.
     fn release_position_cut_rent(&self) -> Result<()> {
         let Some(position) = self.position else {
             return err!(CoreError::PositionIsRequired);

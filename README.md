@@ -155,6 +155,8 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 
 - While `RequestChangeDelay` is not zero, a liquidation or auto-deleveraging that empties a position invalidates the pending orders on it at once, without waiting for the delay. An owner who gets their own position liquidated cancels its orders this way, at the cost of the liquidation.
 
+- While `RequestChangeDelay` is not zero, position accounts stay open, so the owner cannot withdraw their lamports, including what is left after a liquidation or auto-deleveraging pays the keeper. These lamports count toward increasing the position again. The next version lets the owner close empty position accounts again.
+
 - An ORDER_KEEPER completes a requested cancel by executing the order, which cannot happen before the order's `valid_from_ts`. If `valid_from_ts` is later than the cancel's effective time, the cancel waits for it, unless the owner closes the order once `OracleMaxAge` has passed since the effective time.
 
 ### Price Impact
