@@ -100,6 +100,14 @@ pub struct ReferralCodeSet {
 }
 
 /// GT buyback spend by a successful RequestGtBuyback intent.
+///
+/// # Note
+/// This program emits the event through a self-CPI inside the
+/// `request_gt_buyback` instruction that made the spend. That instruction's
+/// `chain_id` and `decimals` arguments are the chain ID and the decimals the
+/// EVM owner signed, and its `vault` account is the Vault whose GT was spent.
+/// Store's `GtAllowanceConsumed` event from the same instruction also names
+/// that Vault as `owner`. Config may record a different Vault now.
 #[event]
 pub struct GtBuybackRequested {
     /// Proxy whose GT quota was spent.
@@ -750,6 +758,13 @@ pub mod gmsol_evm_proxy {
     /// # Arguments
     /// - `kind`: Address to change.
     ///
+    /// # Note
+    /// `request_gt_buyback` needs the GT Verifier and the SR Verifier to sign
+    /// the same transaction. Recording a Verifier checks only that the address
+    /// is non-zero and differs from the other Verifier, not that both can sign
+    /// one transaction. For example, two multisig vaults whose executor signs
+    /// for one vault per transaction cannot.
+    ///
     /// # Errors
     /// - Returns `NotConfigAdmin` for a signer other than the current admin.
     ///   Anchor rejects a missing signer or noncanonical Config.
@@ -1172,6 +1187,10 @@ pub mod gmsol_evm_proxy {
     /// Each spend is on chain as an SR (sell request) under the proxy account. A
     /// CR (claim request) is GT Buyback's payout for an SR.
     ///
+    /// The program records no GT quota for an EVM address and checks no spend
+    /// against one. `gt_quota_spent` only records the total Vault GT spent
+    /// through the proxy account. The GT Verifier enforces the GT quota.
+    ///
     /// The program assumes:
     ///
     /// - GT Verifier: no EVM address spends beyond its GT quota; where one
@@ -1180,8 +1199,8 @@ pub mod gmsol_evm_proxy {
     ///   indexer data, which never decreases; co-signs only an amount within
     ///   the EVM address's GT quota, less the proxy account's `gt_quota_spent`
     ///   and the amounts of its signed transactions that are neither finalized
-    ///   nor past their deadline; and fills in the proxy account's next SR
-    ///   sequence and a quota reference slot.
+    ///   nor past their deadline on Solana's Clock; and fills in the proxy
+    ///   account's next SR sequence and a quota reference slot.
     /// - SR Verifier: every spend lands as an authoritative SR; where one does
     ///   not, it is the SR Verifier's responsibility and is resolved through
     ///   governance. The SR Verifier co-signs only after checking the season
