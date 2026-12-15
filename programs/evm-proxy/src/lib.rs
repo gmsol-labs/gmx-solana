@@ -596,6 +596,11 @@ pub mod gmsol_evm_proxy {
     /// - `chain_id`: Full-width big-endian EVM chain ID.
     /// - `allowed`: Desired membership.
     ///
+    /// # Note
+    /// The allowlist limits which chain IDs an intent's signing domain can
+    /// carry. A valid signature for an allowed chain ID does not show that the
+    /// EVM address has any activity on that chain.
+    ///
     /// # Errors
     /// - Returns `NotConfigAdmin` for a signer other than the current admin.
     ///   Anchor rejects a missing signer or noncanonical Config.
@@ -841,8 +846,10 @@ pub mod gmsol_evm_proxy {
     /// - `recovery_id`: The recovery ID of the signature, zero or one.
     ///
     /// # Note
-    /// The program rebuilds the digest from these arguments and the accounts,
-    /// so the signature binds each of them.
+    /// The EVM owner signs the proxy account, `nonce` and `deadline`, and the
+    /// domain: this program, Config's Store and genesis hash, and `chain_id`.
+    /// Config's pause flag and chain allowlist are checked at execution and
+    /// are not signed. The submitter is not signed.
     ///
     /// # Errors
     /// - Anchor account validation, account borrowing or Clock access fails.
@@ -904,8 +911,13 @@ pub mod gmsol_evm_proxy {
     /// - `recovery_id`: The recovery ID of the signature, zero or one.
     ///
     /// # Note
-    /// The program rebuilds the digest from these arguments and the accounts,
-    /// so the signature binds each of them.
+    /// The EVM owner signs the proxy account, the mint, `amount`, `decimals`,
+    /// the recipient, `nonce` and `deadline`, and the domain: this program,
+    /// Config's Store and genesis hash, and `chain_id`. The source and the
+    /// destination are the associated token accounts of the proxy and the
+    /// recipient for the signed mint. Config's pause flag and chain allowlist
+    /// are checked at execution and are not signed. The submitter is not
+    /// signed.
     ///
     /// # Errors
     /// - Anchor account validation, account borrowing or Clock access fails.
@@ -1009,8 +1021,12 @@ pub mod gmsol_evm_proxy {
     /// - `recovery_id`: The recovery ID of the signature, zero or one.
     ///
     /// # Note
-    /// The program rebuilds the digest from these arguments and the accounts,
-    /// so the signature binds each of them.
+    /// The EVM owner signs the proxy account, `code`, `nonce` and `deadline`,
+    /// and the domain: this program, Config's Store and genesis hash, and
+    /// `chain_id`. The code is registered in Config's Store, and the Store User
+    /// and referral code accounts are derived from that Store with the proxy
+    /// and the code. Config's pause flag and chain allowlist are checked at
+    /// execution and are not signed. The submitter is not signed.
     ///
     /// The submitter funds the rent shortfall of both Store accounts for the
     /// spaces Store allocates. A Store change to either space needs this program
@@ -1140,14 +1156,18 @@ pub mod gmsol_evm_proxy {
     /// - `quota_reference_slot`: The quota reference slot.
     ///
     /// # Note
-    /// The program rebuilds the digest from `chain_id`, `amount`, `decimals`,
-    /// `season_id`, `nonce`, `deadline`, the proxy account and Config, so the
-    /// signature binds each of them.
+    /// The EVM owner signs the proxy account, `amount`, `decimals`,
+    /// `season_id`, `nonce` and `deadline`, and the domain: this program,
+    /// Config's Store and genesis hash, and `chain_id`. Config's pause flag
+    /// and chain allowlist are checked at execution and are not signed.
     ///
-    /// `sr_sequence`, `quota_reference_slot`, the payer and the window come
-    /// from the Verifiers' transaction and are not signed by the EVM owner. The
-    /// payer pays the rent of a GtExchange this request creates and becomes its
-    /// rent receiver.
+    /// The GT Verifier, the SR Verifier and the Vault are not signed. They must
+    /// match the ones Config records at execution, which the Config admin can
+    /// change after the EVM owner signs. `decimals` must match Store's GT
+    /// decimals at execution. `sr_sequence`, `quota_reference_slot`, the payer
+    /// and the window come from the Verifiers' transaction and are not signed
+    /// by the EVM owner. The payer pays the rent of a GtExchange this request
+    /// creates and becomes its rent receiver.
     ///
     /// Each spend is on chain as an SR (sell request) under the proxy account. A
     /// CR (claim request) is GT Buyback's payout for an SR.
