@@ -29,6 +29,17 @@ pub mod gmsol_treasury {
     }
 
     /// Set treasury vault config.
+    ///
+    /// # Warnings
+    /// Each treasury vault config has its own GT Bank for a GT exchange window.
+    /// `prepare_gt_bank`, `sync_gt_bank_v2`, `confirm_gt_buyback`,
+    /// `complete_gt_exchange` and `complete_gt_exchange_v2` use only the active
+    /// config's GT Bank, and a window is confirmed only once. Switching the
+    /// config while a window is not confirmed and another config's GT Bank
+    /// holds funds for it leaves those funds out of the confirmation, and an
+    /// empty GT Bank can settle the window at zero. Switching after
+    /// confirmation leaves the window's exchanges unable to complete until
+    /// their GT Bank's config is active again.
     #[access_control(CpiAuthenticate::only(&ctx, roles::TREASURY_ADMIN))]
     pub fn set_treasury_vault_config(ctx: Context<SetTreasuryVaultConfig>) -> Result<()> {
         instructions::unchecked_set_treasury_vault_config(ctx)
