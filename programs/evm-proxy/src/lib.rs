@@ -534,6 +534,18 @@ pub struct ConfigAddressChanged {
 }
 
 /// EVM proxy instructions.
+///
+/// # Notes
+/// - Every intent needs an ECDSA (secp256k1) signature that recovers to the
+///   proxy's EVM address, and only an EOA can produce one. Contract wallets
+///   cannot use a proxy, and tokens sent to a contract wallet's proxy cannot
+///   be withdrawn. An EIP-7702 account keeps its EOA key and can sign with it.
+/// - No intent spends GT held by a proxy, such as the referral rewards Store
+///   mints to the proxy's Store User account. `request_gt_buyback` spends
+///   only the Vault's GT.
+/// - No intent moves native SOL out of a proxy or closes its token accounts,
+///   so native SOL sent to a proxy and the rent of its token accounts cannot
+///   be recovered. `withdraw` leaves the proxy's token account open.
 #[program]
 pub mod gmsol_evm_proxy {
     use super::*;
