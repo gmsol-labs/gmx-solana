@@ -2143,7 +2143,19 @@
     {
       "name": "set_treasury_vault_config",
       "docs": [
-        "Set treasury vault config."
+        "Set treasury vault config.",
+        "",
+        "# Warnings",
+        "Each treasury vault config has its own GT Bank for a GT exchange window,",
+        "and `prepare_gt_bank`, `sync_gt_bank_v2`, `confirm_gt_buyback`,",
+        "`complete_gt_exchange` and `complete_gt_exchange_v2` only use the GT Bank",
+        "of the active config. Note that a window can only be confirmed once, so",
+        "if the config is switched before a window is confirmed, the funds held",
+        "for that window by the GT Bank of another config are not included in the",
+        "confirmation, and the window may be settled at zero if the GT Bank of the",
+        "new config is empty. If the config is switched after a window is",
+        "confirmed, the exchanges of that window cannot be completed until the",
+        "config of their GT Bank is active again."
       ],
       "discriminator": [
         243,
