@@ -56,9 +56,10 @@ fn parse_evm_address(input: &str) -> crate::Result<EvmAddressBytes> {
 ///
 /// # Note
 /// A proxy only accepts intents signed with an ECDSA signature by its EVM
-/// address, so only EOAs can use a proxy. Note that tokens sent to the proxy
-/// of a contract wallet cannot be withdrawn, so a proxy should not be funded
-/// for a contract wallet.
+/// address, so only EOAs can use a proxy, including EIP-7702 accounts, which
+/// can still sign with their EOA key. Note that a contract wallet cannot sign
+/// intents, so its proxy should not be funded, since tokens sent to it cannot
+/// be withdrawn.
 #[wasm_bindgen]
 pub fn find_proxy_address(args: FindProxyAddressArgs) -> crate::Result<ProxyAddress> {
     let address_bytes = parse_evm_address(&args.evm_address)?;

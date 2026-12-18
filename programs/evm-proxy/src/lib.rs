@@ -549,9 +549,10 @@ pub struct ConfigAddressChanged {
 ///
 /// # Notes
 /// - Every intent must be signed with an ECDSA (secp256k1) signature that
-///   recovers to the proxy's EVM address, so only EOAs can use a proxy. An
-///   EIP-7702 account can still sign with its EOA key. Note that tokens sent
-///   to the proxy of a contract wallet cannot be withdrawn.
+///   recovers to the proxy's EVM address, so only EOAs can use a proxy,
+///   including EIP-7702 accounts, which can still sign with their EOA key.
+///   Note that a contract wallet cannot sign intents, so tokens sent to its
+///   proxy cannot be withdrawn.
 /// - GT buybacks only spend the Vault's GT. Note that GT held by a proxy,
 ///   e.g. the referral rewards Store mints to the proxy's Store User account,
 ///   cannot be spent through intents.
