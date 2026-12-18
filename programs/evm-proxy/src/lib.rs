@@ -557,8 +557,8 @@ pub struct ConfigAddressChanged {
 ///   e.g. the referral rewards Store mints to the proxy's Store User account,
 ///   cannot be spent through intents.
 /// - `withdraw` only transfers SPL tokens and leaves the proxy's token
-///   account open. Note that native SOL sent to a proxy and the rent of its
-///   token accounts cannot be recovered.
+///   account open, so native SOL sent to a proxy and the rent of its token
+///   accounts cannot be recovered.
 #[program]
 pub mod gmsol_evm_proxy {
     use super::*;
@@ -611,8 +611,8 @@ pub mod gmsol_evm_proxy {
     ///
     /// # Note
     /// The allowlist only limits which chain IDs can be used in the signing
-    /// domain of an intent. Note that a valid signature for an allowed chain ID
-    /// does not mean that the EVM address has any activity on that chain.
+    /// domain of an intent, so a valid signature for an allowed chain ID does
+    /// not mean that the EVM address has any activity on that chain.
     ///
     /// # Errors
     /// - Returns `NotConfigAdmin` for a signer other than the current admin.
@@ -869,9 +869,9 @@ pub mod gmsol_evm_proxy {
     /// # Note
     /// The EVM owner signs the proxy account, `nonce` and `deadline`, with the
     /// domain of this program, Config's Store and genesis hash, and `chain_id`.
-    /// Config's pause flag and chain allowlist are validated at execution. The
-    /// submitter is not part of the signed data, so any signer can submit the
-    /// intent.
+    /// At execution, the program validates the signature together with Config's
+    /// pause flag and chain allowlist. The submitter is not part of the signed
+    /// data, so any signer can submit the intent.
     ///
     /// # Errors
     /// - Anchor account validation, account borrowing or Clock access fails.
@@ -935,11 +935,12 @@ pub mod gmsol_evm_proxy {
     /// # Note
     /// The EVM owner signs the proxy account, the mint, `amount`, `decimals`,
     /// the recipient, `nonce` and `deadline`, with the domain of this program,
-    /// Config's Store and genesis hash, and `chain_id`. The source and the
-    /// destination must be the associated token accounts of the proxy and the
-    /// recipient for the signed mint. Config's pause flag and chain allowlist
-    /// are validated at execution. The submitter is not part of the signed
-    /// data, so any signer can submit the intent.
+    /// Config's Store and genesis hash, and `chain_id`. At execution, the
+    /// program validates the signature together with Config's pause flag and
+    /// chain allowlist, and the source and the destination must be the
+    /// associated token accounts of the proxy and the recipient for the signed
+    /// mint. The submitter is not part of the signed data, so any signer can
+    /// submit the intent.
     ///
     /// # Errors
     /// - Anchor account validation, account borrowing or Clock access fails.
@@ -1045,16 +1046,16 @@ pub mod gmsol_evm_proxy {
     /// # Note
     /// The EVM owner signs the proxy account, `code`, `nonce` and `deadline`,
     /// with the domain of this program, Config's Store and genesis hash, and
-    /// `chain_id`. The code is registered in Config's Store, with the Store User
-    /// and referral code accounts derived from that Store, the proxy and the
-    /// code. Config's pause flag and chain allowlist are validated at
-    /// execution. The submitter is not part of the signed data, so any signer
-    /// can submit the intent.
+    /// `chain_id`. At execution, the program validates the signature together
+    /// with Config's pause flag and chain allowlist, and registers the code in
+    /// Config's Store, with the Store User and referral code accounts derived
+    /// from that Store, the proxy and the code. The submitter is not part of
+    /// the signed data, so any signer can submit the intent.
     ///
     /// The submitter funds the rent shortfall of both Store accounts for the
-    /// spaces Store allocates. A Store change to either space needs this program
-    /// upgraded first or together. Note that this rent is not returned, since
-    /// the proxy's Store User and referral code accounts are never closed.
+    /// spaces Store allocates. Note that this rent is not returned, since the
+    /// proxy's Store User and referral code accounts are never closed. A Store
+    /// change to either space needs this program upgraded first or together.
     ///
     /// The registered code is owned by the proxy. Note that the code cannot be
     /// transferred to another owner, since Store requires the owner to sign
@@ -1186,17 +1187,17 @@ pub mod gmsol_evm_proxy {
     /// # Note
     /// The EVM owner signs the proxy account, `amount`, `decimals`,
     /// `season_id`, `nonce` and `deadline`, with the domain of this program,
-    /// Config's Store and genesis hash, and `chain_id`. Config's pause flag and
-    /// chain allowlist are validated at execution.
+    /// Config's Store and genesis hash, and `chain_id`. At execution, the
+    /// program validates the signature together with Config's pause flag and
+    /// chain allowlist, and validates `decimals` against Store's GT decimals.
     ///
     /// The GT Verifier, the SR Verifier and the Vault are not part of the signed
     /// data, and are validated against the ones recorded in Config at execution.
     /// Note that the Config admin may change them after the EVM owner signs.
-    /// `decimals` is validated against Store's GT decimals at execution.
-    /// `sr_sequence`, `quota_reference_slot`, the payer
-    /// and the window come from the Verifiers' transaction and are not signed
-    /// by the EVM owner. The payer pays the rent of a GtExchange this request
-    /// creates and becomes its rent receiver.
+    /// `sr_sequence`, `quota_reference_slot`, the payer and the window are not
+    /// signed either, and come from the Verifiers' transaction. The payer pays
+    /// the rent of a GtExchange this request creates and becomes its rent
+    /// receiver.
     ///
     /// Each spend is on chain as an SR (sell request) under the proxy account. A
     /// CR (claim request) is GT Buyback's payout for an SR.
