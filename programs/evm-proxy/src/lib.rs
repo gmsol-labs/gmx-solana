@@ -102,12 +102,16 @@ pub struct ReferralCodeSet {
 /// GT buyback spend by a successful RequestGtBuyback intent.
 ///
 /// # Note
-/// This program emits the event through a self-CPI inside the
-/// `request_gt_buyback` instruction that made the spend. That instruction's
-/// `chain_id` and `decimals` arguments are the chain ID and the decimals the
-/// EVM owner signed, and its `vault` account is the Vault whose GT was spent.
-/// Store's `GtAllowanceConsumed` event from the same instruction also names
-/// that Vault as `owner`. Config may record a different Vault now.
+/// This event is emitted through a self-CPI in the `request_gt_buyback`
+/// instruction that made the spend. The chain ID and the decimals signed by
+/// the EVM owner are the `chain_id` and `decimals` arguments of that
+/// instruction, and the Vault whose GT was spent is its `vault` account, which
+/// is also the `owner` in Store's `GtAllowanceConsumed` event from the same
+/// instruction.
+///
+/// Note that the Vault recorded in Config may change later, so the Vault of a
+/// buyback should always be read from the `vault` account of the same
+/// instruction instead of assuming it is the Vault currently in Config.
 #[event]
 pub struct GtBuybackRequested {
     /// Proxy whose GT quota was spent.
@@ -544,16 +548,16 @@ pub struct ConfigAddressChanged {
 /// EVM proxy instructions.
 ///
 /// # Notes
-/// - Every intent needs an ECDSA (secp256k1) signature that recovers to the
-///   proxy's EVM address, and only an EOA can produce one. Contract wallets
-///   cannot use a proxy, and tokens sent to a contract wallet's proxy cannot
-///   be withdrawn. An EIP-7702 account keeps its EOA key and can sign with it.
-/// - No intent spends GT held by a proxy, such as the referral rewards Store
-///   mints to the proxy's Store User account. `request_gt_buyback` spends
-///   only the Vault's GT.
-/// - No intent moves native SOL out of a proxy or closes its token accounts,
-///   so native SOL sent to a proxy and the rent of its token accounts cannot
-///   be recovered. `withdraw` leaves the proxy's token account open.
+/// - Every intent must be signed with an ECDSA (secp256k1) signature that
+///   recovers to the proxy's EVM address, so only EOAs can use a proxy. An
+///   EIP-7702 account can still sign with its EOA key. Note that tokens sent
+///   to the proxy of a contract wallet cannot be withdrawn.
+/// - GT buybacks only spend the Vault's GT. Note that GT held by a proxy,
+///   e.g. the referral rewards Store mints to the proxy's Store User account,
+///   cannot be spent through intents.
+/// - `withdraw` only transfers SPL tokens and leaves the proxy's token
+///   account open. Note that native SOL sent to a proxy and the rent of its
+///   token accounts cannot be recovered.
 #[program]
 pub mod gmsol_evm_proxy {
     use super::*;
@@ -605,9 +609,9 @@ pub mod gmsol_evm_proxy {
     /// - `allowed`: Desired membership.
     ///
     /// # Note
-    /// The allowlist limits which chain IDs an intent's signing domain can
-    /// carry. A valid signature for an allowed chain ID does not show that the
-    /// EVM address has any activity on that chain.
+    /// The allowlist only limits which chain IDs can be used in the signing
+    /// domain of an intent. Note that a valid signature for an allowed chain ID
+    /// does not mean that the EVM address has any activity on that chain.
     ///
     /// # Errors
     /// - Returns `NotConfigAdmin` for a signer other than the current admin.
@@ -759,11 +763,12 @@ pub mod gmsol_evm_proxy {
     /// - `kind`: Address to change.
     ///
     /// # Note
-    /// `request_gt_buyback` needs the GT Verifier and the SR Verifier to sign
-    /// the same transaction. Recording a Verifier checks only that the address
-    /// is non-zero and differs from the other Verifier, not that both can sign
-    /// one transaction. For example, two multisig vaults whose executor signs
-    /// for one vault per transaction cannot.
+    /// `request_gt_buyback` must be signed by both the GT Verifier and the SR
+    /// Verifier in the same transaction. This instruction only validates that a
+    /// Verifier is non-zero and differs from the other one, so it should be
+    /// ensured that both Verifiers can sign the same transaction, e.g. two
+    /// multisig vaults whose executor can only sign for one vault per
+    /// transaction would not work.
     ///
     /// # Errors
     /// - Returns `NotConfigAdmin` for a signer other than the current admin.
@@ -861,10 +866,11 @@ pub mod gmsol_evm_proxy {
     /// - `recovery_id`: The recovery ID of the signature, zero or one.
     ///
     /// # Note
-    /// The EVM owner signs the proxy account, `nonce` and `deadline`, and the
-    /// domain: this program, Config's Store and genesis hash, and `chain_id`.
-    /// Config's pause flag and chain allowlist are checked at execution and
-    /// are not signed. The submitter is not signed.
+    /// The EVM owner signs the proxy account, `nonce` and `deadline`, with the
+    /// domain of this program, Config's Store and genesis hash, and `chain_id`.
+    /// Config's pause flag and chain allowlist are validated at execution. The
+    /// submitter is not part of the signed data, so any signer can submit the
+    /// intent.
     ///
     /// # Errors
     /// - Anchor account validation, account borrowing or Clock access fails.
@@ -927,12 +933,12 @@ pub mod gmsol_evm_proxy {
     ///
     /// # Note
     /// The EVM owner signs the proxy account, the mint, `amount`, `decimals`,
-    /// the recipient, `nonce` and `deadline`, and the domain: this program,
+    /// the recipient, `nonce` and `deadline`, with the domain of this program,
     /// Config's Store and genesis hash, and `chain_id`. The source and the
-    /// destination are the associated token accounts of the proxy and the
+    /// destination must be the associated token accounts of the proxy and the
     /// recipient for the signed mint. Config's pause flag and chain allowlist
-    /// are checked at execution and are not signed. The submitter is not
-    /// signed.
+    /// are validated at execution. The submitter is not part of the signed
+    /// data, so any signer can submit the intent.
     ///
     /// # Errors
     /// - Anchor account validation, account borrowing or Clock access fails.
@@ -1037,22 +1043,21 @@ pub mod gmsol_evm_proxy {
     ///
     /// # Note
     /// The EVM owner signs the proxy account, `code`, `nonce` and `deadline`,
-    /// and the domain: this program, Config's Store and genesis hash, and
-    /// `chain_id`. The code is registered in Config's Store, and the Store User
-    /// and referral code accounts are derived from that Store with the proxy
-    /// and the code. Config's pause flag and chain allowlist are checked at
-    /// execution and are not signed. The submitter is not signed.
+    /// with the domain of this program, Config's Store and genesis hash, and
+    /// `chain_id`. The code is registered in Config's Store, with the Store User
+    /// and referral code accounts derived from that Store, the proxy and the
+    /// code. Config's pause flag and chain allowlist are validated at
+    /// execution. The submitter is not part of the signed data, so any signer
+    /// can submit the intent.
     ///
     /// The submitter funds the rent shortfall of both Store accounts for the
     /// spaces Store allocates. A Store change to either space needs this program
-    /// upgraded first or together. The rent stays in the proxy's Store User and
-    /// referral code accounts and is not returned: neither Store nor this
-    /// program has an instruction that closes them.
+    /// upgraded first or together. Note that this rent is not returned, since
+    /// the proxy's Store User and referral code accounts are never closed.
     ///
-    /// The proxy owns the registered code. Store moves a code to another owner
-    /// only when the owner signs `transfer_referral_code` and the recipient
-    /// signs `accept_referral_code`. No intent calls either, so a code
-    /// registered through a proxy stays with that proxy.
+    /// The registered code is owned by the proxy. Note that the code cannot be
+    /// transferred to another owner, since Store requires the owner to sign
+    /// `transfer_referral_code` and no intent supports it.
     ///
     /// # Errors
     /// - Anchor account validation, account borrowing, Clock or Rent access fails.
@@ -1179,14 +1184,15 @@ pub mod gmsol_evm_proxy {
     ///
     /// # Note
     /// The EVM owner signs the proxy account, `amount`, `decimals`,
-    /// `season_id`, `nonce` and `deadline`, and the domain: this program,
-    /// Config's Store and genesis hash, and `chain_id`. Config's pause flag
-    /// and chain allowlist are checked at execution and are not signed.
+    /// `season_id`, `nonce` and `deadline`, with the domain of this program,
+    /// Config's Store and genesis hash, and `chain_id`. Config's pause flag and
+    /// chain allowlist are validated at execution.
     ///
-    /// The GT Verifier, the SR Verifier and the Vault are not signed. They must
-    /// match the ones Config records at execution, which the Config admin can
-    /// change after the EVM owner signs. `decimals` must match Store's GT
-    /// decimals at execution. `sr_sequence`, `quota_reference_slot`, the payer
+    /// The GT Verifier, the SR Verifier and the Vault are not part of the signed
+    /// data, and are validated against the ones recorded in Config at execution.
+    /// Note that the Config admin may change them after the EVM owner signs.
+    /// `decimals` is validated against Store's GT decimals at execution.
+    /// `sr_sequence`, `quota_reference_slot`, the payer
     /// and the window come from the Verifiers' transaction and are not signed
     /// by the EVM owner. The payer pays the rent of a GtExchange this request
     /// creates and becomes its rent receiver.
