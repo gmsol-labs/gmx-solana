@@ -58,8 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - sdk(sdk): Added Config instruction builders, the `set_proxy_config_address` and `clear_proxy_config_address` client operations, account decoding (with `next_admin`, `is_paused`, `gt_verifier`, `sr_verifier` and `vault` readers on `Config` and its allowed chains as a fixed map), and an initialization API that checks the supplied genesis hash against its configured RPC before sending and verifies the immutable Store and hash after confirmation. `ClientOptions` selects the EVM proxy deployment with `evm_proxy_program_id`.
 - sdk(decode): Added `EvmProxyCPIEvent` for EVM proxy Config CPI events behind the `evm-proxy` feature.
 - sdk(js): Added `find_proxy_config_address` for the singleton Config PDA.
-- programs(evm-proxy): Added `create_proxy_idempotent` for a permanent account derived from a 20-byte EVM address. Any payer can create it without gaining authority over the proxy.
+- programs(evm-proxy): Added `create_proxy_idempotent` for a permanent account derived from a 20-byte EVM address. Any payer can create it without gaining authority over the proxy. The call that creates the proxy emits `ProxyCreated`; a call on an existing proxy emits nothing.
 - sdk(sdk): Added `find_proxy_address` to derive an EVM proxy address and bump.
+- sdk(decode): Added the `ProxyCreated` CPI event to `EvmProxyCPIEvent`.
 - sdk(js): Added `find_proxy_address` with a hex EVM address and optional program ID.
 
 ### Changed

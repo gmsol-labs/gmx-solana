@@ -1,6 +1,8 @@
 use std::ops::Deref;
 
-use crate::anchor_test::setup::{current_deployment, Deployment, GT_EXCHANGE_WINDOW_LOCK};
+use crate::anchor_test::setup::{
+    create_proxy_instruction, current_deployment, Deployment, GT_EXCHANGE_WINDOW_LOCK,
+};
 use anchor_spl::{token::spl_token::error::TokenError, token_2022::spl_token_2022};
 use eyre::OptionExt;
 use futures_util::{stream, StreamExt};
@@ -41,7 +43,6 @@ use solana_sdk::{
     commitment_config::CommitmentConfig,
     pubkey::Pubkey,
     signature::{Keypair, Signature, Signer},
-    system_program,
 };
 
 type PolicyClient = Client<SignerRef>;
@@ -163,23 +164,25 @@ async fn proxy_account_creation_records_evm_address() -> eyre::Result<()> {
     let deployment = current_deployment().await?;
     let _guard = deployment.use_accounts().await?;
     let client = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
-    let evm_address = [0x23; evm_proxy::EVM_ADDRESS_LEN];
+    let evm_address = [
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff, 0x12, 0x34, 0x56, 0x78,
+    ];
     let (proxy_address, bump) = solana_sdk::pubkey::Pubkey::find_program_address(
         &[evm_proxy::PROXY_SEED, &evm_address],
         &evm_proxy::ID,
     );
 
-    client
-        .store_transaction()
-        .program(evm_proxy::ID)
-        .anchor_args(evm_proxy::instruction::CreateProxyIdempotent { evm_address })
-        .anchor_accounts(evm_proxy::accounts::CreateProxyIdempotent {
-            payer: client.payer(),
-            proxy: proxy_address,
-            system_program: system_program::ID,
-        })
-        .send()
-        .await?;
+    let signature = send(client.store_transaction().pre_instruction(
+        create_proxy_instruction(&client, proxy_address, evm_address),
+        true,
+    ))
+    .await?;
+    let EvmProxyCPIEvent::ProxyCreated(created) = event(&client, signature).await? else {
+        eyre::bail!("expected ProxyCreated CPI event");
+    };
+    assert_eq!(created.proxy, proxy_address);
+    assert_eq!(created.evm_address, evm_address);
 
     let account = client.rpc().get_account(&proxy_address).await?;
     assert_eq!(account.owner, evm_proxy::ID);
@@ -211,17 +214,12 @@ async fn proxy_second_payer_preserves_existing_account() -> eyre::Result<()> {
     let evm_address = [0x34; evm_proxy::EVM_ADDRESS_LEN];
     let proxy = Deployment::create_evm_proxy(&first_payer, evm_address).await?;
     let before = first_payer.rpc().get_account(&proxy).await?;
-    second_payer
-        .store_transaction()
-        .program(evm_proxy::ID)
-        .anchor_args(evm_proxy::instruction::CreateProxyIdempotent { evm_address })
-        .anchor_accounts(evm_proxy::accounts::CreateProxyIdempotent {
-            payer: second_payer.payer(),
-            proxy,
-            system_program: system_program::ID,
-        })
-        .send()
-        .await?;
+    let signature = send(second_payer.store_transaction().pre_instruction(
+        create_proxy_instruction(second_payer, proxy, evm_address),
+        true,
+    ))
+    .await?;
+    assert!(events(second_payer, signature).await?.is_empty());
     assert_eq!(second_payer.rpc().get_account(&proxy).await?, before);
     Ok(())
 }
@@ -238,15 +236,10 @@ async fn proxy_creation_rejects_mismatched_address() -> eyre::Result<()> {
         gmsol_sdk::pda::find_proxy_address(&mismatched_address, &evm_proxy::ID).0;
     let error = client
         .store_transaction()
-        .program(evm_proxy::ID)
-        .anchor_args(evm_proxy::instruction::CreateProxyIdempotent {
-            evm_address: mismatched_address,
-        })
-        .anchor_accounts(evm_proxy::accounts::CreateProxyIdempotent {
-            payer: client.payer(),
-            proxy,
-            system_program: system_program::ID,
-        })
+        .pre_instruction(
+            create_proxy_instruction(&client, proxy, mismatched_address),
+            true,
+        )
         .send()
         .await
         .expect_err("a mismatched EVM address must fail seed validation");
