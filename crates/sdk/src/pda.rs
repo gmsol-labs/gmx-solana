@@ -638,6 +638,13 @@ pub fn find_proxy_config_address(program_id: &Pubkey) -> (Pubkey, u8) {
 }
 
 /// Find the proxy PDA for a raw 20-byte EVM address.
+///
+/// # Note
+/// A proxy only accepts intents signed with an ECDSA signature by its EVM
+/// address, so only EOAs can use a proxy, including EIP-7702 accounts, which
+/// can still sign with their EOA key. Note that a contract wallet cannot sign
+/// intents, so its proxy should not be funded, since tokens sent to it cannot
+/// be withdrawn.
 #[cfg(feature = "evm-proxy")]
 pub fn find_proxy_address(evm_address: &EvmAddressBytes, program_id: &Pubkey) -> (Pubkey, u8) {
     use gmsol_programs::gmsol_evm_proxy::constants::PROXY_SEED;
