@@ -122,7 +122,7 @@ async fn action_state(owner: &Client<SignerRef>, order: &Pubkey) -> eyre::Result
     Ok(owner.order(order).await?.header.action_state()?)
 }
 
-fn is_cut_rent_released(state: &PositionState) -> bool {
+pub(super) fn is_cut_rent_released(state: &PositionState) -> bool {
     PositionFlagContainer::from_value(state.flags).get_flag(PositionFlag::CutRentReleased)
 }
 

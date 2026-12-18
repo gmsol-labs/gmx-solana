@@ -7,6 +7,7 @@
 //! Every test takes the set's exclusive guard: they change the liquidation
 //! market config, the synthetic SOL feed and the request change delay.
 
+use eyre::OptionExt;
 use gmsol_programs::gmsol_store::accounts::Order;
 use gmsol_sdk::{
     client::ops::{ExchangeOps, MarketOps, SystemProgramOps, TokenConfigOps, UserOps},
@@ -15,20 +16,31 @@ use gmsol_sdk::{
     Client,
 };
 use gmsol_solana_utils::signer::{shared_signer, SignerRef};
-use gmsol_utils::{market::MarketConfigKey, oracle::PriceProviderKind};
-use solana_sdk::{pubkey::Pubkey, signature::Keypair, system_instruction};
+use gmsol_utils::{
+    market::{MarketConfigKey, MarketFlag},
+    oracle::PriceProviderKind,
+};
+use solana_client::{
+    rpc_client::GetConfirmedSignaturesForAddress2Config, rpc_config::RpcTransactionConfig,
+};
+use solana_sdk::{
+    commitment_config::CommitmentConfig,
+    pubkey::Pubkey,
+    signature::{Keypair, Signature},
+    system_instruction,
+};
 use std::collections::BTreeMap;
 use tokio::sync::OnceCell;
 
 use super::{
     order_and_escrow_lamports,
     position::{
-        execute, liquidate, liquidation_market, rent_exempt_balance, LIQUIDATION_COLLATERAL_AMOUNT,
-        LIQUIDATION_COLLATERAL_TOKEN, LIQUIDATION_POSITION_SIZE_USD,
+        execute, is_cut_rent_released, liquidate, liquidation_market, rent_exempt_balance,
+        LIQUIDATION_COLLATERAL_AMOUNT, LIQUIDATION_COLLATERAL_TOKEN, LIQUIDATION_POSITION_SIZE_USD,
     },
     request_change_deployment_alone,
     setup::Deployment,
-    TEST_REQUEST_CHANGE_DELAY,
+    transaction_fee, TEST_REQUEST_CHANGE_DELAY,
 };
 
 /// Lamports the owner sends straight to the position account.
@@ -207,9 +219,34 @@ async fn set_index_feed(
     Ok(())
 }
 
+/// Update the short ADL flag of `market_token` with prices from now on.
+async fn update_short_adl(deployment: &Deployment, market_token: &Pubkey) -> eyre::Result<()> {
+    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
+    let now = Deployment::clock_timestamp(&keeper).await?;
+    let mut update = keeper.update_adl(
+        &deployment.store,
+        &deployment.oracle(),
+        market_token,
+        false,
+        true,
+    )?;
+    deployment
+        .execute_with_latest_pyth(
+            &mut update,
+            Some(time::OffsetDateTime::from_unix_timestamp(now)?),
+            None,
+            None,
+            true,
+            true,
+        )
+        .await?;
+    tracing::info!("updated the ADL state for shorts");
+    Ok(())
+}
+
 /// Run `fut` with the index token of [`WSOL_MARKET`] priced by the USDC feed,
 /// so that every short on the market is in profit and the short side needs
-/// ADL, and restore the SOL feed however it ends.
+/// ADL, and restore the SOL feed and short ADL state however it ends.
 ///
 /// Price adjustment is off and the max deviation factor wider meanwhile: with
 /// the setup's factor and the token's precision, adjustment turns a USDC price
@@ -237,30 +274,23 @@ where
     .await?;
 
     let result = AssertUnwindSafe(async {
-        let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
-        let mut update = keeper.update_adl(
-            &deployment.store,
-            &deployment.oracle(),
-            market_token,
-            false,
-            true,
-        )?;
-        deployment
-            .execute_with_pyth(&mut update, None, true, true)
-            .await?;
-        tracing::info!("updated the ADL state for shorts");
+        update_short_adl(deployment, market_token).await?;
         fut.await
     })
     .catch_unwind()
     .await;
 
-    let restored = set_index_feed(
-        deployment,
-        market_token,
-        sol_feed,
-        SETUP_MAX_DEVIATION_FACTOR,
-        true,
-    )
+    let restored = async {
+        set_index_feed(
+            deployment,
+            market_token,
+            sol_feed,
+            SETUP_MAX_DEVIATION_FACTOR,
+            true,
+        )
+        .await?;
+        update_short_adl(deployment, market_token).await
+    }
     .await;
     let value = match result {
         Ok(result) => result?,
@@ -324,6 +354,54 @@ async fn new_order(
         .ok_or_else(|| eyre::eyre!("the position cut must leave its order open"))
 }
 
+/// Check that the transaction that created `order` cost the keeper
+/// `expected_unrefunded` plus its transaction fee: the position paid the
+/// rest of the order and escrow rent to the keeper.
+async fn assert_keeper_cut_cost(
+    deployment: &Deployment,
+    order: &Pubkey,
+    expected_unrefunded: u64,
+) -> eyre::Result<()> {
+    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
+    let rpc = keeper.rpc();
+    let signatures = rpc
+        .get_signatures_for_address_with_config(
+            order,
+            GetConfirmedSignaturesForAddress2Config {
+                commitment: Some(CommitmentConfig::confirmed()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let signature: Signature = signatures
+        .iter()
+        .rev()
+        .find(|status| status.err.is_none())
+        .ok_or_eyre("the position cut transaction must exist")?
+        .signature
+        .parse()?;
+    let transaction = rpc
+        .get_transaction_with_config(
+            &signature,
+            RpcTransactionConfig {
+                encoding: None,
+                commitment: Some(CommitmentConfig::confirmed()),
+                max_supported_transaction_version: Some(0),
+            },
+        )
+        .await?;
+    let meta = transaction
+        .transaction
+        .meta
+        .ok_or_eyre("the transaction must have a status")?;
+    // Account 0 is the fee payer (the keeper).
+    let keeper_spent = meta.pre_balances[0]
+        .checked_sub(meta.post_balances[0])
+        .ok_or_eyre("the keeper balance must not increase on a position cut")?;
+    assert_eq!(keeper_spent, expected_unrefunded + meta.fee);
+    Ok(())
+}
+
 /// Close the order a position cut left open as the keeper, and check that the
 /// owner gets exactly what the order and its escrow accounts hold.
 async fn close_as_keeper(
@@ -380,6 +458,7 @@ async fn a_liquidation_credits_nothing_to_an_empty_owner() -> eyre::Result<()> {
     );
 
     let order = new_order(deployment, &owner.payer(), &before).await?;
+    assert_keeper_cut_cost(deployment, &order, 0).await?;
     close_as_keeper(deployment, &owner, &order).await?;
 
     Ok(())
@@ -396,6 +475,7 @@ async fn a_liquidation_credits_nothing_to_a_funded_owner() -> eyre::Result<()> {
     owner.transfer(&position, SENT_TO_POSITION)?.send().await?;
     let rent_exempt = rent_exempt_balance(&owner, &position).await?;
     let owner_lamports = rpc.get_balance(&owner.payer()).await?;
+    let before = orders_of(deployment, &owner.payer()).await?;
 
     liquidate(deployment, &market_token, &position).await?;
 
@@ -404,6 +484,74 @@ async fn a_liquidation_credits_nothing_to_a_funded_owner() -> eyre::Result<()> {
     assert_eq!(
         rpc.get_balance(&position).await?,
         rent_exempt + SENT_TO_POSITION
+    );
+    let order = new_order(deployment, &owner.payer(), &before).await?;
+    assert_keeper_cut_cost(deployment, &order, 0).await?;
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn restoring_an_overfunded_position_charges_nothing_and_pays_nothing_out() -> eyre::Result<()>
+{
+    let (deployment, _guard) = request_change_deployment_alone().await?;
+    let span = tracing::info_span!(
+        "restoring_an_overfunded_position_charges_nothing_and_pays_nothing_out"
+    );
+    let _enter = span.enter();
+
+    let (owner, _signer, market_token, position) = liquidatable_position(deployment).await?;
+    let rpc = owner.rpc();
+    let funded_lamports = rpc.get_balance(&position).await?;
+    let rent_exempt = rent_exempt_balance(&owner, &position).await?;
+    // Leave the account above its rent-exempt minimum plus position cut rent
+    // even after the liquidation pays the keeper.
+    let excess = funded_lamports;
+    owner.transfer(&position, excess)?.send().await?;
+    let owner_lamports = rpc.get_balance(&owner.payer()).await?;
+    let before = orders_of(deployment, &owner.payer()).await?;
+
+    liquidate(deployment, &market_token, &position).await?;
+
+    let expected_position = rent_exempt + excess;
+    assert!(expected_position > funded_lamports);
+    assert_eq!(rpc.get_balance(&owner.payer()).await?, owner_lamports);
+    assert_eq!(rpc.get_balance(&position).await?, expected_position);
+    let order = new_order(deployment, &owner.payer(), &before).await?;
+    assert_keeper_cut_cost(deployment, &order, 0).await?;
+
+    deployment
+        .mint_or_transfer_to(
+            LIQUIDATION_COLLATERAL_TOKEN,
+            &owner.payer(),
+            LIQUIDATION_COLLATERAL_AMOUNT,
+        )
+        .await?;
+    let owner_before_increase = rpc.get_balance(&owner.payer()).await?;
+    let (rpc_tx, increase) = owner
+        .market_increase(
+            &deployment.store,
+            &market_token,
+            true,
+            LIQUIDATION_COLLATERAL_AMOUNT,
+            false,
+            LIQUIDATION_POSITION_SIZE_USD * MARKET_USD_UNIT,
+        )
+        .build_with_address()
+        .await?;
+    let signature = rpc_tx.send().await?;
+
+    // `prepare_position` charges nothing into the overfunded position account
+    // and pays nothing out of it.
+    assert_eq!(rpc.get_balance(&position).await?, expected_position);
+    assert!(!is_cut_rent_released(
+        &owner.position(&position).await?.state
+    ));
+    let increase_lamports = order_and_escrow_lamports(&owner, &increase).await?;
+    let fee = transaction_fee(&owner, &signature).await?;
+    assert_eq!(
+        rpc.get_balance(&owner.payer()).await?,
+        owner_before_increase - increase_lamports - fee
     );
 
     Ok(())
@@ -423,6 +571,7 @@ async fn a_liquidation_with_zero_delay_closes_the_position_and_pays_the_owner() 
             owner.transfer(&position, SENT_TO_POSITION)?.send().await?;
             drain(deployment, &owner, &signer).await?;
             let rent_exempt = rent_exempt_balance(&owner, &position).await?;
+            let before = orders_of(deployment, &owner.payer()).await?;
 
             liquidate(deployment, &market_token, &position).await?;
 
@@ -431,6 +580,8 @@ async fn a_liquidation_with_zero_delay_closes_the_position_and_pays_the_owner() 
                 rpc.get_balance(&owner.payer()).await?,
                 rent_exempt + SENT_TO_POSITION
             );
+            let order = new_order(deployment, &owner.payer(), &before).await?;
+            assert_keeper_cut_cost(deployment, &order, 0).await?;
             eyre::Ok(())
         })
         .await
@@ -464,13 +615,26 @@ async fn a_full_adl_credits_nothing_to_an_empty_owner() -> eyre::Result<()> {
         );
 
         let order = new_order(deployment, &owner.payer(), &before).await?;
+        assert_keeper_cut_cost(deployment, &order, MIN_EXECUTION_LAMPORTS).await?;
         close_as_keeper(deployment, &owner, &order).await?;
         eyre::Ok(())
     })
     .await?;
 
-    // Restoring the position cut rent charges the owner only what the account
-    // lacks.
+    let market = deployment
+        .client
+        .market(
+            &deployment
+                .client
+                .find_market_address(&deployment.store, &market_token),
+        )
+        .await?;
+    assert!(!market
+        .flags
+        .get_flag(MarketFlag::AutoDeleveragingEnabledForShort));
+
+    // Restoring the position cut rent charges the owner exactly what the
+    // account lacks.
     deployment
         .client
         .transfer(&owner.payer(), Deployment::FUNDED_CLIENT_LAMPORTS)?
@@ -492,6 +656,9 @@ async fn a_full_adl_credits_nothing_to_an_empty_owner() -> eyre::Result<()> {
         .await?;
     rpc_tx.send().await?;
     assert_eq!(rpc.get_balance(&position).await?, funded_lamports);
+    assert!(!is_cut_rent_released(
+        &owner.position(&position).await?.state
+    ));
 
     Ok(())
 }
@@ -510,6 +677,7 @@ async fn a_full_adl_with_zero_delay_closes_the_position_and_pays_the_owner() -> 
             let rent_exempt = rent_exempt_balance(&owner, &position).await?;
             with_short_adl_required(deployment, &market_token, async {
                 drain(deployment, &owner, &signer).await?;
+                let before = orders_of(deployment, &owner.payer()).await?;
                 let size = position_size(&owner, &position).await?;
 
                 auto_deleverage(deployment, &position, size).await?;
@@ -519,6 +687,8 @@ async fn a_full_adl_with_zero_delay_closes_the_position_and_pays_the_owner() -> 
                     rpc.get_balance(&owner.payer()).await?,
                     rent_exempt + MIN_EXECUTION_LAMPORTS
                 );
+                let order = new_order(deployment, &owner.payer(), &before).await?;
+                assert_keeper_cut_cost(deployment, &order, MIN_EXECUTION_LAMPORTS).await?;
                 eyre::Ok(())
             })
             .await
