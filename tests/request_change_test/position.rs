@@ -34,14 +34,14 @@ use super::{
 const UNREACHABLE_ACCEPTABLE_PRICE: u128 = 1;
 
 /// The token the positions of the liquidation market are collateralized in.
-const LIQUIDATION_COLLATERAL_TOKEN: &str = "USDG";
+pub(super) const LIQUIDATION_COLLATERAL_TOKEN: &str = "USDG";
 const LIQUIDATION_LONG_TOKEN_LIQUIDITY: u64 = 123_000 * 100_000_000;
 const LIQUIDATION_SHORT_TOKEN_LIQUIDITY: u64 = 1_500_000;
 /// Collateral of each order on the liquidation market.
-const LIQUIDATION_COLLATERAL_AMOUNT: u64 = 125 * 100_000_000;
+pub(super) const LIQUIDATION_COLLATERAL_AMOUNT: u64 = 125 * 100_000_000;
 /// Size of the position opened on the liquidation market, 50 times its
 /// collateral.
-const LIQUIDATION_POSITION_SIZE_USD: u128 = 50 * 125;
+pub(super) const LIQUIDATION_POSITION_SIZE_USD: u128 = 50 * 125;
 /// Size of a pending increase on the liquidation market.
 const PENDING_INCREASE_SIZE_USD: u128 = 250;
 /// A short LimitIncrease with this trigger price executes at the current
@@ -69,7 +69,10 @@ async fn add_lamports(deployment: &Deployment, owner: &Client<SignerRef>) -> eyr
     Ok(())
 }
 
-async fn rent_exempt_balance(client: &Client<SignerRef>, account: &Pubkey) -> eyre::Result<u64> {
+pub(super) async fn rent_exempt_balance(
+    client: &Client<SignerRef>,
+    account: &Pubkey,
+) -> eyre::Result<u64> {
     let rpc = client.rpc();
     let len = rpc.get_account(account).await?.data.len();
     Ok(rpc.get_minimum_balance_for_rent_exemption(len).await?)
@@ -97,7 +100,7 @@ async fn create_full_decrease(
 }
 
 /// Execute `order` as the keeper with prices from after its last update.
-async fn execute(
+pub(super) async fn execute(
     deployment: &Deployment,
     owner: &Client<SignerRef>,
     order: &Pubkey,
@@ -119,7 +122,7 @@ async fn action_state(owner: &Client<SignerRef>, order: &Pubkey) -> eyre::Result
     Ok(owner.order(order).await?.header.action_state()?)
 }
 
-fn is_cut_rent_released(state: &PositionState) -> bool {
+pub(super) fn is_cut_rent_released(state: &PositionState) -> bool {
     PositionFlagContainer::from_value(state.flags).get_flag(PositionFlag::CutRentReleased)
 }
 
@@ -273,7 +276,7 @@ async fn a_full_close_keeping_the_account_keeps_decreases_valid() -> eyre::Resul
 
 /// The market of this set whose positions the tests liquidate. No other test
 /// uses it.
-async fn liquidation_market(deployment: &Deployment) -> eyre::Result<Pubkey> {
+pub(super) async fn liquidation_market(deployment: &Deployment) -> eyre::Result<Pubkey> {
     static MARKET_TOKEN: OnceCell<Pubkey> = OnceCell::const_new();
 
     let market_token = MARKET_TOKEN
@@ -375,7 +378,7 @@ async fn liquidated_position(deployment: &Deployment) -> eyre::Result<Liquidated
 
 /// Make the positions of the liquidation market liquidatable, liquidate
 /// `position` as the keeper, and restore the market config.
-async fn liquidate(
+pub(super) async fn liquidate(
     deployment: &Deployment,
     market_token: &Pubkey,
     position: &Pubkey,
