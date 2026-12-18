@@ -548,11 +548,18 @@ pub struct ConfigAddressChanged {
 /// EVM proxy instructions.
 ///
 /// # Notes
-/// - Every intent must be signed with an ECDSA (secp256k1) signature that
-///   recovers to the proxy's EVM address, so only EOAs can use a proxy,
-///   including EIP-7702 accounts, which can still sign with their EOA key.
-///   Note that a contract wallet cannot sign intents, so tokens sent to its
-///   proxy cannot be withdrawn.
+/// - Every intent is signed by the EVM owner with the EIP-712 domain of this
+///   program, Config's Store and genesis hash, and the `chain_id` argument.
+///   At execution, the program validates the signature together with
+///   Config's pause flag and chain allowlist. The account that submits an
+///   intent is not part of the signed data, so any signer can submit it,
+///   although `request_gt_buyback` also needs the GT Verifier and the SR
+///   Verifier to sign.
+/// - The signature must be an ECDSA (secp256k1) signature that recovers to
+///   the proxy's EVM address, so only EOAs can use a proxy, including
+///   EIP-7702 accounts, which can still sign with their EOA key. Note that a
+///   contract wallet cannot sign intents, so tokens sent to its proxy cannot
+///   be withdrawn.
 /// - GT buybacks only spend the Vault's GT. Note that GT held by a proxy,
 ///   e.g. the referral rewards Store mints to the proxy's Store User account,
 ///   cannot be spent through intents.
@@ -867,11 +874,7 @@ pub mod gmsol_evm_proxy {
     /// - `recovery_id`: The recovery ID of the signature, zero or one.
     ///
     /// # Note
-    /// The EVM owner signs the proxy account, `nonce` and `deadline`, with the
-    /// domain of this program, Config's Store and genesis hash, and `chain_id`.
-    /// At execution, the program validates the signature together with Config's
-    /// pause flag and chain allowlist. The submitter is not part of the signed
-    /// data, so any signer can submit the intent.
+    /// The EVM owner signs the proxy account, `nonce` and `deadline`.
     ///
     /// # Errors
     /// - Anchor account validation, account borrowing or Clock access fails.
@@ -934,13 +937,9 @@ pub mod gmsol_evm_proxy {
     ///
     /// # Note
     /// The EVM owner signs the proxy account, the mint, `amount`, `decimals`,
-    /// the recipient, `nonce` and `deadline`, with the domain of this program,
-    /// Config's Store and genesis hash, and `chain_id`. At execution, the
-    /// program validates the signature together with Config's pause flag and
-    /// chain allowlist, and the source and the destination must be the
-    /// associated token accounts of the proxy and the recipient for the signed
-    /// mint. The submitter is not part of the signed data, so any signer can
-    /// submit the intent.
+    /// the recipient, `nonce` and `deadline`, and the source and the
+    /// destination must be the associated token accounts of the proxy and the
+    /// recipient for the signed mint.
     ///
     /// # Errors
     /// - Anchor account validation, account borrowing or Clock access fails.
@@ -1045,12 +1044,8 @@ pub mod gmsol_evm_proxy {
     ///
     /// # Note
     /// The EVM owner signs the proxy account, `code`, `nonce` and `deadline`,
-    /// with the domain of this program, Config's Store and genesis hash, and
-    /// `chain_id`. At execution, the program validates the signature together
-    /// with Config's pause flag and chain allowlist, and registers the code in
-    /// Config's Store, with the Store User and referral code accounts derived
-    /// from that Store, the proxy and the code. The submitter is not part of
-    /// the signed data, so any signer can submit the intent.
+    /// and the code is registered in Config's Store, with the Store User and
+    /// referral code accounts derived from that Store, the proxy and the code.
     ///
     /// The submitter funds the rent shortfall of both Store accounts for the
     /// spaces Store allocates. Note that this rent is not returned, since the
@@ -1186,10 +1181,8 @@ pub mod gmsol_evm_proxy {
     ///
     /// # Note
     /// The EVM owner signs the proxy account, `amount`, `decimals`,
-    /// `season_id`, `nonce` and `deadline`, with the domain of this program,
-    /// Config's Store and genesis hash, and `chain_id`. At execution, the
-    /// program validates the signature together with Config's pause flag and
-    /// chain allowlist, and validates `decimals` against Store's GT decimals.
+    /// `season_id`, `nonce` and `deadline`, and `decimals` is validated against
+    /// Store's GT decimals at execution.
     ///
     /// The GT Verifier, the SR Verifier and the Vault are not part of the signed
     /// data, and are validated against the ones recorded in Config at execution.
