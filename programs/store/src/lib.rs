@@ -2176,6 +2176,10 @@ pub mod gmsol_store {
     ///   store and `owner` as the owner.
     ///
     /// # Note
+    /// While the store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay)
+    /// is nonzero, a newly created position invalidates earlier revisions of
+    /// its increase and decrease orders.
+    ///
     /// A position whose cut rent a liquidation or auto-deleveraging released
     /// has it restored here, paid by the `owner`. Increase orders on the
     /// position created or updated before then cannot execute.
@@ -2315,13 +2319,13 @@ pub mod gmsol_store {
 
     /// Cancel an order that its position no longer accepts.
     ///
-    /// The position does not exist, or, while the store's
-    /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) was
-    /// not zero, a full close of it invalidated the order: a decrease order
-    /// created before any full close, or an increase order created before a
-    /// liquidation or auto-deleveraging, or since, until
-    /// [`prepare_position`](crate::gmsol_store::prepare_position) restored the
-    /// position cut rent.
+    /// The position is missing or invalidates the order. A position created
+    /// while [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay)
+    /// was nonzero invalidates earlier order revisions. A full close can
+    /// invalidate earlier decrease revisions. Liquidation and auto-deleveraging
+    /// can also invalidate increase orders until
+    /// [`prepare_position`](crate::gmsol_store::prepare_position) restores cut rent,
+    /// which invalidates any increase revisions through the restoration.
     ///
     /// # Accounts
     /// *[See the documentation for the accounts.](CancelOrderIfNoPosition)*
@@ -4908,8 +4912,9 @@ pub enum CoreError {
     /// directly instead of requesting it.
     #[msg("owner requests are taken only while the request change delay is not zero")]
     RequestChangeNotDelayed,
-    /// A full close of the order's position invalidated the order.
-    #[msg("a full close of the position invalidated the order")]
+    /// The order revision is at or below a position cutoff, or the position cut rent was released
+    /// and the order increases the position.
+    #[msg("the position invalidated the order")]
     OrderInvalidatedByPosition,
     /// The order's position exists and has not invalidated the order.
     #[msg("the position exists and has not invalidated the order")]

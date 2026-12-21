@@ -72,6 +72,7 @@ pub(crate) fn prepare_position(
     params: &CreateOrderParams,
 ) -> Result<()> {
     let store = ctx.accounts.store.key();
+    let delayed = ctx.accounts.store.load()?.request_change_delay() != 0;
     let meta = *ctx.accounts.market.load()?.meta();
     let market_token = meta.market_token_mint;
     let collateral_token = params.collateral_token(&meta);
@@ -86,6 +87,7 @@ pub(crate) fn prepare_position(
         meta.is_pure(),
         &store,
         last_order_id,
+        delayed,
         ctx.accounts.system_program.to_account_info(),
     )?;
     Ok(())
@@ -102,6 +104,7 @@ fn validate_and_initialize_position_if_needed<'info>(
     is_pure_market: bool,
     store: &Pubkey,
     last_order_id: u64,
+    delayed: bool,
     system_program: AccountInfo<'info>,
 ) -> Result<()> {
     let mut should_transfer_in = false;
@@ -117,6 +120,9 @@ fn validate_and_initialize_position_if_needed<'info>(
                 market_token,
                 collateral_token,
             )?;
+            if delayed {
+                position.state.invalidate_orders(last_order_id);
+            }
             should_transfer_in = true;
             drop(position);
             position_loader.exit(&crate::ID)?;

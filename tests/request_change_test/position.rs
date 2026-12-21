@@ -159,6 +159,7 @@ async fn a_full_close_keeps_the_cut_rent_and_invalidates_decreases() -> eyre::Re
 
     let decrease = create_full_decrease(deployment, &owner, &market_token).await?;
     let rpc = owner.rpc();
+    let before = owner.position(&position).await?.state;
     let position_lamports = rpc.get_balance(&position).await?;
     let owner_lamports = rpc.get_balance(&owner.payer()).await?;
     execute(deployment, &owner, &decrease, false).await?;
@@ -168,7 +169,10 @@ async fn a_full_close_keeps_the_cut_rent_and_invalidates_decreases() -> eyre::Re
     let closed = owner.position(&position).await?.state;
     let stop_loss_id = owner.order(&stop_loss).await?.header.id;
     assert!(!is_cut_rent_released(&closed));
-    assert_eq!(closed.invalidated_increase_order_id, 0);
+    assert_eq!(
+        closed.invalidated_increase_order_id,
+        before.invalidated_increase_order_id
+    );
     assert!(closed.invalidated_decrease_order_id >= stop_loss_id);
     // The trade event carries the recorded state.
     let trade = last_trade(&owner, &decrease).await?;
@@ -250,6 +254,7 @@ async fn a_full_close_keeping_the_account_keeps_decreases_valid() -> eyre::Resul
         .send()
         .await?;
     let position = owner.order(&decrease).await?.params.position;
+    let before = owner.position(&position).await?.state;
     execute(deployment, &owner, &decrease, false).await?;
 
     assert_eq!(
@@ -258,7 +263,7 @@ async fn a_full_close_keeping_the_account_keeps_decreases_valid() -> eyre::Resul
             .await?
             .state
             .invalidated_decrease_order_id,
-        0
+        before.invalidated_decrease_order_id
     );
     let err = owner
         .cancel_order_if_no_position(store, &stop_loss, None)
