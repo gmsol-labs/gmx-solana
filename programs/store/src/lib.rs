@@ -2322,8 +2322,8 @@ pub mod gmsol_store {
     /// The position does not exist, or, while the store's
     /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) was
     /// not zero, a full close of it invalidated the order: a decrease order
-    /// created before a full close that invalidates decreases, or an increase
-    /// order created before a liquidation or auto-deleveraging, or since, until
+    /// created before any full close, or an increase order created before a
+    /// liquidation or auto-deleveraging, or since, until
     /// [`prepare_position`](crate::gmsol_store::prepare_position) restored the
     /// position cut rent.
     ///

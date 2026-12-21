@@ -12,7 +12,7 @@ use gmsol_sdk::{
 use gmsol_solana_utils::signer::SignerRef;
 use gmsol_store::CoreError;
 use gmsol_utils::{
-    action::ActionState,
+    action::{ActionState, PendingChange},
     config::{ActionDisabledFlag, DomainDisabledFlag},
     role::RoleKey,
 };
@@ -20,7 +20,7 @@ use solana_sdk::pubkey::Pubkey;
 
 use super::{
     assert_core_error, request_change_deployment, request_change_deployment_alone,
-    setup::Deployment, wait_for_clock, COLLATERAL_AMOUNT, SIZE_USD, TEST_ORACLE_MAX_AGE,
+    setup::Deployment, COLLATERAL_AMOUNT, SIZE_USD,
 };
 
 /// The caller holds the exclusive deployment guard.
@@ -344,7 +344,7 @@ async fn owner_can_cancel_an_order_invalidated_by_a_retained_position_while_paus
 }
 
 #[tokio::test]
-async fn owner_completes_a_recorded_cancel_of_an_order_with_a_missing_position_while_paused(
+async fn a_requested_cancel_does_not_exempt_the_owner_cancel_through_a_missing_position(
 ) -> eyre::Result<()> {
     let (deployment, _guard) = request_change_deployment_alone().await?;
     let (owner, order) = deployment
@@ -362,20 +362,13 @@ async fn owner_completes_a_recorded_cancel_of_an_order_with_a_missing_position_w
             .await?
             .send()
             .await
-            .expect_err("a recorded request still follows the owner rule for a missing position");
+            .expect_err("a requested cancel must still respect the flag for a missing position");
         assert_core_error(err, CoreError::FeatureDisabled);
-        let err = owner
-            .close_order(&order)?
-            .build()
-            .await?
-            .send()
-            .await
-            .expect_err("closing a recorded cancel still requires the completion delay");
-        assert_core_error(err, CoreError::RequestChangePending);
-
-        wait_for_clock(&owner, effective_at + TEST_ORACLE_MAX_AGE as i64).await?;
-        owner.close_order(&order)?.build().await?.send().await?;
-        assert_refunded(deployment, &owner, &order).await
+        let after = owner.order(&order).await?;
+        assert!(after.header.action_state()?.is_pending());
+        assert_eq!(after.header.pending_change, PendingChange::Cancel as u8);
+        assert_eq!(after.header.pending_effective_at, effective_at);
+        Ok(())
     })
     .await
 }

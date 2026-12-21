@@ -1247,6 +1247,7 @@ impl CancelOrderIfNoPosition<'_> {
                 CoreError::OrderNotInvalidatedByPosition
             );
         } else if is_owner {
+            // Apply the Cancel flag only to owner cancels through a missing position.
             let order = accounts.order.load()?;
             if order.header.action_state()?.is_pending() {
                 validate_order_cancel_enabled(store, order.params().kind()?)?;
@@ -1306,7 +1307,7 @@ impl CloseEmptyPosition<'_> {
         let closable_after = position.created_at.saturating_add(min_age);
         require_gte!(now, closable_after, CoreError::PreconditionsAreNotMet);
 
-        // Closing the account leaves pending orders without a position, so it
+        // Closing the account lets owners cancel their orphaned orders at once, so it
         // is refused while the request change delay is not zero.
         require_eq!(
             store.request_change_delay(),
