@@ -1306,8 +1306,8 @@ impl CloseEmptyPosition<'_> {
         let closable_after = position.created_at.saturating_add(min_age);
         require_gte!(now, closable_after, CoreError::PreconditionsAreNotMet);
 
-        // Closing the account cancels every pending order on the position at
-        // once, so it is refused while the request change delay is not zero.
+        // Closing the account leaves pending orders without a position, so it
+        // is refused while the request change delay is not zero.
         require_eq!(
             store.request_change_delay(),
             0,

@@ -1033,10 +1033,10 @@ impl ExecuteOrderOperation<'_, '_> {
         let keep_position_account = self.order.load()?.params().should_keep_position_account();
         if remove_position && !keep_position_account {
             // While the request change delay is not zero, the account stays
-            // open: closing it would cancel every pending order on the
-            // position at once. A full close by the owner keeps the position
-            // cut rent, so the increase orders on the position stay valid; a
-            // position cut pays it out to the keeper.
+            // open: closing it would leave pending orders without a position.
+            // A full close by the owner keeps the position cut rent, so the
+            // increase orders on the position stay valid. A position cut pays
+            // it out to the keeper.
             if self.store.load()?.request_change_delay() == 0 {
                 self.close_position()?;
             } else if transfer_out.executed() {

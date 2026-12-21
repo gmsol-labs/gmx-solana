@@ -52,6 +52,7 @@ where
 }
 
 /// Use the production close path to orphan a funded LimitIncrease.
+/// The caller holds the exclusive deployment guard and has set the delay to zero.
 async fn orphan_limit_increase(
     deployment: &Deployment,
 ) -> eyre::Result<(Client<SignerRef>, Pubkey)> {
@@ -60,14 +61,9 @@ async fn orphan_limit_increase(
         .create_limit_increase(&owner, &market_token, false)
         .await?;
     let position = owner.order(&order).await?.params.position;
-    deployment
-        .with_request_change_delay(0, async {
-            owner
-                .close_empty_position(&deployment.store, &position)?
-                .send()
-                .await?;
-            Ok(())
-        })
+    owner
+        .close_empty_position(&deployment.store, &position)?
+        .send()
         .await?;
     assert!(owner
         .rpc()
@@ -99,84 +95,139 @@ async fn assert_refunded(
 async fn owner_cancel_of_an_order_with_a_missing_position_requires_an_enabled_flag(
 ) -> eyre::Result<()> {
     let (deployment, _guard) = request_change_deployment_alone().await?;
+    deployment
+        .with_request_change_delay(0, async {
+            let store = &deployment.store;
+            let (owner, order) = orphan_limit_increase(deployment).await?;
+            let escrow = owner.order(&order).await?.tokens.initial_collateral.account;
+            assert_eq!(
+                deployment.get_token_account_amount(&escrow).await?,
+                Some(COLLATERAL_AMOUNT)
+            );
+
+            with_limit_increase_cancel_disabled(deployment, async {
+                let err = owner
+                    .close_order(&order)?
+                    .build()
+                    .await?
+                    .send()
+                    .await
+                    .expect_err(
+                        "a disabled Cancel flag must block directly closing a pending order",
+                    );
+                assert_core_error(err, CoreError::FeatureDisabled);
+
+                let err = owner
+                    .cancel_order_if_no_position(store, &order, None)
+                    .await?
+                    .send()
+                    .await
+                    .expect_err(
+                        "a disabled Cancel flag must block the owner when the position is missing",
+                    );
+                assert_core_error(err, CoreError::FeatureDisabled);
+
+                let cancel = owner
+                    .cancel_order_if_no_position(store, &order, None)
+                    .await?;
+                deployment
+                    .client
+                    .grant_role(store, &owner.payer(), RoleKey::ORDER_KEEPER)
+                    .send()
+                    .await?;
+                let result = cancel.send().await;
+                deployment
+                    .client
+                    .revoke_role(store, &owner.payer(), RoleKey::ORDER_KEEPER)
+                    .send()
+                    .await?;
+                assert_core_error(
+                    result.expect_err(
+                        "the owner must follow the owner rule even with the keeper role",
+                    ),
+                    CoreError::FeatureDisabled,
+                );
+                assert!(owner
+                    .order(&order)
+                    .await?
+                    .header
+                    .action_state()?
+                    .is_pending());
+                assert_eq!(
+                    deployment.get_token_account_amount(&escrow).await?,
+                    Some(COLLATERAL_AMOUNT)
+                );
+                Ok(())
+            })
+            .await?;
+
+            owner
+                .cancel_order_if_no_position(store, &order, None)
+                .await?
+                .send()
+                .await?;
+            assert!(owner
+                .order(&order)
+                .await?
+                .header
+                .action_state()?
+                .is_cancelled());
+            owner.close_order(&order)?.build().await?.send().await?;
+            assert_refunded(deployment, &owner, &order).await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn distinct_order_keeper_can_cancel_and_refund_an_order_while_paused() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment_alone().await?;
     let store = &deployment.store;
-    let (owner, order) = orphan_limit_increase(deployment).await?;
-    let escrow = owner.order(&order).await?.tokens.initial_collateral.account;
-    assert_eq!(
-        deployment.get_token_account_amount(&escrow).await?,
-        Some(COLLATERAL_AMOUNT)
-    );
+    let (owner, order) = deployment
+        .with_request_change_delay(0, orphan_limit_increase(deployment))
+        .await?;
+    let keeper = deployment.funded_client().await?;
+    assert_ne!(keeper.payer(), owner.payer());
+    assert_eq!(deployment.collateral_balance(&owner.payer()).await?, 0);
 
     with_limit_increase_cancel_disabled(deployment, async {
-        let err = owner
+        let err = keeper
             .cancel_order_if_no_position(store, &order, None)
             .await?
             .send()
             .await
-            .expect_err("a disabled Cancel flag must block the owner when the position is missing");
-        assert_core_error(err, CoreError::FeatureDisabled);
-
-        let cancel = owner
-            .cancel_order_if_no_position(store, &order, None)
-            .await?;
-        deployment
-            .client
-            .grant_role(store, &owner.payer(), RoleKey::ORDER_KEEPER)
-            .send()
-            .await?;
-        let result = cancel.send().await;
-        deployment
-            .client
-            .revoke_role(store, &owner.payer(), RoleKey::ORDER_KEEPER)
-            .send()
-            .await?;
-        assert_core_error(
-            result.expect_err("the owner must follow the owner rule even with the keeper role"),
-            CoreError::FeatureDisabled,
-        );
+            .expect_err("a signer other than the owner must be an ORDER_KEEPER");
+        assert_core_error(err, CoreError::PermissionDenied);
         assert!(owner
             .order(&order)
             .await?
             .header
             .action_state()?
             .is_pending());
-        assert_eq!(
-            deployment.get_token_account_amount(&escrow).await?,
-            Some(COLLATERAL_AMOUNT)
-        );
-        Ok(())
-    })
-    .await?;
 
-    owner
-        .cancel_order_if_no_position(store, &order, None)
-        .await?
-        .send()
-        .await?;
-    assert!(owner
-        .order(&order)
-        .await?
-        .header
-        .action_state()?
-        .is_cancelled());
-    owner.close_order(&order)?.build().await?.send().await?;
-    assert_refunded(deployment, &owner, &order).await
-}
-
-#[tokio::test]
-async fn distinct_order_keeper_can_cancel_and_refund_an_order_while_paused() -> eyre::Result<()> {
-    let (deployment, _guard) = request_change_deployment_alone().await?;
-    let (owner, order) = orphan_limit_increase(deployment).await?;
-    let keeper = deployment.funded_order_keeper().await?;
-    assert_ne!(keeper.payer(), owner.payer());
-    assert_eq!(deployment.collateral_balance(&owner.payer()).await?, 0);
-
-    with_limit_increase_cancel_disabled(deployment, async {
+        deployment
+            .client
+            .grant_role(store, &keeper.payer(), RoleKey::ORDER_KEEPER)
+            .send()
+            .await?;
         keeper
-            .cancel_order_if_no_position(&deployment.store, &order, None)
+            .cancel_order_if_no_position(store, &order, None)
             .await?
             .send()
             .await?;
+        assert!(owner
+            .order(&order)
+            .await?
+            .header
+            .action_state()?
+            .is_cancelled());
+
+        let err = owner
+            .cancel_order_if_no_position(store, &order, None)
+            .await?
+            .send()
+            .await
+            .expect_err("a cancelled order must fail the pending-state check");
+        assert_core_error(err, CoreError::PreconditionsAreNotMet);
         assert!(keeper
             .order(&order)
             .await?
@@ -296,7 +347,9 @@ async fn owner_can_cancel_an_order_invalidated_by_a_retained_position_while_paus
 async fn owner_completes_a_recorded_cancel_of_an_order_with_a_missing_position_while_paused(
 ) -> eyre::Result<()> {
     let (deployment, _guard) = request_change_deployment_alone().await?;
-    let (owner, order) = orphan_limit_increase(deployment).await?;
+    let (owner, order) = deployment
+        .with_request_change_delay(0, orphan_limit_increase(deployment))
+        .await?;
     deployment
         .request_cancel_order(&owner, &order)
         .send()

@@ -159,7 +159,7 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 
 ### Request Change Delay
 
-- A distinct ORDER_KEEPER can cancel and close an order whose position account is missing while its order kind's `Cancel` flag is disabled, refunding the owner.
+- An ORDER_KEEPER other than the owner can cancel and close an order whose position account is missing while its order kind's `Cancel` flag is disabled, refunding the owner.
 
 - While `RequestChangeDelay` is not zero, a liquidation or auto-deleveraging that empties a position invalidates the pending orders on it at once, without waiting for the delay. An owner who gets their own position liquidated cancels its orders this way, at the cost of the liquidation.
 

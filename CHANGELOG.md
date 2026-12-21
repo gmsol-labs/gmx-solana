@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking Changes
 
 - programs(treasury): While Store's `RequestChangeDelay` is not zero, `cancel_swap` cannot cancel a pending swap before it expires and fails with `RequestNotExpired`.
+- programs(store): When an order's position is missing and `Cancel` is disabled, only an ORDER_KEEPER other than the owner can use `cancel_order_if_no_position` on that order.
 
 ### Added
 

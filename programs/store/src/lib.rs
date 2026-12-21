@@ -699,9 +699,8 @@ pub mod gmsol_store {
     /// - `enable`: If true, enables the feature. If false, disables it.
     ///
     /// # Note
-    /// The `Cancel` action applies to the selected order kind. Even while it
-    /// is disabled, the owner can cancel an order that a present position
-    /// proves invalidated.
+    /// For orders, disabling `Cancel` still lets the owner cancel an order that
+    /// a present position shows was invalidated by a full close or position cut.
     ///
     /// # Errors
     /// - The [`authority`](ToggleFeature::authority) must be a signer and have the
@@ -2278,8 +2277,8 @@ pub mod gmsol_store {
     ///     delay is not zero. With a cancel requested,
     ///     [`Store::request_change_completion_delay`](crate::states::Store::request_change_completion_delay)
     ///     must have passed since it took effect.
-    /// - The feature must be enabled for closing the given kind of `order`, unless the owner
-    ///   completes a cancel requested with
+    /// - For a pending order, the order kind's `Cancel` flag must be enabled unless the
+    ///   owner is completing a cancel previously requested with
     ///   [`request_cancel_order`](crate::gmsol_store::request_cancel_order).
     /// - The accounts related to callback must be provided if
     ///   [`callback_authority`](CloseOrderV2::callback_authority) is provided.
@@ -2323,8 +2322,8 @@ pub mod gmsol_store {
     /// The position does not exist, or, while the store's
     /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) was
     /// not zero, a full close of it invalidated the order: a decrease order
-    /// created before any full close, or an increase order created before a
-    /// liquidation or auto-deleveraging, or since, until
+    /// created before a full close that invalidates decreases, or an increase
+    /// order created before a liquidation or auto-deleveraging, or since, until
     /// [`prepare_position`](crate::gmsol_store::prepare_position) restored the
     /// position cut rent.
     ///
@@ -2334,9 +2333,9 @@ pub mod gmsol_store {
     /// # Note
     /// When the position is missing, this instruction checks the order kind's
     /// `Cancel` flag for the owner, even if the owner also has the ORDER_KEEPER
-    /// role. A distinct ORDER_KEEPER may still cancel the order while the flag
-    /// is disabled. A present position that invalidated the order lets either
-    /// signer cancel it while the flag is disabled.
+    /// role. An ORDER_KEEPER other than the owner may still cancel the order
+    /// while the flag is disabled. A present position that invalidated the order
+    /// lets either authority cancel it while the flag is disabled.
     ///
     /// A recorded cancel request provides no exemption from the flag in this
     /// instruction. Use [`close_order_v2`](crate::gmsol_store::close_order_v2)
@@ -2349,8 +2348,8 @@ pub mod gmsol_store {
     ///   outdated by a cluster restart.
     /// - The [`order`](CancelOrderIfNoPosition::order) must be initialized and owned by the
     ///   `store`. It must be in the pending state.
-    /// - If the position is missing and the owner signs, the order kind's `Cancel`
-    ///   flag must be enabled.
+    /// - If the position is missing and the owner is the authority, the order kind's
+    ///   `Cancel` flag must be enabled.
     /// - The [`position`](CancelOrderIfNoPosition::position) must be recorded in the order.
     ///   It must be owned by the system program (i.e., considered to be missing), or be a
     ///   position account that invalidated the `order`.
