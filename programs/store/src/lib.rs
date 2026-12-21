@@ -2180,11 +2180,11 @@ pub mod gmsol_store {
     /// has it restored here, paid by the `owner`. Increase orders on the
     /// position created or updated before then cannot execute.
     ///
-    /// While the store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay)
-    /// is not zero, increase and decrease orders on the position created or
-    /// updated before this instruction creates the position account cannot
-    /// execute. An update requested before then leaves the order invalidated
-    /// when it is applied later.
+    /// A position account that this instruction creates while the store's
+    /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) is
+    /// not zero invalidates the increase and decrease orders on the position
+    /// created or updated before then. An update requested before then leaves
+    /// the order invalidated when it is applied later.
     pub fn prepare_position(
         ctx: Context<PreparePosition>,
         params: CreateOrderParams,

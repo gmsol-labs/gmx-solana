@@ -262,6 +262,7 @@ async fn recreated_position_rejects_older_orders_under_a_delay() -> eyre::Result
         .await?;
     assert!(owner.order(&increase).await?.header.id > last_order_id);
 
+    // Preparing the existing account again leaves the recorded order IDs unchanged.
     prepare_position(deployment, &owner, &market_token, &address).await?;
     let state = owner.position(&address).await?.state;
     assert_eq!(state.invalidated_increase_order_id, last_order_id);
