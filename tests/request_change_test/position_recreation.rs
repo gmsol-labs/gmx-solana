@@ -1,25 +1,15 @@
-use eyre::OptionExt;
 use gmsol_programs::gmsol_store::types::UpdateOrderParams;
 use gmsol_sdk::{
-    builders::{
-        order::{CreateOrderHint, CreateOrderKind, CreateOrderParams, PreparePosition},
-        StoreProgram,
-    },
     client::ops::{ExchangeOps, SystemProgramOps},
     constants::MARKET_USD_UNIT,
     Client,
 };
-use gmsol_solana_utils::{
-    instruction_group::{ComputeBudgetOptions, GetInstructionsOptions},
-    signer::SignerRef,
-    IntoAtomicGroup,
-};
+use gmsol_solana_utils::signer::SignerRef;
 use gmsol_store::CoreError;
 use gmsol_utils::{
     action::ActionState,
     order::{PositionFlag, PositionFlagContainer},
 };
-use solana_client::rpc_config::RpcTransactionConfig;
 use solana_sdk::pubkey::Pubkey;
 
 use super::{
@@ -37,6 +27,7 @@ struct ClosedPosition {
     address: Pubkey,
     increase: Pubkey,
     decrease: Pubkey,
+    second_increase: Option<Pubkey>,
 }
 
 async fn create_full_decrease(
@@ -72,11 +63,12 @@ async fn execute(
         .await
 }
 
-/// Close the original account and leave a pending order of each direction.
+/// Close the original account and leave its pending orders in place.
 async fn close_with_pending_orders(
     deployment: &Deployment,
     owner: &Client<SignerRef>,
     market_token: &Pubkey,
+    keep_second_increase: bool,
 ) -> eyre::Result<ClosedPosition> {
     deployment
         .client
@@ -98,11 +90,25 @@ async fn close_with_pending_orders(
         .await?;
     transaction.send().await?;
     deployment
-        .mint_or_transfer_to(COLLATERAL_TOKEN, &owner.payer(), COLLATERAL_AMOUNT)
+        .mint_or_transfer_to(
+            COLLATERAL_TOKEN,
+            &owner.payer(),
+            COLLATERAL_AMOUNT * (1 + u64::from(keep_second_increase)),
+        )
         .await?;
     let increase = deployment
         .create_limit_increase(owner, market_token, true)
         .await?;
+
+    let second_increase = if keep_second_increase {
+        Some(
+            deployment
+                .create_limit_increase(owner, market_token, true)
+                .await?,
+        )
+    } else {
+        None
+    };
 
     let close = create_full_decrease(deployment, owner, market_token).await?;
     execute(deployment, owner, &close).await?;
@@ -120,10 +126,11 @@ async fn close_with_pending_orders(
         address,
         increase,
         decrease,
+        second_increase,
     })
 }
 
-/// Use the standalone SDK builder, including its compute budget.
+/// Prepare just the position account through the SDK client.
 async fn recreate_position(
     deployment: &Deployment,
     owner: &Client<SignerRef>,
@@ -135,67 +142,19 @@ async fn recreate_position(
         .await?;
     let watermark = market.indexer.order_count;
     assert!(watermark > 0);
-    let prepare = PreparePosition::builder()
-        .program(
-            StoreProgram::builder()
-                .id(*owner.store_program_id())
-                .store(deployment.store)
-                .build(),
-        )
-        .payer(owner.payer())
-        .kind(CreateOrderKind::MarketIncrease)
-        .collateral_token(market.meta.long_token_mint)
-        .params(
-            CreateOrderParams::builder()
-                .market_token(*market_token)
-                .is_long(true)
-                .size(SIZE_USD * MARKET_USD_UNIT)
-                .build(),
-        )
-        .build();
-    assert_eq!(prepare.position_address(), *address);
-    let group = prepare.into_atomic_group(
-        &CreateOrderHint::builder()
-            .long_token(market.meta.long_token_mint)
-            .short_token(market.meta.short_token_mint)
-            .build(),
-    )?;
-    let signature = owner
-        .store_transaction()
-        .compute_budget(*group.compute_budget())
-        .pre_instructions(
-            group
-                .instructions_with_options(GetInstructionsOptions {
-                    compute_budget: ComputeBudgetOptions {
-                        without_compute_budget: true,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .map(|instruction| instruction.into_owned())
-                .collect(),
+    let prepare = owner
+        .market_increase(
+            &deployment.store,
+            market_token,
             true,
+            COLLATERAL_AMOUNT,
+            true,
+            SIZE_USD * MARKET_USD_UNIT,
         )
-        .send()
+        .build_prepare_position()
         .await?;
-    let meta = owner
-        .rpc()
-        .get_transaction_with_config(
-            &signature,
-            RpcTransactionConfig {
-                commitment: Some(owner.commitment()),
-                max_supported_transaction_version: Some(0),
-                ..Default::default()
-            },
-        )
-        .await?
-        .transaction
-        .meta
-        .ok_or_eyre("prepare_position transaction metadata is missing")?;
-    println!(
-        "prepare_position CU measurement for {signature}: {:?}",
-        meta.compute_units_consumed
-    );
+    assert_eq!(prepare.get_output(), address);
+    prepare.send().await?;
     Ok(watermark)
 }
 
@@ -207,13 +166,33 @@ async fn recreated_position_rejects_older_order_revisions_under_a_delay() -> eyr
         address,
         increase,
         decrease,
+        second_increase,
     } = deployment
         .with_request_change_delay(
             0,
-            close_with_pending_orders(deployment, &owner, &market_token),
+            close_with_pending_orders(deployment, &owner, &market_token, true),
         )
         .await?;
+    let second_increase = second_increase.expect("the fixture must retain a second increase");
+    let original_id = owner.order(&second_increase).await?.header.id;
+    let amendment = UpdateOrderParams {
+        trigger_price: Some(
+            deployment.collateral_unit_price(UPDATED_LIMIT_INCREASE_TRIGGER_PRICE_USD),
+        ),
+        ..Default::default()
+    };
+    deployment
+        .request_update_order(&owner, &market_token, &second_increase, amendment.clone())
+        .await?
+        .send()
+        .await?;
+    let reserved = deployment
+        .last_update_requested(&owner, &second_increase)
+        .await?;
+    assert!(reserved.next_id > original_id);
+    assert_eq!(owner.order(&second_increase).await?.header.id, original_id);
     let watermark = recreate_position(deployment, &owner, &market_token, &address).await?;
+    assert_eq!(reserved.next_id, watermark);
 
     for order in [&increase, &decrease] {
         let err = execute(deployment, &owner, order)
@@ -241,25 +220,41 @@ async fn recreated_position_rejects_older_order_revisions_under_a_delay() -> eyr
         ActionState::Cancelled
     ));
 
+    // Applying the earlier reservation leaves the revision at the cutoff.
+    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
+    assert_ne!(keeper.payer(), owner.payer());
+    wait_for_clock(&owner, reserved.effective_at).await?;
+    deployment
+        .apply_order_update(&keeper, &second_increase, EXECUTION_FEE_LAMPORTS)
+        .await?
+        .send()
+        .await?;
+    assert_eq!(
+        owner.order(&second_increase).await?.header.id,
+        reserved.next_id
+    );
+    let err = execute(deployment, &owner, &second_increase)
+        .await
+        .expect_err("applying an earlier reservation must leave the revision invalidated");
+    assert_execution_error(err, CoreError::OrderInvalidatedByPosition);
+    keeper
+        .cancel_order_if_no_position(&deployment.store, &second_increase, None)
+        .await?
+        .send()
+        .await?;
+    assert!(matches!(
+        owner.order(&second_increase).await?.header.action_state()?,
+        ActionState::Cancelled
+    ));
+
     // An amendment reserves a new market ID after the account was created.
     deployment
-        .request_update_order(
-            &owner,
-            &market_token,
-            &increase,
-            UpdateOrderParams {
-                trigger_price: Some(
-                    deployment.collateral_unit_price(UPDATED_LIMIT_INCREASE_TRIGGER_PRICE_USD),
-                ),
-                ..Default::default()
-            },
-        )
+        .request_update_order(&owner, &market_token, &increase, amendment)
         .await?
         .send()
         .await?;
     let effective_at = owner.order(&increase).await?.header.pending_effective_at;
     wait_for_clock(&owner, effective_at).await?;
-    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
     deployment
         .apply_order_update(&keeper, &increase, EXECUTION_FEE_LAMPORTS)
         .await?
@@ -274,6 +269,13 @@ async fn recreated_position_rejects_older_order_revisions_under_a_delay() -> eyr
 
     let fresh_decrease = create_full_decrease(deployment, &owner, &market_token).await?;
     assert!(owner.order(&fresh_decrease).await?.header.id > watermark);
+    let err = owner
+        .cancel_order_if_no_position(&deployment.store, &fresh_decrease, None)
+        .await?
+        .send()
+        .await
+        .expect_err("a revision above the cutoff must remain eligible");
+    assert_core_error(err, CoreError::OrderNotInvalidatedByPosition);
     execute(deployment, &owner, &fresh_decrease).await?;
     assert!(matches!(
         owner.order(&fresh_decrease).await?.header.action_state()?,
@@ -292,7 +294,8 @@ async fn recreated_position_keeps_older_orders_executable_at_zero_delay() -> eyr
                 address,
                 increase,
                 decrease,
-            } = close_with_pending_orders(deployment, &owner, &market_token).await?;
+                ..
+            } = close_with_pending_orders(deployment, &owner, &market_token, false).await?;
             let watermark = recreate_position(deployment, &owner, &market_token, &address).await?;
             let state = owner.position(&address).await?.state;
             assert_eq!(state.size_in_usd, 0);

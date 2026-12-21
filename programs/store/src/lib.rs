@@ -2163,6 +2163,17 @@ pub mod gmsol_store {
     /// # Arguments
     /// - `params`: Order Parameters.
     ///
+    /// # Note
+    /// While the store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay)
+    /// is nonzero, a newly created position invalidates earlier revisions of
+    /// its increase and decrease orders. An earlier revision has an order ID
+    /// allocated no later than the account's initialization, including an ID
+    /// reserved by a delayed update before initialization.
+    ///
+    /// A position whose cut rent a liquidation or auto-deleveraging released
+    /// has it restored here, paid by the `owner`. Increase orders on the
+    /// position created or updated before then cannot execute.
+    ///
     /// # Errors
     /// This instruction will fail if:
     /// - The [`owner`](PreparePosition::owner) is not a signer or has insufficient balance for the
@@ -2174,15 +2185,6 @@ pub mod gmsol_store {
     ///   `owner` and expected seeds.
     /// - The position account is neither uninitialized nor validly initialized with `store` as the
     ///   store and `owner` as the owner.
-    ///
-    /// # Note
-    /// While the store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay)
-    /// is nonzero, a newly created position invalidates earlier revisions of
-    /// its increase and decrease orders.
-    ///
-    /// A position whose cut rent a liquidation or auto-deleveraging released
-    /// has it restored here, paid by the `owner`. Increase orders on the
-    /// position created or updated before then cannot execute.
     pub fn prepare_position(
         ctx: Context<PreparePosition>,
         params: CreateOrderParams,
@@ -2317,18 +2319,18 @@ pub mod gmsol_store {
         SettleBuilderFee::invoke(ctx)
     }
 
-    /// Cancel an order that its position no longer accepts.
+    /// Cancel an order whose position is missing or invalidates it.
     ///
-    /// The position is missing or invalidates the order. A position created
-    /// while [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay)
-    /// was nonzero invalidates earlier order revisions. A full close can
+    /// # Accounts
+    /// *[See the documentation for the accounts.](CancelOrderIfNoPosition)*
+    ///
+    /// # Note
+    /// [`prepare_position`](crate::gmsol_store::prepare_position) describes when
+    /// a newly created position invalidates earlier order revisions. A full close can
     /// invalidate earlier decrease revisions. Liquidation and auto-deleveraging
     /// can also invalidate increase orders until
     /// [`prepare_position`](crate::gmsol_store::prepare_position) restores cut rent,
     /// which invalidates any increase revisions through the restoration.
-    ///
-    /// # Accounts
-    /// *[See the documentation for the accounts.](CancelOrderIfNoPosition)*
     ///
     /// # Errors
     /// - The [`authority`](CancelOrderIfNoPosition::authority) must be a signed ORDER_KEEPER
