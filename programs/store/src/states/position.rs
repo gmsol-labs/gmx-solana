@@ -259,12 +259,12 @@ impl PositionState {
         self.invalidated_increase_order_id = self.invalidated_increase_order_id.max(last_order_id);
     }
 
-    /// Invalidate decrease orders through the given market order ID.
+    /// Invalidate decrease orders through the given order ID.
     pub(crate) fn invalidate_decreases(&mut self, last_order_id: u64) {
         self.invalidated_decrease_order_id = self.invalidated_decrease_order_id.max(last_order_id);
     }
 
-    /// Invalidate increase and decrease orders through the given market order ID.
+    /// Invalidate increase and decrease orders through the given order ID.
     pub(crate) fn invalidate_orders(&mut self, last_order_id: u64) {
         self.invalidate_increases(last_order_id);
         self.invalidate_decreases(last_order_id);
@@ -515,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn invalidating_orders_sets_both_cutoffs_without_releasing_cut_rent() {
+    fn invalidating_orders_records_both_order_ids_without_releasing_cut_rent() {
         let mut position = Position::default();
         position.state.invalidate_orders(FIRST_LAST_ORDER_ID);
 

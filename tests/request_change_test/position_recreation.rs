@@ -131,7 +131,7 @@ async fn close_with_pending_orders(
 }
 
 /// Prepare just the position account through the SDK client.
-async fn recreate_position(
+async fn prepare_position(
     deployment: &Deployment,
     owner: &Client<SignerRef>,
     market_token: &Pubkey,
@@ -140,8 +140,8 @@ async fn recreate_position(
     let market = owner
         .market_by_token(&deployment.store, market_token)
         .await?;
-    let watermark = market.indexer.order_count;
-    assert!(watermark > 0);
+    let last_order_id = market.indexer.order_count;
+    assert!(last_order_id > 0);
     let prepare = owner
         .market_increase(
             &deployment.store,
@@ -155,11 +155,11 @@ async fn recreate_position(
         .await?;
     assert_eq!(prepare.get_output(), address);
     prepare.send().await?;
-    Ok(watermark)
+    Ok(last_order_id)
 }
 
 #[tokio::test]
-async fn recreated_position_rejects_older_order_revisions_under_a_delay() -> eyre::Result<()> {
+async fn recreated_position_rejects_older_orders_under_a_delay() -> eyre::Result<()> {
     let (deployment, _guard) = request_change_deployment_alone().await?;
     let (owner, market_token) = deployment.funded_owner().await?;
     let ClosedPosition {
@@ -191,13 +191,13 @@ async fn recreated_position_rejects_older_order_revisions_under_a_delay() -> eyr
         .await?;
     assert!(reserved.next_id > original_id);
     assert_eq!(owner.order(&second_increase).await?.header.id, original_id);
-    let watermark = recreate_position(deployment, &owner, &market_token, &address).await?;
-    assert_eq!(reserved.next_id, watermark);
+    let last_order_id = prepare_position(deployment, &owner, &market_token, &address).await?;
+    assert_eq!(reserved.next_id, last_order_id);
 
     for order in [&increase, &decrease] {
         let err = execute(deployment, &owner, order)
             .await
-            .expect_err("an earlier order revision must fail against the re-created position");
+            .expect_err("an older order must fail against the re-created position");
         assert_execution_error(err, CoreError::OrderInvalidatedByPosition);
         assert!(matches!(
             owner.order(order).await?.header.action_state()?,
@@ -206,8 +206,8 @@ async fn recreated_position_rejects_older_order_revisions_under_a_delay() -> eyr
     }
     let state = owner.position(&address).await?.state;
     assert_eq!(state.size_in_usd, 0);
-    assert_eq!(state.invalidated_increase_order_id, watermark);
-    assert_eq!(state.invalidated_decrease_order_id, watermark);
+    assert_eq!(state.invalidated_increase_order_id, last_order_id);
+    assert_eq!(state.invalidated_decrease_order_id, last_order_id);
     assert!(!PositionFlagContainer::from_value(state.flags).get_flag(PositionFlag::CutRentReleased));
 
     owner
@@ -220,7 +220,7 @@ async fn recreated_position_rejects_older_order_revisions_under_a_delay() -> eyr
         ActionState::Cancelled
     ));
 
-    // Applying the earlier reservation leaves the revision at the cutoff.
+    // Applying the earlier update keeps the order invalidated.
     let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
     assert_ne!(keeper.payer(), owner.payer());
     wait_for_clock(&owner, reserved.effective_at).await?;
@@ -235,7 +235,7 @@ async fn recreated_position_rejects_older_order_revisions_under_a_delay() -> eyr
     );
     let err = execute(deployment, &owner, &second_increase)
         .await
-        .expect_err("applying an earlier reservation must leave the revision invalidated");
+        .expect_err("applying an earlier update must leave the order invalidated");
     assert_execution_error(err, CoreError::OrderInvalidatedByPosition);
     keeper
         .cancel_order_if_no_position(&deployment.store, &second_increase, None)
@@ -247,7 +247,7 @@ async fn recreated_position_rejects_older_order_revisions_under_a_delay() -> eyr
         ActionState::Cancelled
     ));
 
-    // An amendment reserves a new market ID after the account was created.
+    // An amendment reserves a new order ID after the account was created.
     deployment
         .request_update_order(&owner, &market_token, &increase, amendment)
         .await?
@@ -260,7 +260,12 @@ async fn recreated_position_rejects_older_order_revisions_under_a_delay() -> eyr
         .await?
         .send()
         .await?;
-    assert!(owner.order(&increase).await?.header.id > watermark);
+    assert!(owner.order(&increase).await?.header.id > last_order_id);
+
+    prepare_position(deployment, &owner, &market_token, &address).await?;
+    let state = owner.position(&address).await?.state;
+    assert_eq!(state.invalidated_increase_order_id, last_order_id);
+    assert_eq!(state.invalidated_decrease_order_id, last_order_id);
     execute(deployment, &owner, &increase).await?;
     assert!(matches!(
         owner.order(&increase).await?.header.action_state()?,
@@ -268,13 +273,13 @@ async fn recreated_position_rejects_older_order_revisions_under_a_delay() -> eyr
     ));
 
     let fresh_decrease = create_full_decrease(deployment, &owner, &market_token).await?;
-    assert!(owner.order(&fresh_decrease).await?.header.id > watermark);
+    assert!(owner.order(&fresh_decrease).await?.header.id > last_order_id);
     let err = owner
         .cancel_order_if_no_position(&deployment.store, &fresh_decrease, None)
         .await?
         .send()
         .await
-        .expect_err("a revision above the cutoff must remain eligible");
+        .expect_err("a newly created order must remain eligible");
     assert_core_error(err, CoreError::OrderNotInvalidatedByPosition);
     execute(deployment, &owner, &fresh_decrease).await?;
     assert!(matches!(
@@ -296,7 +301,8 @@ async fn recreated_position_keeps_older_orders_executable_at_zero_delay() -> eyr
                 decrease,
                 ..
             } = close_with_pending_orders(deployment, &owner, &market_token, false).await?;
-            let watermark = recreate_position(deployment, &owner, &market_token, &address).await?;
+            let last_order_id =
+                prepare_position(deployment, &owner, &market_token, &address).await?;
             let state = owner.position(&address).await?.state;
             assert_eq!(state.size_in_usd, 0);
             assert_eq!(state.invalidated_increase_order_id, 0);
@@ -311,7 +317,7 @@ async fn recreated_position_keeps_older_orders_executable_at_zero_delay() -> eyr
                 .expect_err("an older decrease must remain eligible");
             assert_core_error(err, CoreError::OrderNotInvalidatedByPosition);
             for order in [&increase, &decrease] {
-                assert!(owner.order(order).await?.header.id <= watermark);
+                assert!(owner.order(order).await?.header.id <= last_order_id);
                 execute(deployment, &owner, order).await?;
                 assert!(matches!(
                     owner.order(order).await?.header.action_state()?,

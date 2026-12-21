@@ -966,7 +966,9 @@ impl ExecuteOrderOperation<'_, '_> {
     ) -> Result<(RemovePosition, Box<TransferOut>, ShouldSendTradeEvent)> {
         let mut remove_position = false;
 
-        // Position orders at or below their respective cutoffs are invalidated.
+        // Every order up to the recorded id is invalidated. An increase order
+        // that carried its own position cut rent could stay valid; a later
+        // version may add that path.
         if self.is_invalidated_by_position()? {
             require!(
                 !self.throw_on_execution_error,
