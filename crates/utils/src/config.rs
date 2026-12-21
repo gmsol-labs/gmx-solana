@@ -9,6 +9,8 @@ pub enum ConfigError {
 }
 
 /// Domain Disabled Flag.
+///
+/// For orders, the domain is selected by the kind of the order.
 #[derive(Clone, Copy, strum::EnumString, strum::Display)]
 #[repr(u8)]
 #[non_exhaustive]
@@ -96,6 +98,11 @@ pub enum ActionDisabledFlag {
     /// Execute.
     Execute = 3,
     /// Cancel.
+    ///
+    /// When disabled for an order kind, the owner cannot start a cancel
+    /// through a missing position. The owner can still cancel an order
+    /// invalidated by a present position and complete a recorded cancel
+    /// through `close_order_v2`.
     Cancel = 4,
 }
 

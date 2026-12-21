@@ -698,6 +698,11 @@ pub mod gmsol_store {
     ///   [`ActionDisabledFlag`](crate::states::feature::ActionDisabledFlag).
     /// - `enable`: If true, enables the feature. If false, disables it.
     ///
+    /// # Note
+    /// The `Cancel` action applies to the selected order kind. Even while it
+    /// is disabled, the owner can cancel an order that a present position
+    /// proves invalidated.
+    ///
     /// # Errors
     /// - The [`authority`](ToggleFeature::authority) must be a signer and have the
     ///   FEATURE_KEEPER role in the store.
@@ -2326,6 +2331,17 @@ pub mod gmsol_store {
     /// # Accounts
     /// *[See the documentation for the accounts.](CancelOrderIfNoPosition)*
     ///
+    /// # Note
+    /// When the position is missing, this instruction checks the order kind's
+    /// `Cancel` flag for the owner, even if the owner also has the ORDER_KEEPER
+    /// role. A distinct ORDER_KEEPER may still cancel the order while the flag
+    /// is disabled. A present position that invalidated the order lets either
+    /// signer cancel it while the flag is disabled.
+    ///
+    /// A recorded cancel request provides no exemption from the flag in this
+    /// instruction. Use [`close_order_v2`](crate::gmsol_store::close_order_v2)
+    /// to complete a recorded cancel.
+    ///
     /// # Errors
     /// - The [`authority`](CancelOrderIfNoPosition::authority) must be a signed ORDER_KEEPER
     ///   in the store, or the owner of the `order`.
@@ -2333,6 +2349,8 @@ pub mod gmsol_store {
     ///   outdated by a cluster restart.
     /// - The [`order`](CancelOrderIfNoPosition::order) must be initialized and owned by the
     ///   `store`. It must be in the pending state.
+    /// - If the position is missing and the owner signs, the order kind's `Cancel`
+    ///   flag must be enabled.
     /// - The [`position`](CancelOrderIfNoPosition::position) must be recorded in the order.
     ///   It must be owned by the system program (i.e., considered to be missing), or be a
     ///   position account that invalidated the `order`.

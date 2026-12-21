@@ -11,6 +11,7 @@ mod builder_fee;
 mod cancel;
 mod direct_paths;
 mod expiry;
+mod missing_position_cancel;
 mod position;
 mod update;
 
