@@ -2319,14 +2319,13 @@ pub mod gmsol_store {
 
     /// Cancel an order that its position no longer accepts.
     ///
-    /// The position does not exist or has invalidated the order. A position
-    /// invalidates a decrease or increase order when the order's current ID
-    /// is at or below the corresponding cutoff. While position cut rent is
-    /// released, it also invalidates all increases until
-    /// [`prepare_position`](crate::gmsol_store::prepare_position) restores it.
-    /// With a nonzero [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay),
-    /// a full close can advance the decrease cutoff, and a liquidation or
-    /// auto-deleveraging can advance both cutoffs and release the cut rent.
+    /// The position does not exist, or, while the store's
+    /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) was
+    /// not zero, a full close of it invalidated the order: a decrease order
+    /// created before a full close that invalidates decreases, or an increase
+    /// order created before a liquidation or auto-deleveraging, or since, until
+    /// [`prepare_position`](crate::gmsol_store::prepare_position) restored the
+    /// position cut rent.
     ///
     /// # Accounts
     /// *[See the documentation for the accounts.](CancelOrderIfNoPosition)*
