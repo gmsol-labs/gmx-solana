@@ -32189,7 +32189,9 @@
       "name": "OrderFeeDiscountRank",
       "docs": [
         "The owner's GT rank recorded when an order is created or its update is requested.",
-        "A referrer can only be set once, and having one can only increase the discount."
+        "A referrer can only be set once, and having one can only increase the discount.",
+        "Version 1 carries a recorded rank, including rank 0. An absent record falls",
+        "back to the owner's current rank."
       ],
       "serialization": "bytemuck",
       "repr": {

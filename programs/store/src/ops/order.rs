@@ -1149,14 +1149,14 @@ impl ExecuteOrderOperation<'_, '_> {
         let is_referred = user.referral.referrer().is_some();
         let discount_factor = store.order_fee_discount_factor(rank, is_referred)?;
         msg!(
-            "[Order] apply a {} order fee discount (factor) for this {} rank {} user",
+            "[Order] apply a {} order fee discount (factor); GT rank used for the order fee discount: {}; user referral status: {}",
             discount_factor,
+            rank,
             if is_referred {
                 "referred"
             } else {
                 "non-referred"
             },
-            rank,
         );
         Ok(discount_factor)
     }

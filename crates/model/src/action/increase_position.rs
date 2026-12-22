@@ -594,4 +594,41 @@ mod tests {
         println!("{position:#?}");
         Ok(())
     }
+
+    /// At the same prices, an increase whose collateral lies between the
+    /// thresholds of two order fee discounts is valid only with the larger one,
+    /// so the GT rank that selects the discount decides whether it fills.
+    #[test]
+    fn increase_is_valid_only_with_the_larger_order_fee_discount() -> crate::Result<()> {
+        // The discounts of GT ranks 4 and 0 in the Anchor test setup.
+        const LARGER_DISCOUNT_FACTOR: u64 = 100_000_000;
+        const SMALLER_DISCOUNT_FACTOR: u64 = 0;
+        const SIZE_DELTA_USD: u64 = 1_000_000_000_000;
+        // The smallest valid collateral is 92_350_001 with the larger discount
+        // and 93_350_000 with the smaller one.
+        const COLLATERAL_AMOUNT: u64 = 92_850_000;
+
+        let prices = Prices::new_for_test(120, 120, 1);
+        let increase = |discount_factor: u64| {
+            let mut market = TestMarket::<u64, 9>::default();
+            market.set_order_fee_discount_factor(discount_factor);
+            market.deposit(1_000_000_000_000, 0, prices)?.execute()?;
+            market.deposit(0, 1_000_000_000_000, prices)?.execute()?;
+            let mut position = TestPosition::long(true);
+            position
+                .ops(&mut market)
+                .increase(prices, COLLATERAL_AMOUNT, SIZE_DELTA_USD, None)?
+                .execute()
+        };
+
+        let report = increase(LARGER_DISCOUNT_FACTOR)?;
+        assert!(*report.fees().order_fees().fee_value() > 0);
+        assert!(matches!(
+            increase(SMALLER_DISCOUNT_FACTOR),
+            Err(crate::Error::Liquidatable(
+                crate::position::LiquidatableReason::MinCollateralForLeverage
+            ))
+        ));
+        Ok(())
+    }
 }

@@ -153,7 +153,7 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 
 ### Request Change Delay
 
-- Pending increase and decrease orders created by a release that did not record the GT rank use the owner's current rank until they are recreated or updated through `request_update_order`.
+- While the delay is not zero, orders without a recorded GT rank still use the owner's current rank until re-created or until an update with a recorded rank is applied.
 
 - While `RequestChangeDelay` is not zero, a liquidation or auto-deleveraging that empties a position invalidates the pending orders on it at once, without waiting for the delay. An owner who gets their own position liquidated cancels its orders this way, at the cost of the liquidation.
 
