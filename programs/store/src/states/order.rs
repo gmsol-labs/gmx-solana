@@ -397,6 +397,8 @@ impl TransferOut {
 
 /// The owner's GT rank recorded when an order is created or its update is requested.
 /// A referrer can only be set once, and having one can only increase the discount.
+/// Version 1 carries a recorded rank, including rank 0. An absent record falls
+/// back to the owner's current rank.
 #[zero_copy]
 #[cfg_attr(feature = "debug", derive(derive_more::Debug))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -1396,12 +1398,22 @@ mod tests {
     fn applying_an_update_without_a_valid_rank_keeps_the_recorded_rank() {
         let mut order = test_order(OrderKind::LimitIncrease);
         let gt: GtState = bytemuck::Zeroable::zeroed();
-        order.fee_discount_rank = OrderFeeDiscountRank::new(0);
+        order.fee_discount_rank = OrderFeeDiscountRank::new(2);
 
         order.apply_requested_fee_discount_rank(bytemuck::Zeroable::zeroed(), &gt);
-        assert_eq!(order.fee_discount_rank.rank(), Some(0));
+        assert_eq!(order.fee_discount_rank.rank(), Some(2));
 
         order.apply_requested_fee_discount_rank(OrderFeeDiscountRank::new(1), &gt);
+        assert_eq!(order.fee_discount_rank.rank(), Some(2));
+    }
+
+    #[test]
+    fn applying_an_update_with_recorded_zero_replaces_the_recorded_rank() {
+        let mut order = test_order(OrderKind::LimitIncrease);
+        let gt: GtState = bytemuck::Zeroable::zeroed();
+        order.fee_discount_rank = OrderFeeDiscountRank::new(2);
+
+        order.apply_requested_fee_discount_rank(OrderFeeDiscountRank::new(0), &gt);
         assert_eq!(order.fee_discount_rank.rank(), Some(0));
     }
 
