@@ -32,7 +32,10 @@ use crate::{
             },
             utils::{Adl, ClosableMarket, ValidateMarketBalances},
         },
-        order::{Order, OrderActionParams, OrderKind, OrderTokenAccounts, TransferOut},
+        order::{
+            Order, OrderActionParams, OrderFeeDiscountRank, OrderKind, OrderTokenAccounts,
+            TransferOut,
+        },
         position::PositionKind,
         user::UserHeader,
         AmountKey, HasMarketMeta, Market, MarketPriceOptions, NonceBytes, Oracle, Position, Store,
@@ -136,6 +139,8 @@ pub(crate) struct CreateOrderOperation<'a, 'info> {
     callback_partitioned_data_account: Option<&'a AccountInfo<'info>>,
     #[builder(default)]
     allow_closed: bool,
+    #[builder(default)]
+    fee_discount_rank: Option<u8>,
     #[builder(setter(into))]
     event_emitter: Option<EventEmitter<'a, 'info>>,
 }
@@ -231,6 +236,9 @@ impl<'a, 'info> CreateOrderOperation<'a, 'info> {
                 (&from, &from),
                 (&to, &from),
             )?;
+            if let Some(rank) = self.fee_discount_rank {
+                order.fee_discount_rank = OrderFeeDiscountRank::new(rank);
+            }
         }
         self.handle_created(position)
     }
@@ -1131,18 +1139,15 @@ impl ExecuteOrderOperation<'_, '_> {
 
     #[inline(never)]
     fn validate_and_get_order_fee_discount(&self) -> Result<u128> {
-        require!(
-            self.user.load()?.is_initialized(),
-            CoreError::InvalidUserAccount
-        );
-        let (rank, is_referred) = {
-            let user = self.user.load()?;
-            (user.gt.rank(), user.referral.referrer().is_some())
-        };
-        let discount_factor = self
-            .store
+        let user = self.user.load()?;
+        require!(user.is_initialized(), CoreError::InvalidUserAccount);
+        let store = self.store.load()?;
+        let rank = self
+            .order
             .load()?
-            .order_fee_discount_factor(rank, is_referred)?;
+            .order_fee_discount_rank(store.request_change_delay(), user.gt.rank())?;
+        let is_referred = user.referral.referrer().is_some();
+        let discount_factor = store.order_fee_discount_factor(rank, is_referred)?;
         msg!(
             "[Order] apply a {} order fee discount (factor) for this {} rank {} user",
             discount_factor,

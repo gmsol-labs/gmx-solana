@@ -38,7 +38,7 @@ use super::{user::UserHeader, Seed};
 
 pub use gmsol_utils::gt::get_time_window_index;
 
-const MAX_RANK: usize = 15;
+pub(super) const MAX_RANK: usize = 15;
 
 #[zero_copy]
 #[cfg_attr(feature = "debug", derive(derive_more::Debug))]
@@ -180,6 +180,10 @@ impl GtState {
     pub(crate) fn order_fee_discount_factor(&self, rank: u8) -> Result<u128> {
         require_gte!(self.max_rank, rank as u64, CoreError::InvalidArgument);
         Ok(self.order_fee_discount_factors[rank as usize])
+    }
+
+    pub(crate) fn is_valid_rank(&self, rank: u8) -> bool {
+        u64::from(rank) <= self.max_rank
     }
 
     pub(crate) fn referral_reward_factor(&self, rank: u8) -> Result<u128> {

@@ -102,6 +102,7 @@ use super::{
         swap::SwapActionParams,
         token::TokenAndAccount,
     },
+    gt::GtState,
     user::UserHeader,
     Oracle, Seed, Store,
 };
@@ -394,6 +395,35 @@ impl TransferOut {
     }
 }
 
+/// The owner's GT rank recorded when an order is created or its update is requested.
+/// A referrer can only be set once, and having one can only increase the discount.
+#[zero_copy]
+#[cfg_attr(feature = "debug", derive(derive_more::Debug))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct OrderFeeDiscountRank {
+    version: u8,
+    rank: u8,
+    padding: [u8; 6],
+}
+
+impl OrderFeeDiscountRank {
+    const VERSION: u8 = 1;
+
+    pub(crate) fn new(rank: u8) -> Self {
+        Self {
+            version: Self::VERSION,
+            rank,
+            padding: [0; 6],
+        }
+    }
+
+    /// Get the recorded rank, if present and valid.
+    pub fn rank(&self) -> Option<u8> {
+        (self.version == Self::VERSION && usize::from(self.rank) <= super::gt::MAX_RANK)
+            .then_some(self.rank)
+    }
+}
+
 /// Order.
 #[account(zero_copy)]
 #[cfg_attr(feature = "debug", derive(derive_more::Debug))]
@@ -419,9 +449,10 @@ pub struct Order {
     pub(crate) builder: Pubkey,
     /// The builder's fee factor, snapshotted when the builder fee is set.
     pub(crate) builder_fee_factor: u128,
+    pub(crate) fee_discount_rank: OrderFeeDiscountRank,
     #[cfg_attr(feature = "debug", debug(skip))]
     #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
-    reserved: [u8; 80],
+    reserved: [u8; 72],
 }
 
 impl Seed for Order {
@@ -459,6 +490,30 @@ impl Closable for Order {
 }
 
 impl Order {
+    pub(crate) fn apply_requested_fee_discount_rank(
+        &mut self,
+        fee_discount_rank: OrderFeeDiscountRank,
+        gt: &GtState,
+    ) {
+        if fee_discount_rank
+            .rank()
+            .is_some_and(|rank| gt.is_valid_rank(rank))
+        {
+            self.fee_discount_rank = fee_discount_rank;
+        }
+    }
+
+    pub(crate) fn order_fee_discount_rank(
+        &self,
+        request_change_delay: u64,
+        live_rank: u8,
+    ) -> Result<u8> {
+        if request_change_delay != 0 && self.params.kind()?.is_user_initiated_position() {
+            return Ok(self.fee_discount_rank.rank().unwrap_or(live_rank));
+        }
+        Ok(live_rank)
+    }
+
     /// Get rent for position cut.
     pub(crate) fn position_cut_rent(is_pure: bool, include_execution_fee: bool) -> Result<u64> {
         use anchor_spl::token::TokenAccount;
@@ -1280,6 +1335,8 @@ mod tests {
     const BUILDER_FEE_AMOUNT_OFFSET: usize = 2328;
     const BUILDER_OFFSET: usize = 2336;
     const BUILDER_FEE_FACTOR_OFFSET: usize = 2368;
+    const FEE_DISCOUNT_RANK_OFFSET: usize = 2384;
+    const RESERVED_OFFSET: usize = 2392;
 
     #[test]
     fn order_account_layout() {
@@ -1296,6 +1353,56 @@ mod tests {
         );
         // u128 requires 16-byte alignment.
         assert_eq!(BUILDER_FEE_FACTOR_OFFSET % 16, 0);
+        assert_eq!(
+            std::mem::offset_of!(Order, fee_discount_rank),
+            FEE_DISCOUNT_RANK_OFFSET
+        );
+        assert_eq!(std::mem::offset_of!(Order, reserved), RESERVED_OFFSET);
+    }
+
+    #[test]
+    fn fee_discount_rank_selection_respects_order_kind_and_delay() {
+        for kind in [
+            OrderKind::MarketIncrease,
+            OrderKind::LimitIncrease,
+            OrderKind::MarketDecrease,
+            OrderKind::LimitDecrease,
+            OrderKind::StopLossDecrease,
+        ] {
+            let mut order = test_order(kind);
+            assert_eq!(order.order_fee_discount_rank(1, 2).unwrap(), 2);
+
+            order.fee_discount_rank = OrderFeeDiscountRank::new(0);
+            assert_eq!(order.order_fee_discount_rank(1, 2).unwrap(), 0);
+            assert_eq!(order.order_fee_discount_rank(0, 2).unwrap(), 2);
+        }
+
+        let mut swap = test_order(OrderKind::LimitSwap);
+        swap.fee_discount_rank = OrderFeeDiscountRank::new(1);
+        assert_eq!(swap.order_fee_discount_rank(1, 2).unwrap(), 2);
+    }
+
+    #[test]
+    fn unrecognized_fee_discount_rank_is_absent() {
+        let mut recorded = OrderFeeDiscountRank::new(u8::MAX);
+        assert_eq!(recorded.rank(), None);
+
+        recorded.rank = 0;
+        recorded.version = u8::MAX;
+        assert_eq!(recorded.rank(), None);
+    }
+
+    #[test]
+    fn applying_an_update_without_a_valid_rank_keeps_the_recorded_rank() {
+        let mut order = test_order(OrderKind::LimitIncrease);
+        let gt: GtState = bytemuck::Zeroable::zeroed();
+        order.fee_discount_rank = OrderFeeDiscountRank::new(0);
+
+        order.apply_requested_fee_discount_rank(bytemuck::Zeroable::zeroed(), &gt);
+        assert_eq!(order.fee_discount_rank.rank(), Some(0));
+
+        order.apply_requested_fee_discount_rank(OrderFeeDiscountRank::new(1), &gt);
+        assert_eq!(order.fee_discount_rank.rank(), Some(0));
     }
 
     #[test]

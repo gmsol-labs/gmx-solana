@@ -2460,12 +2460,18 @@ pub mod gmsol_store {
     /// # Arguments
     /// - `params`: Update Order Parameters.
     ///
+    /// # Note
+    /// For an increase or decrease order, the update records the owner's GT rank
+    /// at the request. Execution uses that rank with the current order fee discount
+    /// factors after the update is applied, while the delay is not zero.
+    ///
     /// # Errors
     /// - The [`owner`](RequestUpdateOrder::owner) must be a signer and the owner of the `order`.
     /// - The [`store`](RequestUpdateOrder::store) must be initialized.
     /// - The [`market`](RequestUpdateOrder::market) must be owned by the `store`.
     /// - The [`order`](RequestUpdateOrder::order) must belong to the `store` and the `market`,
     ///   be a pending limit-type order and have no cancel or update pending.
+    /// - The [`user`](RequestUpdateOrder::user) must be initialized and belong to the owner and the store.
     /// - The [`order_update`](RequestUpdateOrder::order_update) must not exist yet.
     /// - The update feature must be enabled for the order.
     /// - The updated parameters must be valid for the order type.
