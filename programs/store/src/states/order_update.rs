@@ -1,7 +1,10 @@
 use anchor_lang::prelude::*;
 use gmsol_utils::order::{OrderUpdateFlag, MAX_ORDER_UPDATE_FLAGS};
 
-use super::{order::UpdateOrderParams, Seed};
+use super::{
+    order::{OrderFeeDiscountRank, UpdateOrderParams},
+    Seed,
+};
 
 gmsol_utils::flags!(OrderUpdateFlag, MAX_ORDER_UPDATE_FLAGS, u8);
 
@@ -52,9 +55,10 @@ pub struct OrderUpdate {
     /// The execution lamports deposited with the request, out of which the
     /// order keeper applying the update is paid.
     pub max_execution_lamports: u64,
+    pub(crate) fee_discount_rank: OrderFeeDiscountRank,
     #[cfg_attr(feature = "debug", debug(skip))]
     #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
-    reserved: [u8; 32],
+    reserved: [u8; 24],
 }
 
 impl Seed for OrderUpdate {
@@ -65,34 +69,38 @@ impl gmsol_utils::InitSpace for OrderUpdate {
     const INIT_SPACE: usize = std::mem::size_of::<Self>();
 }
 
+pub(crate) struct OrderUpdateInit<'a> {
+    pub bump: u8,
+    pub store: Pubkey,
+    pub market: Pubkey,
+    pub order: Pubkey,
+    pub owner: Pubkey,
+    pub order_id: u64,
+    pub next_id: u64,
+    pub params: &'a UpdateOrderParams,
+    pub effective_at: i64,
+    pub max_execution_lamports: u64,
+    pub clock: &'a Clock,
+    pub fee_discount_rank: Option<u8>,
+}
+
 impl OrderUpdate {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn init(
-        &mut self,
-        bump: u8,
-        store: Pubkey,
-        market: Pubkey,
-        order: Pubkey,
-        owner: Pubkey,
-        order_id: u64,
-        next_id: u64,
-        params: &UpdateOrderParams,
-        effective_at: i64,
-        max_execution_lamports: u64,
-        clock: &Clock,
-    ) {
-        self.bump = bump;
-        self.store = store;
-        self.market = market;
-        self.order = order;
-        self.owner = owner;
-        self.order_id = order_id;
-        self.next_id = next_id;
-        self.max_execution_lamports = max_execution_lamports;
-        self.requested_at = clock.unix_timestamp;
-        self.requested_at_slot = clock.slot;
-        self.effective_at = effective_at;
-        self.set_params(params);
+    pub(crate) fn init(&mut self, input: OrderUpdateInit<'_>) {
+        self.bump = input.bump;
+        self.store = input.store;
+        self.market = input.market;
+        self.order = input.order;
+        self.owner = input.owner;
+        self.order_id = input.order_id;
+        self.next_id = input.next_id;
+        self.max_execution_lamports = input.max_execution_lamports;
+        self.requested_at = input.clock.unix_timestamp;
+        self.requested_at_slot = input.clock.slot;
+        self.effective_at = input.effective_at;
+        if let Some(rank) = input.fee_discount_rank {
+            self.fee_discount_rank = OrderFeeDiscountRank::new(rank);
+        }
+        self.set_params(input.params);
     }
 
     fn set_params(&mut self, params: &UpdateOrderParams) {
@@ -150,6 +158,8 @@ mod tests {
     const ORDER_ID_OFFSET: usize = 136;
     const SIZE_DELTA_VALUE_OFFSET: usize = 176;
     const MAX_EXECUTION_LAMPORTS_OFFSET: usize = 248;
+    const FEE_DISCOUNT_RANK_OFFSET: usize = 256;
+    const RESERVED_OFFSET: usize = 264;
     const U128_ALIGNMENT: usize = 16;
 
     const REQUESTED_SIZE_DELTA_VALUE: u128 = 2_000;
@@ -174,6 +184,11 @@ mod tests {
             std::mem::offset_of!(OrderUpdate, max_execution_lamports),
             MAX_EXECUTION_LAMPORTS_OFFSET
         );
+        assert_eq!(
+            std::mem::offset_of!(OrderUpdate, fee_discount_rank),
+            FEE_DISCOUNT_RANK_OFFSET
+        );
+        assert_eq!(std::mem::offset_of!(OrderUpdate, reserved), RESERVED_OFFSET);
     }
 
     #[test]
