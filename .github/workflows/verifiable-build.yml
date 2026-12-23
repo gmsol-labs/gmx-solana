@@ -81,11 +81,6 @@ jobs:
           done
       - name: Check that the build left the source unchanged
         run: git diff --exit-code
-      - name: Check for sBPF v3
-        run: |
-          for file in target/verifiable/*.so; do
-            readelf -h "$file" | grep -E 'Flags: +0x3$'
-          done
       - name: Print SHA-256 hashes
         id: hash
         working-directory: target/verifiable
@@ -105,6 +100,11 @@ jobs:
             target/verifiable/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
+      - name: Check for sBPF v3
+        run: |
+          for file in target/verifiable/*.so; do
+            readelf -h "$file" | grep -E 'Flags: +0x3(,|$)'
+          done
 
   compare:
     name: compare hashes
