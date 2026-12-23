@@ -2471,7 +2471,8 @@ pub mod gmsol_store {
     /// - The [`market`](RequestUpdateOrder::market) must be owned by the `store`.
     /// - The [`order`](RequestUpdateOrder::order) must belong to the `store` and the `market`,
     ///   be a pending limit-type order and have no cancel or update pending.
-    /// - The [`user`](RequestUpdateOrder::user) must be initialized and belong to the owner and the store.
+    /// - The [`user`](RequestUpdateOrder::user) must be initialized and belong to the `owner`
+    ///   and the `store`.
     /// - The [`order_update`](RequestUpdateOrder::order_update) must not exist yet.
     /// - The update feature must be enabled for the order.
     /// - The updated parameters must be valid for the order type.

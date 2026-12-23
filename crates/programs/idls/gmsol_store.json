@@ -20437,7 +20437,8 @@
         "- The [`market`](RequestUpdateOrder::market) must be owned by the `store`.",
         "- The [`order`](RequestUpdateOrder::order) must belong to the `store` and the `market`,",
         "be a pending limit-type order and have no cancel or update pending.",
-        "- The [`user`](RequestUpdateOrder::user) must be initialized and belong to the owner and the store.",
+        "- The [`user`](RequestUpdateOrder::user) must be initialized and belong to the `owner`",
+        "and the `store`.",
         "- The [`order_update`](RequestUpdateOrder::order_update) must not exist yet.",
         "- The update feature must be enabled for the order.",
         "- The updated parameters must be valid for the order type.",
@@ -31936,6 +31937,10 @@
           },
           {
             "name": "fee_discount_rank",
+            "docs": [
+              "The owner's GT rank recorded when the order was created or its last",
+              "applied update was requested. `update_order_v2` keeps it."
+            ],
             "type": {
               "defined": {
                 "name": "OrderFeeDiscountRank"
@@ -32188,10 +32193,9 @@
     {
       "name": "OrderFeeDiscountRank",
       "docs": [
-        "The owner's GT rank recorded when an order is created or its update is requested.",
-        "A referrer can only be set once, and having one can only increase the discount.",
-        "Version 1 carries a recorded rank, including rank 0. An absent record falls",
-        "back to the owner's current rank."
+        "The owner's GT rank recorded for the order fee discount when an order is",
+        "created or its update is requested. Referral status is not recorded: a",
+        "referrer can only be set once, and having one can only increase the discount."
       ],
       "serialization": "bytemuck",
       "repr": {
@@ -32202,14 +32206,21 @@
         "fields": [
           {
             "name": "version",
+            "docs": [
+              "`0` if no rank is recorded, `1` if `rank` is. An order without one uses",
+              "the owner's current rank."
+            ],
             "type": "u8"
           },
           {
             "name": "rank",
+            "docs": [
+              "The recorded GT rank."
+            ],
             "type": "u8"
           },
           {
-            "name": "padding",
+            "name": "padding_0",
             "type": {
               "array": [
                 "u8",
@@ -32725,6 +32736,9 @@
           },
           {
             "name": "fee_discount_rank",
+            "docs": [
+              "The owner's GT rank recorded when the update was requested."
+            ],
             "type": {
               "defined": {
                 "name": "OrderFeeDiscountRank"

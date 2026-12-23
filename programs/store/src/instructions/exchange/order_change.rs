@@ -14,7 +14,6 @@ use crate::{
         callback::CallbackAuthority,
         common::action::{On, PendingChange},
         feature::ActionDisabledFlag,
-        order_update::OrderUpdateInit,
         Market, Order, OrderUpdate, RoleKey, Seed, Store, UpdateOrderParams, UserHeader,
     },
     CoreError,
@@ -162,20 +161,20 @@ impl RequestUpdateOrder<'_> {
             delay,
             &clock,
         )?;
-        accounts.order_update.load_init()?.init(OrderUpdateInit {
-            bump: ctx.bumps.order_update,
-            store: accounts.store.key(),
-            market: accounts.market.key(),
-            order: accounts.order.key(),
-            owner: accounts.owner.key(),
+        accounts.order_update.load_init()?.init(
+            ctx.bumps.order_update,
+            accounts.store.key(),
+            accounts.market.key(),
+            accounts.order.key(),
+            accounts.owner.key(),
             order_id,
             next_id,
             params,
             effective_at,
             max_execution_lamports,
-            clock: &clock,
+            &clock,
             fee_discount_rank,
-        });
+        );
         // The keeper applying the update is paid out of this deposit, so the
         // order keeps its own execution lamports.
         TransferExecutionFeeOperation::builder()
@@ -273,8 +272,8 @@ impl ApplyOrderUpdate<'_> {
             )
         };
 
-        let store = accounts.store.load()?;
         let is_keeper = {
+            let store = accounts.store.load()?;
             let store = store.validate_not_restarted()?;
             // Any authority that is not an order keeper, including one `has_role`
             // returns an error for, may apply the update once it is open.
@@ -297,9 +296,8 @@ impl ApplyOrderUpdate<'_> {
             let taken = order.header.take_change(PendingChange::Update, now)?;
             require_eq!(taken, effective_at, CoreError::Internal);
             order.apply_requested_update(next_id, &params, &clock)?;
-            order.apply_requested_fee_discount_rank(fee_discount_rank, store.gt());
+            order.apply_requested_fee_discount_rank(fee_discount_rank);
         }
-        drop(store);
 
         {
             let order = accounts.order.load()?;

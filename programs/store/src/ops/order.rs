@@ -1139,24 +1139,35 @@ impl ExecuteOrderOperation<'_, '_> {
 
     #[inline(never)]
     fn validate_and_get_order_fee_discount(&self) -> Result<u128> {
-        let user = self.user.load()?;
-        require!(user.is_initialized(), CoreError::InvalidUserAccount);
-        let store = self.store.load()?;
-        let rank = self
-            .order
+        require!(
+            self.user.load()?.is_initialized(),
+            CoreError::InvalidUserAccount
+        );
+        let (rank, is_referred) = {
+            let user = self.user.load()?;
+            (user.gt.rank(), user.referral.referrer().is_some())
+        };
+        let rank = {
+            let store = self.store.load()?;
+            self.order.load()?.order_fee_discount_rank(
+                store.request_change_delay(),
+                store.gt(),
+                rank,
+            )?
+        };
+        let discount_factor = self
+            .store
             .load()?
-            .order_fee_discount_rank(store.request_change_delay(), user.gt.rank())?;
-        let is_referred = user.referral.referrer().is_some();
-        let discount_factor = store.order_fee_discount_factor(rank, is_referred)?;
+            .order_fee_discount_factor(rank, is_referred)?;
         msg!(
-            "[Order] apply a {} order fee discount (factor); GT rank used for the order fee discount: {}; user referral status: {}",
+            "[Order] apply a {} order fee discount (factor) for a {} user, GT rank {}",
             discount_factor,
-            rank,
             if is_referred {
                 "referred"
             } else {
                 "non-referred"
             },
+            rank,
         );
         Ok(discount_factor)
     }

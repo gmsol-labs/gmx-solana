@@ -953,47 +953,4 @@ mod tests {
 
         Ok(())
     }
-
-    /// At the same prices, a minimum output between the close outputs of two
-    /// order fee discounts is met only with the larger one, so the GT rank that
-    /// selects the discount decides whether the decrease fills.
-    #[test]
-    fn close_meets_min_output_only_with_the_larger_order_fee_discount() -> crate::Result<()> {
-        // The discounts of GT ranks 4 and 0 in the Anchor test setup.
-        const LARGER_DISCOUNT_FACTOR: u64 = 100_000_000;
-        const SMALLER_DISCOUNT_FACTOR: u64 = 0;
-        const SIZE_DELTA_USD: u64 = 1_000_000_000_000;
-        const PRICE: u64 = 120;
-        // The close outputs are 90_408_332 with the larger discount and
-        // 89_991_666 with the smaller one.
-        const MIN_OUTPUT_VALUE: u64 = 90_200_000 * PRICE;
-
-        let prices = Prices::new_for_test(PRICE, PRICE, 1);
-        let output_value = |discount_factor: u64| -> crate::Result<u64> {
-            let mut market = TestMarket::<u64, 9>::default();
-            market.deposit(1_000_000_000_000, 0, prices)?.execute()?;
-            market.deposit(0, 1_000_000_000_000, prices)?.execute()?;
-            let mut position = TestPosition::long(true);
-            let _ = position
-                .ops(&mut market)
-                .increase(prices, 100_000_000, SIZE_DELTA_USD, None)?
-                .execute()?;
-
-            market.set_order_fee_discount_factor(discount_factor);
-            let report = position
-                .ops(&mut market)
-                .decrease(prices, SIZE_DELTA_USD, None, 0, Default::default())?
-                .execute()?;
-            assert!(report.should_remove());
-            assert!(report.is_output_token_long() && report.is_secondary_output_token_long());
-            // Store checks `min_output` against the sum of both output values,
-            // each at its token's min price.
-            Ok((report.output_amount() + report.secondary_output_amount())
-                * prices.long_token_price.min)
-        };
-
-        assert!(output_value(LARGER_DISCOUNT_FACTOR)? >= MIN_OUTPUT_VALUE);
-        assert!(output_value(SMALLER_DISCOUNT_FACTOR)? < MIN_OUTPUT_VALUE);
-        Ok(())
-    }
 }

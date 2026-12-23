@@ -189,18 +189,6 @@ impl<T: Unsigned, const DECIMALS: u8> TestMarket<T, DECIMALS> {
     pub fn move_clock_forward(&mut self, duration: Duration) {
         self.clock.move_forward(duration);
     }
-
-    /// Set the order fee discount factor.
-    pub fn set_order_fee_discount_factor(&mut self, factor: T)
-    where
-        T: Clone,
-    {
-        self.config.order_fee_params = self
-            .config
-            .order_fee_params
-            .clone()
-            .with_discount_factor(factor);
-    }
 }
 
 impl TestMarket<u64, 9> {

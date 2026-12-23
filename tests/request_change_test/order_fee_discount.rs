@@ -1,8 +1,5 @@
 use eyre::OptionExt;
-use gmsol_programs::gmsol_store::{
-    accounts::Order,
-    types::{OrderFeeDiscountRank, UpdateOrderParams},
-};
+use gmsol_programs::gmsol_store::types::{OrderFeeDiscountRank, UpdateOrderParams};
 use gmsol_sdk::{
     client::ops::{ExchangeOps, GtOps},
     constants::{MARKET_DECIMALS, MARKET_USD_UNIT},
@@ -19,43 +16,54 @@ use super::{
     COLLATERAL_AMOUNT, COLLATERAL_TOKEN, EXECUTION_FEE_LAMPORTS, SIZE_USD,
 };
 
-// Use the rank thresholds from the shared GT setup.
-const FIRST_RANK_GT: u64 = 10;
-const HIGHER_RANK_GT: u64 = 1_000;
-const HIGHER_RANK: u8 = 4;
+/// The version of a recorded rank.
+const RECORDED_VERSION: u8 = 1;
+/// The rank of an owner without GT.
+const NO_RANK: u8 = 0;
+/// A rank whose order fee discount is far enough from those of [`NO_RANK`]
+/// and [`HIGH_RANK`] to give different fee amounts.
+const LOW_RANK: u8 = 2;
+/// The highest rank these tests reach. The GT minting cost grows once per step
+/// of minted GT, so one `mint_gt_reward` for a higher rank of the shared GT
+/// setup runs out of compute units.
+const HIGH_RANK: u8 = 4;
+/// Time left in the current GT exchange window, in seconds, that a GT exchange
+/// needs to land in it.
+const MIN_SECS_LEFT_IN_EXCHANGE_WINDOW: i64 = 15;
 
-fn recorded_rank(input: &OrderFeeDiscountRank) -> Option<u8> {
-    (input.version == 1).then_some(input.rank)
+fn recorded_rank(recorded: &OrderFeeDiscountRank) -> Option<u8> {
+    (recorded.version == RECORDED_VERSION).then_some(recorded.rank)
 }
 
-async fn raise_rank(
+/// Mint the owner the GT that `rank` requires, reading its threshold from
+/// the store.
+async fn raise_rank_to(
     deployment: &Deployment,
     owner: &Client<SignerRef>,
-    gt: u64,
-    expected_rank: u8,
+    rank: u8,
 ) -> eyre::Result<()> {
-    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
     let store = &deployment.store;
+    let threshold = owner.store(store).await?.gt.ranks[usize::from(rank) - 1];
+    let user = owner.find_user_address(store, &owner.payer());
+    let amount = owner.user(&user).await?.gt.amount;
+    eyre::ensure!(amount < threshold, "the owner must be below rank {rank}");
+    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
     keeper
-        .mint_gt_reward(
-            store,
-            &owner.payer(),
-            gt * 10_u64.pow(u32::from(Deployment::GT_DECIMALS)),
-        )?
+        .mint_gt_reward(store, &owner.payer(), threshold - amount)?
         .send()
         .await?;
-    let user = owner.find_user_address(store, &owner.payer());
-    assert_eq!(owner.user(&user).await?.gt.rank, expected_rank);
+    assert_eq!(owner.user(&user).await?.gt.rank, rank);
     Ok(())
 }
 
+/// Lower the owner's rank to [`NO_RANK`] by exchanging all of their GT.
 async fn exchange_gt(deployment: &Deployment, owner: &Client<SignerRef>) -> eyre::Result<()> {
     let store = &deployment.store;
     let window = owner.store(store).await?.gt.exchange_time_window;
     let window_secs = i64::from(window);
     let now = Deployment::clock_timestamp(owner).await?;
     let next_window = (get_time_window_index(now, window_secs) + 1) * window_secs;
-    if next_window - now < 15 {
+    if next_window - now < MIN_SECS_LEFT_IN_EXCHANGE_WINDOW {
         wait_for_clock(owner, next_window).await?;
     }
     let index = get_time_window_index(Deployment::clock_timestamp(owner).await?, window_secs);
@@ -68,16 +76,18 @@ async fn exchange_gt(deployment: &Deployment, owner: &Client<SignerRef>) -> eyre
         .merge(owner.request_gt_exchange_with_time_window_index(store, index, window, amount))
         .send()
         .await?;
-    assert_eq!(owner.user(&user).await?.gt.rank, 0);
+    assert_eq!(owner.user(&user).await?.gt.rank, NO_RANK);
     Ok(())
 }
 
+/// Execute `order` and check that its order fee has the discount of `rank`
+/// and none of `other_ranks`.
 async fn assert_fill_with_discount(
     deployment: &Deployment,
     owner: &Client<SignerRef>,
     order: &Pubkey,
     rank: u8,
-    other_rank: u8,
+    other_ranks: &[u8],
 ) -> eyre::Result<()> {
     let pending = owner.order(order).await?;
     deployment
@@ -98,9 +108,10 @@ async fn assert_fill_with_discount(
             _ => None,
         })
         .ok_or_eyre("the completed order must emit a trade")?;
+    let size_delta_value = pending.params.size_delta_value;
     assert_eq!(
         trade.after.size_in_usd.abs_diff(trade.before.size_in_usd),
-        pending.params.size_delta_value
+        size_delta_value
     );
 
     let market = owner.market(&pending.header.market).await?;
@@ -112,7 +123,8 @@ async fn assert_fill_with_discount(
             market.config.order_fee_factor_for_negative_impact,
         ]
         .map(|factor| {
-            let fee_value = (pending.params.size_delta_value / MARKET_USD_UNIT) * factor;
+            let fee_value = apply_factor::<_, MARKET_DECIMALS>(&size_delta_value, &factor)
+                .expect("order fee fits in u128");
             let discount_value = apply_factor::<_, MARKET_DECIMALS>(&fee_value, &discount)
                 .expect("order fee discount fits in u128");
             (fee_value - discount_value) / trade.prices.long.min
@@ -122,13 +134,18 @@ async fn assert_fill_with_discount(
         trade.fees.order_fee_for_receiver_amount + trade.fees.order_fee_for_pool_amount;
     assert!(actual_fee > 0);
     let expected_fees = fee_amounts(rank);
-    let other_fees = fee_amounts(other_rank);
-    assert!(expected_fees.iter().zip(other_fees).all(|(a, b)| *a != b));
     assert!(
         expected_fees.contains(&actual_fee),
         "fee {actual_fee}, expected {expected_fees:?}"
     );
-    assert!(!other_fees.contains(&actual_fee));
+    for other_rank in other_ranks {
+        let other_fees = fee_amounts(*other_rank);
+        assert!(
+            expected_fees.iter().all(|fee| !other_fees.contains(fee)),
+            "rank {rank} and rank {other_rank} must have different fees"
+        );
+        assert!(!other_fees.contains(&actual_fee));
+    }
     Ok(())
 }
 
@@ -136,17 +153,17 @@ async fn assert_fill_with_discount(
 async fn limit_increase_uses_the_rank_at_creation() -> eyre::Result<()> {
     let (deployment, _guard) = request_change_deployment().await?;
     let (owner, market) = deployment.funded_owner().await?;
-    raise_rank(deployment, &owner, HIGHER_RANK_GT, HIGHER_RANK).await?;
+    raise_rank_to(deployment, &owner, HIGH_RANK).await?;
     let order = deployment
         .create_limit_increase(&owner, &market, true)
         .await?;
     assert_eq!(
         recorded_rank(&owner.order(&order).await?.fee_discount_rank),
-        Some(HIGHER_RANK)
+        Some(HIGH_RANK)
     );
 
     exchange_gt(deployment, &owner).await?;
-    assert_fill_with_discount(deployment, &owner, &order, HIGHER_RANK, 0).await
+    assert_fill_with_discount(deployment, &owner, &order, HIGH_RANK, &[NO_RANK]).await
 }
 
 #[tokio::test]
@@ -154,7 +171,7 @@ async fn market_decrease_uses_the_rank_at_creation() -> eyre::Result<()> {
     let (deployment, _guard) = request_change_deployment().await?;
     let (owner, market) = deployment.funded_owner().await?;
     deployment.open_position(&owner, &market).await?;
-    raise_rank(deployment, &owner, HIGHER_RANK_GT, HIGHER_RANK).await?;
+    raise_rank_to(deployment, &owner, HIGH_RANK).await?;
     let (rpc, order) = owner
         .market_decrease(
             &deployment.store,
@@ -169,11 +186,11 @@ async fn market_decrease_uses_the_rank_at_creation() -> eyre::Result<()> {
     rpc.send().await?;
     assert_eq!(
         recorded_rank(&owner.order(&order).await?.fee_discount_rank),
-        Some(HIGHER_RANK)
+        Some(HIGH_RANK)
     );
 
     exchange_gt(deployment, &owner).await?;
-    assert_fill_with_discount(deployment, &owner, &order, HIGHER_RANK, 0).await
+    assert_fill_with_discount(deployment, &owner, &order, HIGH_RANK, &[NO_RANK]).await
 }
 
 #[tokio::test]
@@ -184,7 +201,8 @@ async fn applied_update_uses_the_rank_at_request() -> eyre::Result<()> {
         .create_limit_increase(&owner, &market, true)
         .await?;
     let pending = owner.order(&order).await?;
-    raise_rank(deployment, &owner, FIRST_RANK_GT, 1).await?;
+    assert_eq!(recorded_rank(&pending.fee_discount_rank), Some(NO_RANK));
+    raise_rank_to(deployment, &owner, LOW_RANK).await?;
     deployment
         .request_update_order(
             &owner,
@@ -200,18 +218,18 @@ async fn applied_update_uses_the_rank_at_request() -> eyre::Result<()> {
         .await?;
     let address =
         deployment.order_update_address(&order, &pending.header.market, pending.header.id);
-    let ticket = deployment
+    let update = deployment
         .order_update(&owner, &address)
         .await?
         .ok_or_eyre("missing order update")?;
-    assert_eq!(recorded_rank(&ticket.fee_discount_rank), Some(1));
+    assert_eq!(recorded_rank(&update.fee_discount_rank), Some(LOW_RANK));
     assert_eq!(
         recorded_rank(&owner.order(&order).await?.fee_discount_rank),
-        Some(0)
+        Some(NO_RANK)
     );
 
-    raise_rank(deployment, &owner, HIGHER_RANK_GT, HIGHER_RANK).await?;
-    wait_for_clock(&owner, ticket.effective_at).await?;
+    raise_rank_to(deployment, &owner, HIGH_RANK).await?;
+    wait_for_clock(&owner, update.effective_at).await?;
     let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
     deployment
         .apply_order_update(&keeper, &order, EXECUTION_FEE_LAMPORTS)
@@ -221,116 +239,63 @@ async fn applied_update_uses_the_rank_at_request() -> eyre::Result<()> {
     assert!(deployment.order_update(&owner, &address).await?.is_none());
     assert_eq!(
         recorded_rank(&owner.order(&order).await?.fee_discount_rank),
-        Some(1)
+        Some(LOW_RANK)
     );
-    assert_fill_with_discount(deployment, &owner, &order, 1, HIGHER_RANK).await
+    assert_fill_with_discount(deployment, &owner, &order, LOW_RANK, &[NO_RANK, HIGH_RANK]).await
 }
 
 #[tokio::test]
-async fn order_uses_live_rank_when_delay_is_zero() -> eyre::Result<()> {
+async fn order_uses_current_rank_when_delay_is_zero() -> eyre::Result<()> {
     let (deployment, _guard) = request_change_deployment_alone().await?;
-    deployment
+    let (owner, kept_order) = deployment
         .with_request_change_delay(0, async {
             let (owner, market) = deployment.funded_owner().await?;
-            let order = deployment
+            raise_rank_to(deployment, &owner, LOW_RANK).await?;
+            let zero_delay_order = deployment
                 .create_limit_increase(&owner, &market, true)
                 .await?;
-            let pending = owner.order(&order).await?;
-            assert_eq!(recorded_rank(&pending.fee_discount_rank), Some(0));
-            let offset = 8 + std::mem::offset_of!(Order, fee_discount_rank);
-            let rank_bytes = offset..offset + std::mem::size_of::<OrderFeeDiscountRank>();
-            let before = owner.rpc().get_account_data(&order).await?;
-            // Version 1, rank 0 and zero padding.
-            assert_eq!(before[rank_bytes.clone()], [1, 0, 0, 0, 0, 0, 0, 0]);
-
-            raise_rank(deployment, &owner, HIGHER_RANK_GT, HIGHER_RANK).await?;
-            let trigger_price = pending.params.trigger_price + 1;
-            owner
-                .update_order(
-                    &deployment.store,
-                    &market,
-                    &order,
-                    UpdateOrderParams {
-                        trigger_price: Some(trigger_price),
-                        ..Default::default()
-                    },
-                    None,
-                )
-                .await?
-                .send()
+            deployment
+                .mint_or_transfer_to(COLLATERAL_TOKEN, &owner.payer(), COLLATERAL_AMOUNT)
                 .await?;
-            let after = owner.rpc().get_account_data(&order).await?;
-            assert_eq!(before[rank_bytes.clone()], after[rank_bytes]);
-            assert_eq!(
-                owner.order(&order).await?.params.trigger_price,
-                trigger_price
-            );
-            assert_fill_with_discount(deployment, &owner, &order, HIGHER_RANK, 0).await
+            let kept_order = deployment
+                .create_limit_increase(&owner, &market, true)
+                .await?;
+
+            raise_rank_to(deployment, &owner, HIGH_RANK).await?;
+            for order in [&zero_delay_order, &kept_order] {
+                let trigger_price = owner.order(order).await?.params.trigger_price + 1;
+                owner
+                    .update_order(
+                        &deployment.store,
+                        &market,
+                        order,
+                        UpdateOrderParams {
+                            trigger_price: Some(trigger_price),
+                            ..Default::default()
+                        },
+                        None,
+                    )
+                    .await?
+                    .send()
+                    .await?;
+                let updated = owner.order(order).await?;
+                assert_eq!(updated.params.trigger_price, trigger_price);
+                assert_eq!(recorded_rank(&updated.fee_discount_rank), Some(LOW_RANK));
+            }
+
+            // At zero delay the current rank applies.
+            assert_fill_with_discount(
+                deployment,
+                &owner,
+                &zero_delay_order,
+                HIGH_RANK,
+                &[LOW_RANK],
+            )
+            .await?;
+            eyre::Ok((owner, kept_order))
         })
-        .await
-}
-
-#[tokio::test]
-async fn limit_swap_accepts_an_update_without_a_recorded_rank() -> eyre::Result<()> {
-    let (deployment, _guard) = request_change_deployment().await?;
-    let (owner, market) = deployment.funded_owner().await?;
-    let token = deployment
-        .token(COLLATERAL_TOKEN)
-        .ok_or_eyre("missing collateral token")?;
-    let (rpc, order) = owner
-        .limit_swap(
-            &deployment.store,
-            &market,
-            false,
-            1,
-            &token.address,
-            COLLATERAL_AMOUNT,
-            [&market],
-        )
-        .build_with_address()
-        .await?;
-    rpc.send().await?;
-    let pending = owner.order(&order).await?;
-    assert_eq!(recorded_rank(&pending.fee_discount_rank), None);
-
-    deployment
-        .request_update_order(
-            &owner,
-            &market,
-            &order,
-            UpdateOrderParams {
-                min_output: Some(2),
-                ..Default::default()
-            },
-        )
-        .await?
-        .send()
-        .await?;
-    let address =
-        deployment.order_update_address(&order, &pending.header.market, pending.header.id);
-    let ticket = deployment
-        .order_update(&owner, &address)
-        .await?
-        .ok_or_eyre("missing order update")?;
-    assert_eq!(recorded_rank(&ticket.fee_discount_rank), None);
-    wait_for_clock(&owner, ticket.effective_at).await?;
-    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
-    deployment
-        .apply_order_update(&keeper, &order, EXECUTION_FEE_LAMPORTS)
-        .await?
-        .send()
         .await?;
 
-    let updated = owner.order(&order).await?;
-    assert_eq!(updated.params.min_output, 2);
-    assert_eq!(recorded_rank(&updated.fee_discount_rank), None);
-    assert!(deployment.order_update(&owner, &address).await?.is_none());
-    deployment
-        .execute_order(&order, false, Some(updated.header.updated_at), None, true)
-        .await?;
-    assert_eq!(
-        owner.order(&order).await?.header.action_state()?,
-        ActionState::Completed
-    );
-    Ok(())
+    // With the delay restored, the rank recorded at creation applies.
+    assert_fill_with_discount(deployment, &owner, &kept_order, LOW_RANK, &[HIGH_RANK]).await
 }

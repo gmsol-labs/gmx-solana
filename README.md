@@ -159,11 +159,11 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 
 ### Request Change Delay
 
-- While the delay is not zero, orders without a recorded GT rank still use the owner's current rank until re-created or until an update with a recorded rank is applied.
-
 - While `RequestChangeDelay` is not zero, a liquidation or auto-deleveraging that empties a position invalidates the pending orders on it at once, without waiting for the delay. An owner who gets their own position liquidated cancels its orders this way, at the cost of the liquidation.
 
 - An ORDER_KEEPER completes a requested cancel by executing the order, which cannot happen before the order's `valid_from_ts`. If `valid_from_ts` is later than the cancel's effective time, the cancel waits for it, unless the owner closes the order once `OracleMaxAge` has passed since the effective time.
+
+- While `RequestChangeDelay` is not zero, an increase or decrease order created before the program recorded GT ranks has none. Its order fee discount follows the owner's current rank, so lowering the rank can still make its execution fail, until the owner re-creates the order or an update requested with `request_update_order` is applied.
 
 ### Price Impact
 

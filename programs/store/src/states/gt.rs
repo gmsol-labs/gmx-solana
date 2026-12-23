@@ -38,7 +38,7 @@ use super::{user::UserHeader, Seed};
 
 pub use gmsol_utils::gt::get_time_window_index;
 
-pub(super) const MAX_RANK: usize = 15;
+const MAX_RANK: usize = 15;
 
 #[zero_copy]
 #[cfg_attr(feature = "debug", derive(derive_more::Debug))]
@@ -182,6 +182,7 @@ impl GtState {
         Ok(self.order_fee_discount_factors[rank as usize])
     }
 
+    /// Returns whether `rank` is one of the configured ranks.
     pub(crate) fn is_valid_rank(&self, rank: u8) -> bool {
         u64::from(rank) <= self.max_rank
     }
@@ -708,6 +709,16 @@ impl gmsol_utils::InitSpace for GtExchange {
 
 impl Seed for GtExchange {
     const SEED: &'static [u8] = b"gt_exchange";
+}
+
+#[cfg(test)]
+impl GtState {
+    /// A zeroed GT state with `max_rank` as its highest rank.
+    pub(crate) fn with_max_rank(max_rank: u64) -> Self {
+        let mut gt: Self = bytemuck::Zeroable::zeroed();
+        gt.max_rank = max_rank;
+        gt
+    }
 }
 
 #[cfg(test)]
