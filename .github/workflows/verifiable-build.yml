@@ -1,0 +1,122 @@
+on:
+  push:
+    branches:
+      - amd64-build/**
+
+name: Verifiable build
+
+env:
+  rust_stable: "1.88"
+  anchor_version: "0.31.1"
+  # expected pins in Anchor.toml [toolchain] and Cargo.toml [workspace.metadata.solana]
+  solana_version: "4.4.2"
+  platform_tools: "v1.46.1"
+  # the image `anchor build -v` uses by default, fixed by digest
+  image_tag: solanafoundation/anchor:v0.31.1
+  image_digest: solanafoundation/anchor@sha256:21ab8a16e19df4301a198d7a55ab2988549aa2d996e6b5ad229c1d95b9f2d326
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  # The same commit is built on two separate machines, without any cache.
+  build:
+    name: build ${{ matrix.run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2]
+    outputs:
+      hashes_1: ${{ steps.hash.outputs.hashes_1 }}
+      hashes_2: ${{ steps.hash.outputs.hashes_2 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check machine and toolchain pins
+        run: |
+          test "$(uname -m)" = x86_64
+          grep -Fx 'anchor_version = "${{ env.anchor_version }}"' Anchor.toml
+          grep -Fx 'solana_version = "${{ env.solana_version }}"' Anchor.toml
+          grep -Fx 'tools-version = "${{ env.platform_tools }}"' Cargo.toml
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android
+          df -h /
+      - name: Install Rust ${{ env.rust_stable }}
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.rust_stable }}
+      - name: Install Solana ${{ env.solana_version }}
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/v${{ env.solana_version }}/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      - name: Install Anchor ${{ env.anchor_version }}
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -sSfL "https://github.com/coral-xyz/anchor/releases/download/v${{ env.anchor_version }}/anchor-${{ env.anchor_version }}-x86_64-unknown-linux-gnu" -o "$HOME/.local/bin/anchor"
+          chmod +x "$HOME/.local/bin/anchor"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Verify toolchain versions
+        run: |
+          solana --version | grep -F "solana-cli ${{ env.solana_version }} "
+          anchor --version | grep -Fx "anchor-cli ${{ env.anchor_version }}"
+      - name: Create test wallet
+        run: solana-keygen new --no-bip39-passphrase --silent
+      - name: Pull the build image by digest
+        run: |
+          docker pull --quiet "$image_digest"
+          docker tag "$image_digest" "$image_tag"
+      # `just build-verifiable-mainnet`, limited to the three released programs
+      - name: Build treasury, store and evm-proxy
+        run: |
+          for program in gmsol_treasury gmsol_store gmsol_evm_proxy; do
+            anchor build -v -p "$program" --
+          done
+      - name: Check that the build left the source unchanged
+        run: git diff --exit-code
+      - name: Check for sBPF v3
+        run: |
+          for file in target/verifiable/*.so; do
+            readelf -h "$file" | grep -E 'Flags: +0x3$'
+          done
+      - name: Print SHA-256 hashes
+        id: hash
+        working-directory: target/verifiable
+        run: |
+          sha256sum gmsol_treasury.so gmsol_store.so gmsol_evm_proxy.so | tee SHA256SUMS
+          {
+            echo "hashes_${{ matrix.run }}<<END"
+            cat SHA256SUMS
+            echo "END"
+          } >> "$GITHUB_OUTPUT"
+      - name: Upload programs
+        uses: actions/upload-artifact@v4
+        with:
+          name: verifiable-programs-${{ matrix.run }}
+          path: |
+            target/verifiable/*.so
+            target/verifiable/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+  compare:
+    name: compare hashes
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Compare the two builds
+        env:
+          HASHES_1: ${{ needs.build.outputs.hashes_1 }}
+          HASHES_2: ${{ needs.build.outputs.hashes_2 }}
+        run: |
+          printf 'commit %s\n\nbuild 1\n%s\n\nbuild 2\n%s\n' "$GITHUB_SHA" "$HASHES_1" "$HASHES_2" | tee -a "$GITHUB_STEP_SUMMARY"
+          test -n "$HASHES_1"
+          test "$HASHES_1" = "$HASHES_2"
