@@ -1140,8 +1140,8 @@ async fn deploy_receiver_program(
 
     const DEPLOY_CHUNK_SIZE: usize = 900;
 
-    // Reuse the checked-in program loaded by the standard Anchor genesis.
-    let bytes = include_bytes!("../../external-programs/pyth-push-oracle.so");
+    // The loader only accepts sBPF v3 programs. `external-programs/README.md` records this build.
+    let bytes = include_bytes!("../../external-programs/pyth-push-oracle-v3.so");
     let buffer = Keypair::new();
     let rent = client
         .rpc()
