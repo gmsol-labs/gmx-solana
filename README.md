@@ -196,7 +196,7 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 ### Prerequisites
 
 - [Rust](https://www.rust-lang.org/tools/install)
-- [Solana v2.1.21](https://docs.anza.xyz/cli/install)
+- [Solana v4.4.2](https://docs.anza.xyz/cli/install)
 - [Anchor v0.31.1](https://www.anchor-lang.com/docs/installation)
 - [Node](https://nodejs.org/en/download)
 - [Just](https://github.com/casey/just?tab=readme-ov-file#installation)

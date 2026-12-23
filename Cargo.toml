@@ -191,6 +191,12 @@ path = "crates/programs"
 version = "0.12.0"
 path = "crates/sdk"
 
+[workspace.metadata.cli]
+solana = "4.4.2"
+
+[workspace.metadata.solana]
+tools-version = "v1.46.1"
+
 [profile.release]
 overflow-checks = true
 lto = "fat"
