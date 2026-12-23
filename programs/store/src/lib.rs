@@ -2656,7 +2656,8 @@ pub mod gmsol_store {
     /// - The tokens must match those recorded in the `order`.
     /// - All escrow accounts must be valid, recorded in the `order` and owned by the `order`.
     /// - All vault accounts must be valid market vault accounts and owned by the `store`.
-    /// - All claimable token accounts must be valid and properly delegated to their owners.
+    /// - All claimable token accounts must be valid and properly delegated to their owners. A
+    ///   claimable account for the user may also have no delegate.
     /// - The remaining accounts must be valid. See the documentation for the accounts for more
     ///   details.
     /// - The feature for executing decrease orders must be enabled in the `store`.
@@ -2723,7 +2724,8 @@ pub mod gmsol_store {
     /// - Claimable token accounts must be:
     ///   - Valid for their respective tokens
     ///   - Owned by the `store`
-    ///   - Properly delegated to their owners
+    ///   - Properly delegated to their owners, or with no delegate for a claimable account for
+    ///     the user
     /// - Price feed accounts must be:
     ///   - Valid and complete
     ///   - Provided in order matching the market's sorted token list
@@ -2808,9 +2810,11 @@ pub mod gmsol_store {
     ///   [`short_token_vault`](PositionCut::short_token_vault) must be valid store-owned market
     ///   vault accounts for their tokens.
     /// - The [`claimable_long_token_account_for_user`](PositionCut::claimable_long_token_account_for_user)
-    ///   must be a store-owned, owner-delegated claimable account for long token.
+    ///   must be a store-owned, owner-delegated claimable account for long token, or one with no
+    ///   delegate.
     /// - The [`claimable_short_token_account_for_user`](PositionCut::claimable_short_token_account_for_user)
-    ///   must be a store-owned, owner-delegated claimable account for short token.
+    ///   must be a store-owned, owner-delegated claimable account for short token, or one with no
+    ///   delegate.
     /// - The [`claimable_pnl_token_account_for_holding`](PositionCut::claimable_pnl_token_account_for_holding)
     ///   must be a store-owned, holding-delegated claimable account for PnL token.
     /// - Price feed accounts must be valid and provided in the market's sorted token list order.

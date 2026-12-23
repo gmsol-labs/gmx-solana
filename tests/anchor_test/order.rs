@@ -1,9 +1,15 @@
 use std::time::Duration;
 
-use anchor_spl::associated_token::get_associated_token_address;
+use anchor_spl::{
+    associated_token::{
+        get_associated_token_address,
+        spl_associated_token_account::instruction::create_associated_token_account_idempotent,
+    },
+    token::{spl_token, TokenAccount},
+};
 use eyre::OptionExt;
 use gmsol_programs::{
-    anchor_lang::error::ErrorCode,
+    anchor_lang::{error::ErrorCode, AnchorDeserialize, Discriminator},
     gmsol_store::{
         client::{accounts, args},
         events::{BuilderFeeCharged, BuilderFeeSettled, TradeEvent},
@@ -16,7 +22,7 @@ use gmsol_sdk::{
         feeds_parser::FeedAddressMap,
         ops::{
             exchange::order::ExecuteOrderBuilder, BuilderFeeOps, ConfigOps, ExchangeOps, MarketOps,
-            UserOps,
+            TokenAccountOps, UserOps,
         },
         pull_oracle::{FeedIds, PullOraclePriceConsumer},
     },
@@ -26,7 +32,10 @@ use gmsol_sdk::{
     Client,
 };
 use gmsol_solana_utils::{
+    address_lookup_table::AddressLookupTables,
     bundle_builder::{BundleBuilder, BundleOptions},
+    compute_budget::ComputeBudget,
+    instruction_group::{AtomicGroup, AtomicGroupOptions, ParallelGroup, ParallelGroupOptions},
     make_bundle_builder::MakeBundleBuilder,
     signer::SignerRef,
     transaction_builder::TransactionBuilder,
@@ -35,10 +44,272 @@ use gmsol_store::CoreError;
 use gmsol_utils::{
     action::ActionState, config::FactorKey, market::MarketConfigKey, oracle::PriceProviderKind,
 };
-use solana_sdk::{commitment_config::CommitmentConfig, pubkey::Pubkey};
+use solana_sdk::{
+    commitment_config::CommitmentConfig, instruction::Instruction, program_option::COption,
+    pubkey::Pubkey,
+};
 use tracing::Instrument;
 
 use crate::anchor_test::setup::{current_deployment, CurrentOrderTimestamp, Deployment};
+
+/// The account indexes of a `use_claimable_account` instruction, in the field order of
+/// [`accounts::UseClaimableAccount`].
+const USE_CLAIMABLE_ACCOUNT_MINT_INDEX: usize = 2;
+const USE_CLAIMABLE_ACCOUNT_OWNER_INDEX: usize = 3;
+const USE_CLAIMABLE_ACCOUNT_ADDRESS_INDEX: usize = 4;
+
+/// A claimable account prepared by a `use_claimable_account` instruction.
+#[derive(Debug, Clone, Copy)]
+struct PreparedClaimableAccount {
+    mint: Pubkey,
+    owner: Pubkey,
+    address: Pubkey,
+    timestamp: i64,
+}
+
+impl PreparedClaimableAccount {
+    /// Parse `ix` if it is a `use_claimable_account` instruction of `store_program`.
+    fn parse(store_program: &Pubkey, ix: &Instruction) -> eyre::Result<Option<Self>> {
+        let discriminator = args::UseClaimableAccount::DISCRIMINATOR;
+        if ix.program_id != *store_program || !ix.data.starts_with(discriminator) {
+            return Ok(None);
+        }
+        let args = args::UseClaimableAccount::deserialize(&mut &ix.data[discriminator.len()..])?;
+        Ok(Some(Self {
+            mint: ix.accounts[USE_CLAIMABLE_ACCOUNT_MINT_INDEX].pubkey,
+            owner: ix.accounts[USE_CLAIMABLE_ACCOUNT_OWNER_INDEX].pubkey,
+            address: ix.accounts[USE_CLAIMABLE_ACCOUNT_ADDRESS_INDEX].pubkey,
+            timestamp: args.timestamp,
+        }))
+    }
+}
+
+/// The claimable accounts of `owner` among `prepared`.
+fn accounts_of(
+    prepared: &[PreparedClaimableAccount],
+    owner: &Pubkey,
+) -> Vec<PreparedClaimableAccount> {
+    prepared
+        .iter()
+        .filter(|account| account.owner == *owner)
+        .copied()
+        .collect()
+}
+
+/// What to send between the preparation of the claimable accounts and the execution.
+#[derive(Default)]
+struct Between<'a> {
+    /// Transactions sent after the preparation.
+    transactions: Vec<TransactionBuilder<'a, SignerRef>>,
+    /// Instructions put before the execution in its transaction, with the extra signer they need,
+    /// so that a failed execution rolls them back too. The signer must pay for one of the
+    /// `transactions`, which registers it with the bundle.
+    in_execution: Option<(Pubkey, Vec<Instruction>)>,
+}
+
+/// Sends the preparation of the claimable accounts for `owner` in a transaction of its own, then
+/// what `between` returns for the prepared accounts, then the execution. The other preparations,
+/// the claimable account for the holding address that concurrent executions also prepare and
+/// close, stay in the execution transaction. The closing of the claimable accounts is kept in
+/// `cleanup`, so their state can be read after the execution.
+struct PreparedBeforeExecution<'a, T, F> {
+    keeper: &'a Client<SignerRef>,
+    owner: Pubkey,
+    execute: T,
+    between: F,
+    prepared: Vec<PreparedClaimableAccount>,
+    cleanup: Option<TransactionBuilder<'a, SignerRef>>,
+}
+
+impl<'a, T, F> PreparedBeforeExecution<'a, T, F>
+where
+    F: FnMut(&[PreparedClaimableAccount]) -> eyre::Result<Between<'a>>,
+{
+    fn new(keeper: &'a Client<SignerRef>, owner: Pubkey, execute: T, between: F) -> Self {
+        Self {
+            keeper,
+            owner,
+            execute,
+            between,
+            prepared: Vec::new(),
+            cleanup: None,
+        }
+    }
+
+    /// The claimable accounts prepared for `owner`.
+    fn prepared_for(&self, owner: &Pubkey) -> Vec<PreparedClaimableAccount> {
+        accounts_of(&self.prepared, owner)
+    }
+
+    fn transaction(
+        &self,
+        instructions: Vec<Instruction>,
+        compute_budget: &ComputeBudget,
+        luts: &AddressLookupTables,
+    ) -> TransactionBuilder<'a, SignerRef> {
+        self.keeper
+            .store_transaction()
+            .pre_instructions(instructions, true)
+            .compute_budget(*compute_budget)
+            .lookup_tables(luts.clone())
+    }
+}
+
+impl<T: PullOraclePriceConsumer, F> PullOraclePriceConsumer for PreparedBeforeExecution<'_, T, F> {
+    async fn feed_ids(&mut self) -> gmsol_sdk::Result<FeedIds> {
+        self.execute.feed_ids().await
+    }
+
+    fn process_feeds(
+        &mut self,
+        provider: PriceProviderKind,
+        map: FeedAddressMap,
+    ) -> gmsol_sdk::Result<()> {
+        self.execute.process_feeds(provider, map)
+    }
+}
+
+impl<'a, T, F> MakeBundleBuilder<'a, SignerRef> for PreparedBeforeExecution<'a, T, F>
+where
+    T: MakeBundleBuilder<'a, SignerRef>,
+    F: FnMut(&[PreparedClaimableAccount]) -> eyre::Result<Between<'a>>,
+{
+    async fn build_with_options(
+        &mut self,
+        options: BundleOptions,
+    ) -> gmsol_solana_utils::Result<BundleBuilder<'a, SignerRef>> {
+        use gmsol_solana_utils::Error;
+
+        let bundle = self.execute.build_with_options(options.clone()).await?;
+        let luts = bundle.luts().clone();
+        let groups = bundle
+            .into_parallel_groups()
+            .into_iter()
+            .map(|group| match &group[..] {
+                [atomic] => Ok(atomic.clone()),
+                _ => Err(Error::custom("expected one transaction per group")),
+            })
+            .collect::<gmsol_solana_utils::Result<Vec<_>>>()?;
+        let Ok([prepare, execute, cleanup]) = <[_; 3]>::try_from(groups) else {
+            return Err(Error::custom(
+                "expected the preparation, execution and cleanup groups",
+            ));
+        };
+
+        let store_program = self.keeper.store_program_id();
+        let parse = |ix: &Instruction| {
+            PreparedClaimableAccount::parse(store_program, ix).map_err(Error::custom)
+        };
+        // Preparing the accounts again in the execution would restore their delegates.
+        for ix in execute.iter() {
+            if parse(ix)?.is_some() {
+                return Err(Error::custom("the execution prepares claimable accounts"));
+            }
+        }
+        let mut early = Vec::new();
+        let mut shared = Vec::new();
+        self.prepared.clear();
+        for ix in prepare.iter() {
+            match parse(ix)? {
+                Some(account) => {
+                    self.prepared.push(account);
+                    if account.owner == self.owner {
+                        early.push(ix.clone());
+                    } else {
+                        shared.push(ix.clone());
+                    }
+                }
+                None => early.push(ix.clone()),
+            }
+        }
+        let Between {
+            transactions,
+            in_execution,
+        } = (self.between)(&self.prepared).map_err(Error::custom)?;
+
+        let mut bundle = self.keeper.bundle_with_options(options);
+        let early = self.transaction(early, prepare.compute_budget(), &luts);
+        for txn in std::iter::once(early).chain(transactions) {
+            bundle
+                .try_push_with_opts(txn, true)
+                .map_err(|(_, err)| err)?;
+        }
+        let (signer, in_execution) = in_execution.unzip();
+        let mut group = AtomicGroup::with_instructions_and_options(
+            execute.payer(),
+            shared
+                .into_iter()
+                .chain(in_execution.into_iter().flatten())
+                .chain(execute.iter().cloned()),
+            AtomicGroupOptions {
+                is_mergeable: false,
+            },
+        );
+        if let Some(signer) = signer {
+            group.add_signer(&signer);
+        }
+        *group.compute_budget_mut() = execute
+            .compute_budget()
+            .with_limit(execute.compute_budget().limit() + prepare.compute_budget().limit());
+        bundle.push_parallel_group(ParallelGroup::with_options(
+            [group],
+            ParallelGroupOptions {
+                is_mergeable: false,
+            },
+        ));
+        self.cleanup = Some(self.transaction(cleanup.to_vec(), cleanup.compute_budget(), &luts));
+        Ok(bundle)
+    }
+}
+
+/// The owner's instructions that clear the delegate of each of its claimable `accounts` with a
+/// zero-amount transfer. The token program removes a delegate whose allowance is used up.
+fn clear_delegate_instructions(
+    payer: Pubkey,
+    accounts: &[PreparedClaimableAccount],
+) -> eyre::Result<Vec<Instruction>> {
+    let mut instructions = Vec::new();
+    for account in accounts {
+        eyre::ensure!(
+            account.owner == payer,
+            "not a claimable account of the owner"
+        );
+        instructions.push(create_associated_token_account_idempotent(
+            &payer,
+            &payer,
+            &account.mint,
+            &spl_token::ID,
+        ));
+        instructions.push(spl_token::instruction::transfer(
+            &spl_token::ID,
+            &account.address,
+            &get_associated_token_address(&payer, &account.mint),
+            &payer,
+            &[],
+            0,
+        )?);
+    }
+    Ok(instructions)
+}
+
+/// The owner's transaction made of [`clear_delegate_instructions`].
+fn clear_delegates<'a>(
+    owner: &'a Client<SignerRef>,
+    accounts: &[PreparedClaimableAccount],
+) -> eyre::Result<TransactionBuilder<'a, SignerRef>> {
+    let instructions = clear_delegate_instructions(owner.payer(), accounts)?;
+    Ok(owner
+        .store_transaction()
+        .pre_instructions(instructions, true))
+}
+
+async fn token_account(client: &Client<SignerRef>, address: &Pubkey) -> eyre::Result<TokenAccount> {
+    client
+        .account_with_config::<TokenAccount>(address, Default::default())
+        .await?
+        .into_value()
+        .ok_or_eyre("token account not found")
+}
 
 /// Supplies the order fields before it exists on-chain, for a creation-slot checkpoint.
 fn builder_fee_hint(market: Pubkey, final_output_token: Pubkey) -> SetBuilderFeeHint {
@@ -734,6 +1005,106 @@ async fn single_token_market_order() -> eyre::Result<()> {
     Ok(())
 }
 
+/// A decrease is executed after its claimable accounts for the user are prepared in an earlier
+/// transaction, the owner clears the delegate of the long token account, and the short token
+/// account is approved again with a nonzero allowance.
+#[tokio::test]
+async fn decrease_after_claimable_account_delegate_is_cleared() -> eyre::Result<()> {
+    const KEPT_ALLOWANCE: u64 = 1;
+
+    let deployment = current_deployment().await?;
+    let _guard = deployment.use_accounts().await?;
+    let span = tracing::info_span!("decrease_after_claimable_account_delegate_is_cleared");
+    let _enter = span.enter();
+
+    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
+    let owner = deployment.funded_client().await?;
+    let store = &deployment.store;
+    owner.prepare_user(store)?.send().await?;
+    let oracle = &deployment.oracle();
+    let market_token = deployment
+        .prepare_market(["fBTC", "fBTC", "USDG"], 1_000_011, 6_000_000_000_007, true)
+        .await?;
+
+    let collateral_amount = 10_000;
+    let size = 100 * MARKET_USD_UNIT;
+    deployment
+        .mint_or_transfer_to("fBTC", &owner.payer(), collateral_amount)
+        .await?;
+    let (rpc, increase, position) = owner
+        .market_increase(store, market_token, true, collateral_amount, true, size)
+        .build_with_addresses()
+        .await?;
+    let position = position.ok_or_eyre("expected a position address")?;
+    rpc.send().await?;
+    let mut execution = keeper.execute_order(store, oracle, &increase, false)?;
+    deployment
+        .execute_with_pyth(
+            execution
+                .add_alt(deployment.common_alt().clone())
+                .add_alt(deployment.market_alt().clone()),
+            None,
+            true,
+            true,
+        )
+        .await?;
+    assert_eq!(owner.position(&position).await?.state.size_in_usd, size);
+
+    let (rpc, decrease) = owner
+        .market_decrease(store, market_token, true, 0, true, size)
+        .build_with_address()
+        .await?;
+    rpc.send().await?;
+    let mut execution = keeper.execute_order(store, oracle, &decrease, false)?;
+    execution
+        .add_alt(deployment.common_alt().clone())
+        .add_alt(deployment.market_alt().clone());
+    let [long_token_account, short_token_account, _] = execution.claimable_accounts().await?;
+    let mut execution =
+        PreparedBeforeExecution::new(&keeper, owner.payer(), &mut execution, |prepared| {
+            let find = |address: &Pubkey| {
+                prepared
+                    .iter()
+                    .find(|account| account.address == *address)
+                    .copied()
+                    .ok_or_eyre("the claimable account was not prepared")
+            };
+            let long = find(&long_token_account)?;
+            let short = find(&short_token_account)?;
+            Ok(Between {
+                transactions: vec![
+                    clear_delegates(&owner, &[long])?,
+                    keeper.use_claimable_account(
+                        store,
+                        &short.mint,
+                        &short.owner,
+                        short.timestamp,
+                        &short.address,
+                        KEPT_ALLOWANCE,
+                    ),
+                ],
+                ..Default::default()
+            })
+        });
+    deployment
+        .execute_with_pyth(&mut execution, None, true, true)
+        .await?;
+    assert!(owner
+        .rpc()
+        .get_account_with_commitment(&position, CommitmentConfig::confirmed())
+        .await?
+        .value
+        .is_none());
+
+    execution
+        .cleanup
+        .take()
+        .ok_or_eyre("missing the claimable account cleanup")?
+        .send()
+        .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn liquidation() -> eyre::Result<()> {
     let deployment = current_deployment().await?;
@@ -756,7 +1127,8 @@ async fn liquidation() -> eyre::Result<()> {
     let oracle = &deployment.oracle();
 
     {
-        let client = deployment.locked_user_client().await?;
+        let client = deployment.funded_client().await?;
+        client.prepare_user(store)?.send().await?;
         let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
 
         let usd = 125u64;
@@ -805,20 +1177,100 @@ async fn liquidation() -> eyre::Result<()> {
             .await?;
         tracing::info!(%signature, %market_token, "set liquidation fee factor");
 
-        // Liquidate.
+        // Liquidate after the claimable accounts for the user are prepared in an earlier
+        // transaction and the owner clears their delegates. Liquidation and ADL share
+        // `PositionCut` and its handler, and there is no ADL harness, so this covers ADL too.
+        //
+        // First the claimable account for the holding address loses its delegate as well, and
+        // its unchanged check rejects the liquidation. Other tests use that account at the same
+        // time, so its delegate is cleared inside the failing transaction and never lands.
+        let holding = &deployment.client;
+        assert_ne!(holding.payer(), client.payer());
         let mut builder = keeper.liquidate(oracle, &position)?;
+        builder
+            .add_alt(deployment.common_alt().clone())
+            .add_alt(deployment.market_alt().clone());
+        let mut execution =
+            PreparedBeforeExecution::new(&keeper, client.payer(), &mut builder, |prepared| {
+                let holding_accounts = accounts_of(prepared, &holding.payer());
+                eyre::ensure!(
+                    holding_accounts.len() == 1,
+                    "expected one claimable account for the holding address"
+                );
+                let clear_holding =
+                    clear_delegate_instructions(holding.payer(), &holding_accounts)?;
+                Ok(Between {
+                    transactions: vec![
+                        clear_delegates(&client, &accounts_of(prepared, &client.payer()))?,
+                        // Paid by the holding address, so that it can sign the execution.
+                        holding
+                            .store_transaction()
+                            .pre_instructions(clear_holding[..1].to_vec(), true),
+                    ],
+                    in_execution: Some((holding.payer(), clear_holding)),
+                })
+            });
+        let error = deployment
+            .execute_with_pyth(&mut execution, None, false, true)
+            .instrument(tracing::info_span!("liquidate", position=%position))
+            .await
+            .expect_err("the claimable account for the holding address must have its delegate");
+        assert_eq!(
+            error.anchor_error_code(),
+            Some(CoreError::NoDelegatedAuthorityIsSet.into()),
+        );
+        assert_eq!(keeper.position(&position).await?.state.size_in_usd, size);
+        let rejected = execution.prepared_for(&client.payer());
+        assert_eq!(rejected.len(), 2, "expected long and short token accounts");
+        for account in &rejected {
+            assert_eq!(
+                token_account(&client, &account.address).await?.delegate,
+                COption::None
+            );
+        }
+        // The failed execution did not land: the claimable account for the holding address is
+        // still delegated to it, or absent when that execution was the one to create it.
+        for account in execution.prepared_for(&holding.payer()) {
+            let holding_account = keeper
+                .account_with_config::<TokenAccount>(&account.address, Default::default())
+                .await?
+                .into_value();
+            if let Some(holding_account) = holding_account {
+                assert_eq!(holding_account.delegate, COption::Some(holding.payer()));
+            }
+        }
+        let rejected_cleanup = execution.cleanup.take();
 
+        let mut builder = keeper.liquidate(oracle, &position)?;
+        builder
+            .add_alt(deployment.common_alt().clone())
+            .add_alt(deployment.market_alt().clone());
+        let mut execution =
+            PreparedBeforeExecution::new(&keeper, client.payer(), &mut builder, |prepared| {
+                Ok(Between {
+                    transactions: vec![clear_delegates(
+                        &client,
+                        &accounts_of(prepared, &client.payer()),
+                    )?],
+                    ..Default::default()
+                })
+            });
         deployment
-            .execute_with_pyth(
-                builder
-                    .add_alt(deployment.common_alt().clone())
-                    .add_alt(deployment.market_alt().clone()),
-                None,
-                true,
-                true,
-            )
+            .execute_with_pyth(&mut execution, None, true, true)
             .instrument(tracing::info_span!("liquidate", position=%position))
             .await?;
+        assert!(keeper
+            .rpc()
+            .get_account_with_commitment(&position, CommitmentConfig::confirmed())
+            .await?
+            .value
+            .is_none());
+        for cleanup in [execution.cleanup.take(), rejected_cleanup]
+            .into_iter()
+            .flatten()
+        {
+            cleanup.send().await?;
+        }
 
         let signature = keeper
             .update_market_config_by_key(

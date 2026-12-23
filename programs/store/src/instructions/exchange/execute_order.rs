@@ -114,6 +114,18 @@ pub(crate) fn check_delegation(account: &TokenAccount, target: &Pubkey) -> Resul
     Ok(is_matched)
 }
 
+/// Returns whether the account has no delegate or is delegated to `target`.
+///
+/// A claimable account for the user can lose its delegate between the transaction that
+/// prepares it and the one that executes, when the delegate makes a zero-amount transfer.
+#[inline(never)]
+pub(crate) fn is_delegate_none_or(account: &TokenAccount, target: &Pubkey) -> bool {
+    account
+        .delegate
+        .map(|delegate| delegate == *target)
+        .unwrap_or(true)
+}
+
 #[inline(never)]
 pub(crate) fn validated_recent_timestamp(config: &Store, timestamp: i64) -> Result<i64> {
     let recent_time_window = config.amount.recent_time_window;
@@ -725,7 +737,7 @@ pub struct ExecuteDecreaseOrderV2<'info> {
         mut,
         token::mint = market.load()?.meta().long_token_mint,
         token::authority = store,
-        constraint = check_delegation(&claimable_long_token_account_for_user, &order.load()?.header.owner)?,
+        constraint = is_delegate_none_or(&claimable_long_token_account_for_user, &order.load()?.header.owner),
         seeds = [
             constants::CLAIMABLE_ACCOUNT_SEED,
             store.key().as_ref(),
@@ -740,7 +752,7 @@ pub struct ExecuteDecreaseOrderV2<'info> {
         mut,
         token::mint = market.load()?.meta().short_token_mint,
         token::authority = store,
-        constraint = check_delegation(&claimable_short_token_account_for_user, &order.load()?.header.owner)?,
+        constraint = is_delegate_none_or(&claimable_short_token_account_for_user, &order.load()?.header.owner),
         seeds = [
             constants::CLAIMABLE_ACCOUNT_SEED,
             store.key().as_ref(),
@@ -955,5 +967,40 @@ impl<'info> ExecuteDecreaseOrderV2<'info> {
             .build()
             .execute()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anchor_spl::token::spl_token::{
+        solana_program::{program_option::COption, program_pack::Pack},
+        state::{Account as SplTokenAccount, AccountState},
+    };
+
+    use super::*;
+
+    fn claimable_account(delegate: Option<Pubkey>) -> TokenAccount {
+        let account = SplTokenAccount {
+            mint: Pubkey::new_unique(),
+            owner: Pubkey::new_unique(),
+            delegate: delegate.map_or(COption::None, COption::Some),
+            state: AccountState::Initialized,
+            ..Default::default()
+        };
+        let mut data = [0; SplTokenAccount::LEN];
+        account.pack_into_slice(&mut data);
+        TokenAccount::try_deserialize(&mut &data[..]).unwrap()
+    }
+
+    #[test]
+    fn claimable_account_for_user_has_no_delegate_or_the_owner() {
+        let owner = Pubkey::new_unique();
+
+        assert!(is_delegate_none_or(&claimable_account(None), &owner));
+        assert!(is_delegate_none_or(&claimable_account(Some(owner)), &owner));
+        assert!(!is_delegate_none_or(
+            &claimable_account(Some(Pubkey::new_unique())),
+            &owner
+        ));
     }
 }

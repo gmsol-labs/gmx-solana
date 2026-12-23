@@ -10,7 +10,7 @@ use gmsol_utils::InitSpace;
 use crate::{
     check_delegation, constants,
     events::{EventEmitter, TradeData, TradeEventRef},
-    get_pnl_token,
+    get_pnl_token, is_delegate_none_or,
     ops::{
         execution_fee::PayExecutionFeeOperation,
         order::{PositionCutKind, PositionCutOperation},
@@ -172,7 +172,7 @@ pub struct PositionCut<'info> {
         mut,
         token::mint = market.load()?.meta().long_token_mint,
         token::authority = store,
-        constraint = check_delegation(&claimable_long_token_account_for_user, &position.load()?.owner)?,
+        constraint = is_delegate_none_or(&claimable_long_token_account_for_user, &position.load()?.owner),
         seeds = [
             constants::CLAIMABLE_ACCOUNT_SEED,
             store.key().as_ref(),
@@ -187,7 +187,7 @@ pub struct PositionCut<'info> {
         mut,
         token::mint = market.load()?.meta().short_token_mint,
         token::authority = store,
-        constraint = check_delegation(&claimable_short_token_account_for_user, &position.load()?.owner)?,
+        constraint = is_delegate_none_or(&claimable_short_token_account_for_user, &position.load()?.owner),
         seeds = [
             constants::CLAIMABLE_ACCOUNT_SEED,
             store.key().as_ref(),
