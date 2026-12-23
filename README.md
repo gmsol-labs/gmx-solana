@@ -12,21 +12,27 @@
 
 ## Audits
 
-| Program                    | Last Audit Date | Version   |
-| -------------------------- | --------------- | --------- |
-| [gmsol-store]              | [2026-10-09]    | [8af1e70] |
-| [gmsol-treasury]           | [2026-10-09]    | [8af1e70] |
-| [gmsol-timelock]           | [2026-10-09]    | [8af1e70] |
-| [gmsol-competition]        | [2026-10-09]    | [8af1e70] |
-| [gmsol-liquidity-provider] | [2026-10-09]    | [8af1e70] |
+| Program                    | Last Audit Date | Version                                   |
+| -------------------------- | --------------- | ----------------------------------------- |
+| [gmsol-store]              | [2026-11-30]    | [426f36d]                                 |
+| [gmsol-treasury]           | [2026-11-30]    | [426f36d]                                 |
+| [gmsol-timelock]           | [2026-10-09]    | [8af1e70]                                 |
+| [gmsol-competition]        | [2026-10-09]    | [8af1e70]                                 |
+| [gmsol-liquidity-provider] | [2026-10-09]    | [8af1e70]                                 |
+| [gmsol-evm-proxy]          | 2026-12-22      | [d43f8af], mitigation review of [32b2a3f] |
 
 [gmsol-store]: https://github.com/gmsol-labs/gmx-solana/tree/main/programs/store
 [gmsol-treasury]: https://github.com/gmsol-labs/gmx-solana/tree/main/programs/treasury
 [gmsol-timelock]: https://github.com/gmsol-labs/gmx-solana/tree/main/programs/timelock
 [gmsol-competition]: https://github.com/gmsol-labs/gmx-solana/tree/main/programs/competition
 [gmsol-liquidity-provider]: https://github.com/gmsol-labs/gmx-solana/tree/main/programs/liquidity-provider
+[gmsol-evm-proxy]: https://github.com/gmsol-labs/gmx-solana/tree/main/programs/evm-proxy
+[2026-11-30]: https://github.com/gmsol-labs/gmx-solana-audits/blob/main/GMX_Solana_Audit_Report_November_30_2026_Zenith.pdf
 [2026-10-09]: https://github.com/gmsol-labs/gmx-solana-audits/blob/main/GMX_Solana_Audit_Report_October_9_2026_Zenith.pdf
 [8af1e70]: https://github.com/gmsol-labs/gmx-solana/tree/8af1e70c0c0b6ff9d6b41ba4997910588fbcec28
+[426f36d]: https://github.com/gmsol-labs/gmx-solana/tree/426f36d3ef6db64453e751ab8ae1d3efa6c4b787
+[d43f8af]: https://github.com/gmsol-labs/gmx-solana/tree/d43f8af9a8f8770c6321309cd279d389b377650f
+[32b2a3f]: https://github.com/gmsol-labs/gmx-solana/tree/32b2a3fbdf6c2911da66891eebaaa79576bd85d4
 
 ## Integration
 

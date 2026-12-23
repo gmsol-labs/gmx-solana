@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - Unreleased
+
 ### Breaking Changes
 
 - programs(store): Order and borrowing GT credit now uses the fee amounts actually collected after rounding to collateral token units, valued at the minimum collateral price. The `paid_order_and_borrowing_fee_value` reported in `PositionIncreased` and `PositionDecreased` now reflects that collected value instead of the nominal fee value. Trades can receive less GT credit and derived referral reward; fees that round to zero no longer create that credit.
@@ -631,7 +633,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Provided SDK (`gmsol`) and other utility crates.
 - Provided a command-line interface (`gmsol`).
 
-[unreleased]: https://github.com/gmsol-labs/gmx-solana/compare/v0.11.0...HEAD
+[unreleased]: https://github.com/gmsol-labs/gmx-solana/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/gmsol-labs/gmx-solana/releases/tag/v0.12.0
 [0.11.0]: https://github.com/gmsol-labs/gmx-solana/releases/tag/v0.11.0
 [0.10.0]: https://github.com/gmsol-labs/gmx-solana/releases/tag/v0.10.0
 [0.9.1]: https://github.com/gmsol-labs/gmx-solana/releases/tag/programs-v0.9.1
