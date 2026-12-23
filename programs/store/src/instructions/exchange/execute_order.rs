@@ -126,6 +126,46 @@ pub(crate) fn is_delegate_none_or(account: &TokenAccount, target: &Pubkey) -> bo
         .unwrap_or(true)
 }
 
+/// The allowance approved when the delegate of a claimable account for the user is restored.
+const RESTORED_DELEGATED_AMOUNT: u64 = 0;
+
+/// Delegate each claimable account for the user that has no delegate back to the `owner`.
+///
+/// # CHECK
+/// - The `accounts` must be the claimable accounts for the user of the `owner`, with no
+///   delegate or delegated to the `owner`.
+#[inline(never)]
+pub(crate) fn unchecked_restore_claimable_account_delegates<'info>(
+    store: &AccountLoader<'info, Store>,
+    token_program: &Program<'info, Token>,
+    owner: &AccountInfo<'info>,
+    accounts: [&mut Account<'info, TokenAccount>; 2],
+) -> Result<()> {
+    for account in accounts {
+        if account.delegate.is_some() {
+            continue;
+        }
+        // The long token and short token accounts can be the same account.
+        account.reload()?;
+        if account.delegate.is_some() {
+            continue;
+        }
+        anchor_spl::token::approve(
+            CpiContext::new_with_signer(
+                token_program.to_account_info(),
+                anchor_spl::token::Approve {
+                    to: account.to_account_info(),
+                    delegate: owner.clone(),
+                    authority: store.to_account_info(),
+                },
+                &[&store.load()?.signer_seeds()],
+            ),
+            RESTORED_DELEGATED_AMOUNT,
+        )?;
+    }
+    Ok(())
+}
+
 #[inline(never)]
 pub(crate) fn validated_recent_timestamp(config: &Store, timestamp: i64) -> Result<i64> {
     let recent_time_window = config.amount.recent_time_window;
@@ -624,7 +664,7 @@ pub struct ExecuteDecreaseOrderV2<'info> {
     #[account(mut, has_one = store)]
     pub market: AccountLoader<'info, Market>,
     /// The owner of the order.
-    /// CHECK: only used to receive fund.
+    /// CHECK: only used to receive fund and as the delegate of its claimable accounts.
     #[account(mut)]
     pub owner: UncheckedAccount<'info>,
     /// User Account.
@@ -832,6 +872,16 @@ impl<'info> ExecuteDecreaseOrderV2<'info> {
                 .map_err(CoreError::from)
                 .map_err(|err| error!(err))?,
             ActionDisabledFlag::Execute,
+        )?;
+
+        unchecked_restore_claimable_account_delegates(
+            &accounts.store,
+            &accounts.token_program,
+            &accounts.owner.to_account_info(),
+            [
+                &mut accounts.claimable_long_token_account_for_user,
+                &mut accounts.claimable_short_token_account_for_user,
+            ],
         )?;
 
         let event_authority = accounts.event_authority.clone();

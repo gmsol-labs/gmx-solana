@@ -2662,6 +2662,10 @@ pub mod gmsol_store {
     ///   details.
     /// - The feature for executing decrease orders must be enabled in the `store`.
     /// - If `throw_on_execution_error` is true, any execution failure will throw an error.
+    ///
+    /// # Note
+    /// A claimable account for the user that has no delegate is delegated back to the `owner`
+    /// with a zero allowance before the execution. This fails if that account is frozen.
     // Note: There is a false positive lint for the doc link of `event`.
     #[allow(rustdoc::broken_intra_doc_links)]
     #[access_control(internal::Authenticate::only_order_keeper(&ctx))]
@@ -2731,6 +2735,10 @@ pub mod gmsol_store {
     ///   - Provided in order matching the market's sorted token list
     /// - The liquidation feature must be enabled in the `store`.
     /// - Oracle prices must be valid and complete.
+    ///
+    /// # Note
+    /// A claimable account for the user that has no delegate is delegated back to the `owner`
+    /// with a zero allowance before the execution. This fails if that account is frozen.
     // Note: There is a false positive lint for the doc link of `event`.
     #[allow(rustdoc::broken_intra_doc_links)]
     #[access_control(internal::Authenticate::only_order_keeper(&ctx))]
@@ -2821,6 +2829,10 @@ pub mod gmsol_store {
     /// - The ADL feature must be enabled in the `store`.
     /// - Oracle prices must be valid and complete.
     /// - Execution must complete successfully.
+    ///
+    /// # Note
+    /// A claimable account for the user that has no delegate is delegated back to the `owner`
+    /// with a zero allowance before the execution. This fails if that account is frozen.
     // Note: There is a false positive lint for the doc link of `event`.
     #[allow(rustdoc::broken_intra_doc_links)]
     #[access_control(internal::Authenticate::only_order_keeper(&ctx))]

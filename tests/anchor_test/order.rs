@@ -311,6 +311,19 @@ async fn token_account(client: &Client<SignerRef>, address: &Pubkey) -> eyre::Re
         .ok_or_eyre("token account not found")
 }
 
+/// Assert that the claimable account at `address` is delegated to `owner` with `allowance`.
+async fn assert_delegated(
+    client: &Client<SignerRef>,
+    address: &Pubkey,
+    owner: &Pubkey,
+    allowance: u64,
+) -> eyre::Result<()> {
+    let account = token_account(client, address).await?;
+    assert_eq!(account.delegate, COption::Some(*owner));
+    assert_eq!(account.delegated_amount, allowance);
+    Ok(())
+}
+
 /// Supplies the order fields before it exists on-chain, for a creation-slot checkpoint.
 fn builder_fee_hint(market: Pubkey, final_output_token: Pubkey) -> SetBuilderFeeHint {
     SetBuilderFeeHint::builder()
@@ -1095,6 +1108,8 @@ async fn decrease_after_claimable_account_delegate_is_cleared() -> eyre::Result<
         .await?
         .value
         .is_none());
+    assert_delegated(&owner, &long_token_account, &owner.payer(), 0).await?;
+    assert_delegated(&owner, &short_token_account, &owner.payer(), KEPT_ALLOWANCE).await?;
 
     execution
         .cleanup
@@ -1265,6 +1280,11 @@ async fn liquidation() -> eyre::Result<()> {
             .await?
             .value
             .is_none());
+        let cleared = execution.prepared_for(&client.payer());
+        assert_eq!(cleared.len(), 2, "expected long and short token accounts");
+        for account in &cleared {
+            assert_delegated(&client, &account.address, &client.payer(), 0).await?;
+        }
         for cleanup in [execution.cleanup.take(), rejected_cleanup]
             .into_iter()
             .flatten()

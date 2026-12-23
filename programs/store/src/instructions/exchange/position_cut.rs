@@ -23,6 +23,7 @@ use crate::{
         Chainlink, HasMarketMeta, Market, NonceBytes, Oracle, Position, Seed, Store,
         TokenMapHeader,
     },
+    unchecked_restore_claimable_account_delegates,
     utils::internal,
     validated_recent_timestamp, CoreError,
 };
@@ -72,7 +73,7 @@ pub struct PositionCut<'info> {
     #[account(mut)]
     pub authority: Signer<'info>,
     /// The owner of the position.
-    /// CHECK: only used to receive fund.
+    /// CHECK: only used to receive fund and as the delegate of its claimable accounts.
     #[account(mut)]
     pub owner: UncheckedAccount<'info>,
     /// User Account.
@@ -247,6 +248,16 @@ pub(crate) fn unchecked_process_position_cut<'info>(
 
         allow_closed
     };
+
+    unchecked_restore_claimable_account_delegates(
+        &accounts.store,
+        &accounts.token_program,
+        &accounts.owner.to_account_info(),
+        [
+            &mut accounts.claimable_long_token_account_for_user,
+            &mut accounts.claimable_short_token_account_for_user,
+        ],
+    )?;
 
     let remaining_accounts = ctx.remaining_accounts;
 
