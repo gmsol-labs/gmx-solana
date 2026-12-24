@@ -9,10 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking Changes
 
+- programs(treasury): While Store's `RequestChangeDelay` is not zero, `cancel_swap` cannot cancel a pending swap before it expires and fails with `RequestNotExpired`.
+
+### Added
+
+- sdk(solana-utils): Added `BundleBuilder::from_shared_rpc_client_with_options`, which builds a bundle on an `RpcClient` the caller already has.
+- programs(store): Added the `RequestChangeDelay` store amount, `0` by default and at most one hour. While it is not zero, the owner cancels or updates a pending limit-type order only through a request that takes effect after the delay, cannot close any other pending request before it expires, and cannot close an empty position account; a full close keeps the position account, and `set_builder_fee` accepts a checkpoint only in the slot the order was created or last updated in. Setting it back to `0` turns these rules off. The README's Known Issues lists the accepted limits.
+- programs(store): Added `request_cancel_order`, `request_update_order`, `apply_order_update` and `close_order_update`, and the `OrderUpdate` account. They emit `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed`.
+- programs(store): Added `ActionHeader::pending_change` and `ActionHeader::pending_effective_at`, and `PositionState::invalidated_increase_order_id`, `PositionState::invalidated_decrease_order_id` and `PositionState::flags`, taken from reserved space, so account layouts and sizes are unchanged.
+- programs(store): `cancel_order_if_no_position` also cancels an order its position invalidated, and the order's owner may send it.
+- programs(utils): Added `action::PendingChange`, `order::OrderUpdateFlag` and `order::PositionFlag`.
+- sdk(decode): Added the `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed` CPI events and the `OrderUpdate` account.
+
+### Changed
+
+- programs(store): `cancel_order_if_no_position` checks that the store is not outdated by a cluster restart.
+- sdk(sdk): V1 bundles from `Client::bundle_with_options`, including the price update bundles of a V1 build, use the client of `Client::rpc` instead of each creating one. Other bundles are unchanged, and `Client::try_clone` still gets its own client.
+- sdk(sdk): `PriceUpdateInstructions` creates its post and close bundles on first use instead of in `new`, so an oracle with nothing to post (for example Pyth with no updates) no longer builds two bundles with their own RPC clients that `merge` then discards. The built instructions, signers, lookup tables and bundle options are unchanged.
+- sdk(sdk): Building Pyth price update instructions reads the rent-exempt minimum once per encoded VAA size in each build, instead of once per VAA.
+
+## [0.12.0] - 2026-12-24
+
+### Breaking Changes
+
 - programs(store): Order and borrowing GT credit now uses the fee amounts actually collected after rounding to collateral token units, valued at the minimum collateral price. The `paid_order_and_borrowing_fee_value` reported in `PositionIncreased` and `PositionDecreased` now reflects that collected value instead of the nominal fee value. Trades can receive less GT credit and derived referral reward; fees that round to zero no longer create that credit.
 - programs(store): GT exchange requests can also arrive through `request_gt_exchange_v2`, with owner or delegate authority and a separate rent payer. Consumers that identify requests only by `request_gt_exchange` must recognize the new instruction; the legacy request instruction accounts remain unchanged.
 - programs(treasury): GT exchanges can also be completed through `complete_gt_exchange_v2`, which anyone can send. V2 completion and Store's `close_gt_exchange_v2` take the effective receiver's rent collector instead of its receiver account and credit the whole exchange balance there, including when the owner is the receiver. Store, Treasury and V2 clients must be upgraded together. `complete_gt_exchange_v2` calls Store's new `close_gt_exchange_v2`, and an older Store ignores the rent receiver. Deployers should upgrade Treasury first and avoid rolling back Store once a rent receiver differs from its owner. The Rust SDK derives the collector; receiver-authorized `claim_rent` may be sent separately or appended to completion. Consumers that identify completions only by `complete_gt_exchange` must recognize the new instruction; the legacy completion instruction accounts remain unchanged. Legacy completion now rejects an exchange whose rent receiver differs from its owner; V2 can also complete legacy-created exchanges.
-- programs(treasury): While Store's `RequestChangeDelay` is not zero, `cancel_swap` cannot cancel a pending swap before it expires and fails with `RequestNotExpired`.
 - sdk(sdk): `Client::complete_order` and `complete_order_with_config` now return `OrderCompletion` instead of `Option<TradeEvent>`: `Trade` (the order's trade), `NoTrade` (closed without one, e.g. a swap or a cancelled order) or `Inconclusive { removed, reason }` (the order is gone but its history does not show the result). `reason` is an `InconclusiveReason`; `is_retryable()` is true for `CloseNotFound`, `TradeNotFound` (the history is most likely not indexed yet) and `RpcFailed` (a fetch timed out or was rate-limited), and false for `DecodeFailed`, `OtherOrderClosed` and `ScanLimitReached`. Both enums are `#[non_exhaustive]`, so matches need a wildcard arm. Replace `Some(trade)` with `OrderCompletion::Trade(trade)` and `None` with the other variants. `complete_order_with_config` takes a new `history_wait` argument: how long to keep re-reading a lagging history, with doubling waits (1, 2, 4 s, ...). `complete_order` uses `DEFAULT_HISTORY_WAIT` (5 s), so it can take up to that much longer than before. Waiting on an address that has no order account and no close in its history (e.g. the create has not landed yet) returns an error, as before.
 
 ### Added
@@ -21,7 +43,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - sdk(sdk): Added `find_rent_collector_address`, `Client::find_rent_collector_address` and `StoreOps::claim_rent` for deriving a receiver's rent collector and claiming from it.
 - sdk(sdk): Added `WithPullOracle::temporary_accounts` and `PriceUpdateInstructions::temporary_accounts`, which keep the addresses of the temporary oracle accounts a build creates, `PythPullOracle::close_temporary_accounts`, which builds a bundle closing the ones that still exist, and `PythPullOracle::open_temporary_accounts`, which lists the ones still open so a cleanup can be checked and retried. Calling either again after a partial cleanup is safe.
 - sdk(solana-utils): Added `SendBundleOptions::recent_blockhash` to sign a bundle with a caller-chosen blockhash, so the caller knows its last valid block height. Code that builds `SendBundleOptions` with a struct literal and no `..Default::default()` must add the field.
-- sdk(solana-utils): Added `BundleBuilder::from_shared_rpc_client_with_options`, which builds a bundle on an `RpcClient` the caller already has.
 - sdk(solana-utils): Added `client::wait_for_blockhash_expiry`, which waits until the block height at a given commitment passes a blockhash's last valid height, so a transaction using it can no longer land and is visible at that commitment. It tolerates short RPC outages and gives up after about 3 minutes. Also added `SetExecutionFee` for `&mut T`.
 - programs(store): Added `close_gt_exchange_v2` so a GT controller can close a confirmed GT exchange and credit its whole balance to the effective rent receiver's collector. The receiver can claim that credit separately or append a claim to completion. The existing `close_gt_exchange` still serves owner receivers and now rejects an exchange configured for another receiver.
 - programs(store): Added `request_gt_exchange_v2` for owner or delegate authorized GT burns with a separate rent payer, and records that payer as the receiver when an exchange is created.
@@ -64,19 +85,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - sdk(sdk): Added `find_proxy_address` to derive an EVM proxy address and bump.
 - sdk(decode): Added the `ProxyCreated` CPI event to `EvmProxyCPIEvent`.
 - sdk(js): Added `find_proxy_address` with a hex EVM address and optional program ID.
-- programs(store): Added the `RequestChangeDelay` store amount, `0` by default and at most one hour. While it is not zero, the owner cancels or updates a pending limit-type order only through a request that takes effect after the delay, cannot close any other pending request before it expires, and cannot close an empty position account; a full close keeps the position account, and `set_builder_fee` accepts a checkpoint only in the slot the order was created or last updated in. Setting it back to `0` turns these rules off. The README's Known Issues lists the accepted limits.
-- programs(store): Added `request_cancel_order`, `request_update_order`, `apply_order_update` and `close_order_update`, and the `OrderUpdate` account. They emit `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed`.
-- programs(store): Added `ActionHeader::pending_change` and `ActionHeader::pending_effective_at`, and `PositionState::invalidated_increase_order_id`, `PositionState::invalidated_decrease_order_id` and `PositionState::flags`, taken from reserved space, so account layouts and sizes are unchanged.
-- programs(store): `cancel_order_if_no_position` also cancels an order its position invalidated, and the order's owner may send it.
-- programs(utils): Added `action::PendingChange`, `order::OrderUpdateFlag` and `order::PositionFlag`.
-- sdk(decode): Added the `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed` CPI events and the `OrderUpdate` account.
 
 ### Changed
 
-- programs(store): `cancel_order_if_no_position` checks that the store is not outdated by a cluster restart.
-- sdk(sdk): V1 bundles from `Client::bundle_with_options`, including the price update bundles of a V1 build, use the client of `Client::rpc` instead of each creating one. Other bundles are unchanged, and `Client::try_clone` still gets its own client.
-- sdk(sdk): `PriceUpdateInstructions` creates its post and close bundles on first use instead of in `new`, so an oracle with nothing to post (for example Pyth with no updates) no longer builds two bundles with their own RPC clients that `merge` then discards. The built instructions, signers, lookup tables and bundle options are unchanged.
-- sdk(sdk): Building Pyth price update instructions reads the rent-exempt minimum once per encoded VAA size in each build, instead of once per VAA.
+- programs: Programs are now built for sBPF v3 with `solana v4.4.2` and `platform-tools v1.46.1`.
 - sdk(solana-utils): `compress_send_results` no longer lets a later failure replace a pending `Error::SendUnresolved`, so its signature stays visible.
 
 ### Fixed
@@ -643,7 +655,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Provided SDK (`gmsol`) and other utility crates.
 - Provided a command-line interface (`gmsol`).
 
-[unreleased]: https://github.com/gmsol-labs/gmx-solana/compare/v0.11.0...HEAD
+[unreleased]: https://github.com/gmsol-labs/gmx-solana/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/gmsol-labs/gmx-solana/releases/tag/v0.12.0
 [0.11.0]: https://github.com/gmsol-labs/gmx-solana/releases/tag/v0.11.0
 [0.10.0]: https://github.com/gmsol-labs/gmx-solana/releases/tag/v0.10.0
 [0.9.1]: https://github.com/gmsol-labs/gmx-solana/releases/tag/programs-v0.9.1
