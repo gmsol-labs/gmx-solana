@@ -86,6 +86,10 @@ const ENV_CHAINLINK_ACCESS_CONTROLLER: &str = "CHAINLINK_ACCESS_CONTROLLER";
 const ENV_GMSOL_WRITE_OUTPUT: &str = "GMSOL_WRITE_OUTPUT";
 const ENV_GMSOL_EXTRA_USERS: &str = "GMSOL_EXTRA_USERS";
 
+/// Seconds `teardown` waits before it takes back the users' SOL. It must outlast a full run, since
+/// tests queued on a lock have not registered their use of the accounts yet.
+const DEFAULT_REFUND_WAIT_SECS: u64 = 900;
+
 const MAX_DEVIATION_FACTOR: u128 = MARKET_USD_UNIT / 100_000;
 
 /// Serializes the tests that move a builder fee global: the cap, or the
@@ -2719,7 +2723,7 @@ async fn teardown() -> eyre::Result<()> {
     let wait = std::env::var(ENV_GMSOL_REFUND_WAIT)
         .ok()
         .and_then(|wait| wait.parse().ok())
-        .unwrap_or(1);
+        .unwrap_or(DEFAULT_REFUND_WAIT_SECS);
     let deployment = current_deployment().await?;
 
     deployment

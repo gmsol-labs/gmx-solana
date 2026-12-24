@@ -2,7 +2,7 @@
   "address": "4774dqHDHnUqscXaHCUqDbuTFbMX7PFQL3Nsbi9ndih4",
   "metadata": {
     "name": "gmsol_evm_proxy",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "spec": "0.1.0",
     "description": "GMX-Solana is an extension of GMX on the Solana blockchain.",
     "repository": "https://github.com/gmsol-labs/gmx-solana"

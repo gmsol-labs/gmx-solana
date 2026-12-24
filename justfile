@@ -57,8 +57,9 @@ test-programs-debug *ARGS: check-guardian-set
   GMSOL_TEST_TARGET=anchor anchor test {{ARGS}} -- --features mock,debug-msg --features {{DEVNET_FEATURES}}
 
 # The request change set runs on its own validator: it initializes the same store as the main set.
+# Its tests take the accounts in use before they queue on a lock, so its teardown needs no long wait.
 test-programs-request-change *ARGS: check-guardian-set
-  GMSOL_TEST_TARGET=request_change anchor test {{ARGS}} -- --features mock --features {{DEVNET_FEATURES}}
+  GMSOL_REFUND_WAIT=${GMSOL_REFUND_WAIT:-1} GMSOL_TEST_TARGET=request_change anchor test {{ARGS}} -- --features mock --features {{DEVNET_FEATURES}}
 
 it config="scripts/resources/config/integration_test.toml":
   GMSOL_IT={{absolute_path(config)}} \
