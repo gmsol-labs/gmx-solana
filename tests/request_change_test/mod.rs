@@ -12,6 +12,7 @@ mod cancel;
 mod direct_paths;
 mod expiry;
 mod position;
+mod position_cut_rent;
 mod update;
 
 use std::{
@@ -141,6 +142,32 @@ pub(crate) async fn wait_for_clock(client: &Client<SignerRef>, timestamp: i64) -
         tokio::time::sleep(CLOCK_POLL_INTERVAL).await;
     }
     Ok(())
+}
+
+/// The lamports of `order` and its escrow accounts, which a close of the
+/// order returns to its owner.
+pub(crate) async fn order_and_escrow_lamports(
+    client: &Client<SignerRef>,
+    order: &Pubkey,
+) -> eyre::Result<u64> {
+    let rpc = client.rpc();
+    let tokens = client.order(order).await?.tokens;
+    let mut accounts = vec![*order];
+    for token in [
+        &tokens.initial_collateral,
+        &tokens.final_output_token,
+        &tokens.long_token,
+        &tokens.short_token,
+    ] {
+        if token.account != Pubkey::default() && !accounts.contains(&token.account) {
+            accounts.push(token.account);
+        }
+    }
+    let mut lamports = 0;
+    for account in &accounts {
+        lamports += rpc.get_balance(account).await?;
+    }
+    Ok(lamports)
 }
 
 /// The fee the payer paid for the confirmed transaction `signature`.

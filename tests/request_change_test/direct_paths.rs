@@ -6,11 +6,10 @@ use gmsol_programs::gmsol_store::types::UpdateOrderParams;
 use gmsol_sdk::client::ops::ExchangeOps;
 use gmsol_store::CoreError;
 use gmsol_utils::config::ActionDisabledFlag;
-use solana_sdk::pubkey::Pubkey;
 
 use super::{
-    assert_core_error, request_change_deployment, request_change_deployment_alone, transaction_fee,
-    wait_for_clock, TEST_ORACLE_MAX_AGE,
+    assert_core_error, order_and_escrow_lamports, request_change_deployment,
+    request_change_deployment_alone, transaction_fee, wait_for_clock, TEST_ORACLE_MAX_AGE,
 };
 
 /// The trigger price an update would set, as a unit price.
@@ -74,22 +73,7 @@ async fn owner_completes_a_requested_cancel_after_the_completion_delay() -> eyre
     // The close returns the balances of the order and its escrows, unused
     // execution lamports included, to the owner.
     let rpc = owner.rpc();
-    let tokens = owner.order(&order).await?.tokens;
-    let mut closed = vec![order];
-    for token in [
-        &tokens.initial_collateral,
-        &tokens.final_output_token,
-        &tokens.long_token,
-        &tokens.short_token,
-    ] {
-        if token.account != Pubkey::default() && !closed.contains(&token.account) {
-            closed.push(token.account);
-        }
-    }
-    let mut closed_lamports = 0;
-    for account in &closed {
-        closed_lamports += rpc.get_balance(account).await?;
-    }
+    let closed_lamports = order_and_escrow_lamports(&owner, &order).await?;
     let owner_lamports = rpc.get_balance(&owner.payer()).await?;
 
     let signature = owner.close_order(&order)?.build().await?.send().await?;
