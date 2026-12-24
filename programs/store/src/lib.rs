@@ -2469,6 +2469,7 @@ pub mod gmsol_store {
     /// - The [`order_update`](RequestUpdateOrder::order_update) must not exist yet.
     /// - The update feature must be enabled for the order.
     /// - The updated parameters must be valid for the order type.
+    /// - An update of a limit swap order must set `min_output` or `valid_from_ts`.
     /// - The store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) must
     ///   not be zero.
     pub fn request_update_order(
