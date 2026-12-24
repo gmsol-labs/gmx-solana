@@ -80,6 +80,7 @@ jobs:
       - name: "just test-programs (one retry, skip build)"
         run: just test-programs --skip-build || { echo "::warning::first attempt failed, retrying once"; pkill -f solana-test-validator || true; sleep 2; just test-programs --skip-build; }
         env:
+          GMSOL_REFUND_WAIT: 1
           PYTH_API_KEY: ${{ secrets.PYTH_API_KEY }}
       - name: "just test-programs-request-change (one retry, skip build)"
         run: just test-programs-request-change --skip-build || { echo "::warning::first attempt failed, retrying once"; pkill -f solana-test-validator || true; sleep 2; just test-programs-request-change --skip-build; }
