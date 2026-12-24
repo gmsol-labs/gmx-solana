@@ -114,6 +114,58 @@ pub(crate) fn check_delegation(account: &TokenAccount, target: &Pubkey) -> Resul
     Ok(is_matched)
 }
 
+/// Returns whether the account has no delegate or is delegated to `target`.
+///
+/// A claimable account for the user can lose its delegate between the transaction that
+/// prepares it and the one that executes, when the delegate makes a zero-amount transfer.
+#[inline(never)]
+pub(crate) fn is_delegate_none_or(account: &TokenAccount, target: &Pubkey) -> bool {
+    account
+        .delegate
+        .map(|delegate| delegate == *target)
+        .unwrap_or(true)
+}
+
+/// The allowance approved when the delegate of a claimable account for the user is restored.
+const RESTORED_DELEGATED_AMOUNT: u64 = 0;
+
+/// Delegate each claimable account for the user that has no delegate back to the `owner`.
+///
+/// # CHECK
+/// - The `accounts` must be the claimable accounts for the user of the `owner`, with no
+///   delegate or delegated to the `owner`.
+#[inline(never)]
+pub(crate) fn unchecked_restore_claimable_account_delegates<'info>(
+    store: &AccountLoader<'info, Store>,
+    token_program: &Program<'info, Token>,
+    owner: &AccountInfo<'info>,
+    accounts: [&mut Account<'info, TokenAccount>; 2],
+) -> Result<()> {
+    for account in accounts {
+        if account.delegate.is_some() {
+            continue;
+        }
+        // The long token and short token accounts can be the same account.
+        account.reload()?;
+        if account.delegate.is_some() {
+            continue;
+        }
+        anchor_spl::token::approve(
+            CpiContext::new_with_signer(
+                token_program.to_account_info(),
+                anchor_spl::token::Approve {
+                    to: account.to_account_info(),
+                    delegate: owner.clone(),
+                    authority: store.to_account_info(),
+                },
+                &[&store.load()?.signer_seeds()],
+            ),
+            RESTORED_DELEGATED_AMOUNT,
+        )?;
+    }
+    Ok(())
+}
+
 #[inline(never)]
 pub(crate) fn validated_recent_timestamp(config: &Store, timestamp: i64) -> Result<i64> {
     let recent_time_window = config.amount.recent_time_window;
@@ -612,7 +664,7 @@ pub struct ExecuteDecreaseOrderV2<'info> {
     #[account(mut, has_one = store)]
     pub market: AccountLoader<'info, Market>,
     /// The owner of the order.
-    /// CHECK: only used to receive fund.
+    /// CHECK: only used to receive fund and as the delegate of its claimable accounts.
     #[account(mut)]
     pub owner: UncheckedAccount<'info>,
     /// User Account.
@@ -725,7 +777,7 @@ pub struct ExecuteDecreaseOrderV2<'info> {
         mut,
         token::mint = market.load()?.meta().long_token_mint,
         token::authority = store,
-        constraint = check_delegation(&claimable_long_token_account_for_user, &order.load()?.header.owner)?,
+        constraint = is_delegate_none_or(&claimable_long_token_account_for_user, &order.load()?.header.owner),
         seeds = [
             constants::CLAIMABLE_ACCOUNT_SEED,
             store.key().as_ref(),
@@ -740,7 +792,7 @@ pub struct ExecuteDecreaseOrderV2<'info> {
         mut,
         token::mint = market.load()?.meta().short_token_mint,
         token::authority = store,
-        constraint = check_delegation(&claimable_short_token_account_for_user, &order.load()?.header.owner)?,
+        constraint = is_delegate_none_or(&claimable_short_token_account_for_user, &order.load()?.header.owner),
         seeds = [
             constants::CLAIMABLE_ACCOUNT_SEED,
             store.key().as_ref(),
@@ -820,6 +872,16 @@ impl<'info> ExecuteDecreaseOrderV2<'info> {
                 .map_err(CoreError::from)
                 .map_err(|err| error!(err))?,
             ActionDisabledFlag::Execute,
+        )?;
+
+        unchecked_restore_claimable_account_delegates(
+            &accounts.store,
+            &accounts.token_program,
+            &accounts.owner.to_account_info(),
+            [
+                &mut accounts.claimable_long_token_account_for_user,
+                &mut accounts.claimable_short_token_account_for_user,
+            ],
         )?;
 
         let event_authority = accounts.event_authority.clone();
@@ -955,5 +1017,40 @@ impl<'info> ExecuteDecreaseOrderV2<'info> {
             .build()
             .execute()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anchor_spl::token::spl_token::{
+        solana_program::{program_option::COption, program_pack::Pack},
+        state::{Account as SplTokenAccount, AccountState},
+    };
+
+    use super::*;
+
+    fn claimable_account(delegate: Option<Pubkey>) -> TokenAccount {
+        let account = SplTokenAccount {
+            mint: Pubkey::new_unique(),
+            owner: Pubkey::new_unique(),
+            delegate: delegate.map_or(COption::None, COption::Some),
+            state: AccountState::Initialized,
+            ..Default::default()
+        };
+        let mut data = [0; SplTokenAccount::LEN];
+        account.pack_into_slice(&mut data);
+        TokenAccount::try_deserialize(&mut &data[..]).unwrap()
+    }
+
+    #[test]
+    fn claimable_account_for_user_has_no_delegate_or_the_owner() {
+        let owner = Pubkey::new_unique();
+
+        assert!(is_delegate_none_or(&claimable_account(None), &owner));
+        assert!(is_delegate_none_or(&claimable_account(Some(owner)), &owner));
+        assert!(!is_delegate_none_or(
+            &claimable_account(Some(Pubkey::new_unique())),
+            &owner
+        ));
     }
 }

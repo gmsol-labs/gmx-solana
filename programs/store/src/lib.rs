@@ -2656,11 +2656,16 @@ pub mod gmsol_store {
     /// - The tokens must match those recorded in the `order`.
     /// - All escrow accounts must be valid, recorded in the `order` and owned by the `order`.
     /// - All vault accounts must be valid market vault accounts and owned by the `store`.
-    /// - All claimable token accounts must be valid and properly delegated to their owners.
+    /// - All claimable token accounts must be valid and properly delegated to their owners. A
+    ///   claimable account for the user may also have no delegate.
     /// - The remaining accounts must be valid. See the documentation for the accounts for more
     ///   details.
     /// - The feature for executing decrease orders must be enabled in the `store`.
     /// - If `throw_on_execution_error` is true, any execution failure will throw an error.
+    ///
+    /// # Note
+    /// A claimable account for the user that has no delegate is delegated back to the `owner`
+    /// with a zero allowance before the execution. This fails if that account is frozen.
     // Note: There is a false positive lint for the doc link of `event`.
     #[allow(rustdoc::broken_intra_doc_links)]
     #[access_control(internal::Authenticate::only_order_keeper(&ctx))]
@@ -2723,12 +2728,17 @@ pub mod gmsol_store {
     /// - Claimable token accounts must be:
     ///   - Valid for their respective tokens
     ///   - Owned by the `store`
-    ///   - Properly delegated to their owners
+    ///   - Properly delegated to their owners, or with no delegate for a claimable account for
+    ///     the user
     /// - Price feed accounts must be:
     ///   - Valid and complete
     ///   - Provided in order matching the market's sorted token list
     /// - The liquidation feature must be enabled in the `store`.
     /// - Oracle prices must be valid and complete.
+    ///
+    /// # Note
+    /// A claimable account for the user that has no delegate is delegated back to the `owner`
+    /// with a zero allowance before the execution. This fails if that account is frozen.
     // Note: There is a false positive lint for the doc link of `event`.
     #[allow(rustdoc::broken_intra_doc_links)]
     #[access_control(internal::Authenticate::only_order_keeper(&ctx))]
@@ -2808,15 +2818,21 @@ pub mod gmsol_store {
     ///   [`short_token_vault`](PositionCut::short_token_vault) must be valid store-owned market
     ///   vault accounts for their tokens.
     /// - The [`claimable_long_token_account_for_user`](PositionCut::claimable_long_token_account_for_user)
-    ///   must be a store-owned, owner-delegated claimable account for long token.
+    ///   must be a store-owned, owner-delegated claimable account for long token, or one with no
+    ///   delegate.
     /// - The [`claimable_short_token_account_for_user`](PositionCut::claimable_short_token_account_for_user)
-    ///   must be a store-owned, owner-delegated claimable account for short token.
+    ///   must be a store-owned, owner-delegated claimable account for short token, or one with no
+    ///   delegate.
     /// - The [`claimable_pnl_token_account_for_holding`](PositionCut::claimable_pnl_token_account_for_holding)
     ///   must be a store-owned, holding-delegated claimable account for PnL token.
     /// - Price feed accounts must be valid and provided in the market's sorted token list order.
     /// - The ADL feature must be enabled in the `store`.
     /// - Oracle prices must be valid and complete.
     /// - Execution must complete successfully.
+    ///
+    /// # Note
+    /// A claimable account for the user that has no delegate is delegated back to the `owner`
+    /// with a zero allowance before the execution. This fails if that account is frozen.
     // Note: There is a false positive lint for the doc link of `event`.
     #[allow(rustdoc::broken_intra_doc_links)]
     #[access_control(internal::Authenticate::only_order_keeper(&ctx))]
