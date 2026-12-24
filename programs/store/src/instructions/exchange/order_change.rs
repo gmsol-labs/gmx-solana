@@ -134,6 +134,7 @@ impl RequestUpdateOrder<'_> {
             let order = accounts.order.load()?;
             validate_order_change(&store, &order, ActionDisabledFlag::Update)?;
             order.validate_update(params)?;
+            order.validate_update_request(params)?;
             (
                 store.request_change_delay(),
                 order.header.id,

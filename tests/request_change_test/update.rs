@@ -24,6 +24,10 @@ const UPDATED_LIMIT_TRIGGER_PRICE_USD: u128 = 500_000;
 /// The trigger price an update sets on a stop loss, in USD. The stop loss still
 /// does not execute.
 const UPDATED_STOP_LOSS_TRIGGER_PRICE_USD: u128 = 2;
+/// The value an update sets on a field that a limit swap does not use.
+const LIMIT_SWAP_UNUSED_FIELD_VALUE: u128 = 1;
+/// The min output an update sets on a limit swap.
+const UPDATED_LIMIT_SWAP_MIN_OUTPUT: u128 = 2;
 
 fn trigger_update(trigger_price: u128) -> UpdateOrderParams {
     UpdateOrderParams {
@@ -357,6 +361,86 @@ async fn market_orders_cannot_request_an_update() -> eyre::Result<()> {
         .await
         .expect_err("a market order must not take an update request");
     assert_core_error(err, CoreError::OrderKindNotAllowed);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn limit_swap_update_requests_must_set_a_field_the_swap_uses() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("limit_swap_update_requests_must_set_a_field_the_swap_uses");
+    let _enter = span.enter();
+
+    let (owner, market_token) = deployment.funded_owner().await?;
+    let order = deployment.create_limit_swap(&owner, &market_token).await?;
+    let header = owner.order(&order).await?.header;
+    let update_address = deployment.order_update_address(&order, &header.market, header.id);
+    let order_data = owner.rpc().get_account_data(&order).await?;
+
+    for params in [
+        UpdateOrderParams {
+            size_delta_value: Some(LIMIT_SWAP_UNUSED_FIELD_VALUE),
+            ..Default::default()
+        },
+        UpdateOrderParams {
+            acceptable_price: Some(LIMIT_SWAP_UNUSED_FIELD_VALUE),
+            ..Default::default()
+        },
+        trigger_update(LIMIT_SWAP_UNUSED_FIELD_VALUE),
+    ] {
+        let err = deployment
+            .request_update_order(&owner, &market_token, &order, params)
+            .await?
+            .send()
+            .await
+            .expect_err("an update of fields a swap does not use must be refused");
+        assert_core_error(err, CoreError::InvalidArgument);
+    }
+    assert!(deployment
+        .order_update(&owner, &update_address)
+        .await?
+        .is_none());
+    assert_eq!(owner.rpc().get_account_data(&order).await?, order_data);
+
+    // A used field makes the request valid, with the unused ones alongside.
+    deployment
+        .request_update_order(
+            &owner,
+            &market_token,
+            &order,
+            UpdateOrderParams {
+                min_output: Some(UPDATED_LIMIT_SWAP_MIN_OUTPUT),
+                trigger_price: Some(LIMIT_SWAP_UNUSED_FIELD_VALUE),
+                ..Default::default()
+            },
+        )
+        .await?
+        .send()
+        .await?;
+    let requested = deployment.last_update_requested(&owner, &order).await?;
+    assert_eq!(
+        requested.params.trigger_price,
+        Some(LIMIT_SWAP_UNUSED_FIELD_VALUE)
+    );
+
+    let (other_owner, _) = deployment.funded_owner().await?;
+    let other = deployment
+        .create_limit_swap(&other_owner, &market_token)
+        .await?;
+    let valid_from_ts = other_owner.order(&other).await?.header.updated_at;
+    deployment
+        .request_update_order(
+            &other_owner,
+            &market_token,
+            &other,
+            UpdateOrderParams {
+                valid_from_ts: Some(valid_from_ts),
+                ..Default::default()
+            },
+        )
+        .await?
+        .send()
+        .await?;
 
     Ok(())
 }
