@@ -5,7 +5,7 @@ use std::{
     panic::{resume_unwind, AssertUnwindSafe},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc,
     },
     time::{Duration, Instant},
@@ -2103,6 +2103,21 @@ impl Deployment {
         self.get_ata_amount(token, &user).await
     }
 
+    /// A transfer from the payer to itself, with an amount used only once in this process. It makes
+    /// the transaction that carries it differ from every other one.
+    fn unique_instruction(&self) -> Instruction {
+        static NEXT_LAMPORTS: AtomicU64 = AtomicU64::new(1);
+
+        let payer = self.client.payer();
+        let lamports = NEXT_LAMPORTS.fetch_add(1, Ordering::Relaxed);
+        system_instruction::transfer(&payer, &payer, lamports)
+    }
+
+    /// Mint `amount` of the token to `user`, or transfer it for the native mint.
+    ///
+    /// Note that tests running at the same time may ask for the same amount for the same user, and
+    /// the validator processes identical transactions only once, so each transaction carries a
+    /// [`unique_instruction`](Self::unique_instruction).
     pub(crate) async fn mint_or_transfer_to(
         &self,
         token_name: &str,
@@ -2136,6 +2151,7 @@ impl Deployment {
             self.client
                 .store_transaction()
                 .pre_instruction(prepare, true)
+                .pre_instruction(self.unique_instruction(), true)
                 .pre_instruction(system_instruction::transfer(&payer, &account, amount), true)
                 .pre_instruction(instruction::sync_native(&ID, &account)?, true)
                 .send()
@@ -2144,6 +2160,7 @@ impl Deployment {
             self.client
                 .store_transaction()
                 .pre_instruction(prepare, true)
+                .pre_instruction(self.unique_instruction(), true)
                 .pre_instruction(
                     instruction::mint_to_checked(
                         &ID,
@@ -2429,13 +2446,10 @@ impl Deployment {
     pub(crate) async fn prepare_market(
         &self,
         selector: [&str; 3],
-        mut long_token_amount: u64,
-        mut short_token_amount: u64,
+        long_token_amount: u64,
+        short_token_amount: u64,
         skip_preflight: bool,
     ) -> eyre::Result<&Pubkey> {
-        long_token_amount += rand::random::<u8>() as u64;
-        short_token_amount += rand::random::<u8>() as u64;
-
         let [index, long_token, short_token] = selector;
         let market_token = self
             .market_token(index, long_token, short_token)
