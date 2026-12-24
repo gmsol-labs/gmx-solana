@@ -18,7 +18,7 @@ env:
   RUST_BACKTRACE: 1
   rust_stable: "1.88"
   # keep in sync with Anchor.toml [toolchain]
-  solana_version: "2.1.21"
+  solana_version: "4.4.2"
   anchor_version: "0.31.1"
   libudev: "1.0"
 

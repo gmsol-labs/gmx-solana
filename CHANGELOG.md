@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.12.0] - Unreleased
+## [0.12.0] - 2026-12-24
 
 ### Breaking Changes
 
@@ -67,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- programs: Programs are now built for sBPF v3 with `solana v4.4.2` and `platform-tools v1.46.1`.
 - sdk(solana-utils): `compress_send_results` no longer lets a later failure replace a pending `Error::SendUnresolved`, so its signature stays visible.
 
 ### Fixed
