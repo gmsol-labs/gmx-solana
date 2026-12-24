@@ -484,6 +484,9 @@ mod tests {
     const INVALIDATED_DECREASE_ORDER_ID_OFFSET: usize = 152;
     const FLAGS_OFFSET: usize = 160;
 
+    // The `flags` byte of a position whose cut rent was released. It must never change.
+    const CUT_RENT_RELEASED_FLAGS: u8 = 0b0000_0001;
+
     const FIRST_LAST_ORDER_ID: u64 = 7;
     const SECOND_LAST_ORDER_ID: u64 = 12;
     const THIRD_LAST_ORDER_ID: u64 = 15;
@@ -541,5 +544,16 @@ mod tests {
         position.state.invalidate_decreases(THIRD_LAST_ORDER_ID);
         assert!(position.invalidates(OrderKind::LimitDecrease, THIRD_LAST_ORDER_ID));
         assert!(!position.invalidates(OrderKind::LimitIncrease, SECOND_LAST_ORDER_ID + 1));
+    }
+
+    #[test]
+    fn a_released_cut_rent_keeps_its_stored_bit() {
+        let mut written = Position::default();
+        written.state.set_cut_rent_released(true);
+        assert_eq!(written.state.flags, CUT_RENT_RELEASED_FLAGS);
+
+        let mut stored = Position::default();
+        stored.state.flags = CUT_RENT_RELEASED_FLAGS;
+        assert!(stored.is_cut_rent_released());
     }
 }
