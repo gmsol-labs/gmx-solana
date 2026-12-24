@@ -48,9 +48,9 @@ async fn processed_validator_clock(rpc: &RpcClient) -> eyre::Result<solana_sdk::
 async fn close_gt_exchange_checks_receiver_and_controller() -> eyre::Result<()> {
     const EXCHANGE_WINDOW: u32 = 30;
 
-    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let deployment = current_deployment().await?;
     let _guard = deployment.use_accounts().await?;
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
     let owner = deployment.funded_client().await?;
     let second_owner = deployment.funded_client().await?;
@@ -234,9 +234,9 @@ async fn legacy_treasury_completion_pays_owner_and_rejects_distinct_rent_receive
     const GT_AMOUNT: u64 = 1_000;
     const USDG_DEPOSIT: u64 = 1_000_000;
 
-    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let deployment = current_deployment().await?;
     let _guard = deployment.use_accounts().await?;
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let admin = &deployment.client;
     let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
     let store = &deployment.store;
@@ -381,9 +381,9 @@ async fn permissionless_completion_pays_owner_atas_and_rent_collector() -> eyre:
     /// Fewer USDG units than the total GT, so the USDG share of the dust exchange rounds to zero.
     const USDG_DEPOSIT: u64 = GT_AMOUNT;
 
-    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let deployment = current_deployment().await?;
     let _guard = deployment.use_accounts().await?;
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let admin = &deployment.client;
     let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
     let store = &deployment.store;
@@ -780,9 +780,9 @@ async fn failed_second_payout_restores_exchange_collector_and_bank() -> eyre::Re
     // One hundred GT in the seven-decimal fixture gives both deposited tokens
     // a positive reserved share instead of testing rounded-zero payout skips.
     const GT_AMOUNT: u64 = 1_000_000_000;
-    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let deployment = current_deployment().await?;
     let _guard = deployment.use_accounts().await?;
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let admin = &deployment.client;
     let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
     let owner = deployment.funded_client().await?;
@@ -911,9 +911,9 @@ async fn positive_completion_rejects_zero_remaining_confirmed_gt() -> eyre::Resu
     const GT_AMOUNT: u64 = 1;
     const NO_BUYBACK_VALUE: u128 = 0;
 
-    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let deployment = current_deployment().await?;
     let _guard = deployment.use_accounts().await?;
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let admin = &deployment.client;
     let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
     let store = &deployment.store;

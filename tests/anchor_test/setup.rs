@@ -86,15 +86,19 @@ const ENV_CHAINLINK_ACCESS_CONTROLLER: &str = "CHAINLINK_ACCESS_CONTROLLER";
 const ENV_GMSOL_WRITE_OUTPUT: &str = "GMSOL_WRITE_OUTPUT";
 const ENV_GMSOL_EXTRA_USERS: &str = "GMSOL_EXTRA_USERS";
 
-/// Seconds `teardown` waits before it takes back the users' SOL. It must outlast a full run, since
-/// tests queued on a lock have not registered their use of the accounts yet.
-const DEFAULT_REFUND_WAIT_SECS: u64 = 900;
+/// Seconds `teardown` waits before it checks that no test uses the accounts and takes back the users'
+/// SOL.
+const DEFAULT_REFUND_WAIT_SECS: u64 = 1;
 
 const MAX_DEVIATION_FACTOR: u128 = MARKET_USD_UNIT / 100_000;
 
 /// Serializes the tests that move a builder fee global: the cap, or the
 /// `BuilderFee` feature flag. See [`Deployment::lock_builder_fee_globals`].
 static BUILDER_FEE_GLOBALS_LOCK: Mutex<()> = Mutex::const_new(());
+/// Serializes the tests that change the GT exchange time window.
+///
+/// Note that `teardown` takes back the users' SOL as soon as no test uses the accounts, so a test
+/// should call [`Deployment::use_accounts`] before it waits for this lock.
 pub(super) static GT_EXCHANGE_WINDOW_LOCK: Mutex<()> = Mutex::const_new(());
 static EVM_PROXY_CONFIG_LOCK: Mutex<()> = Mutex::const_new(());
 
