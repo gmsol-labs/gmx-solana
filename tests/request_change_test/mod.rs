@@ -97,6 +97,8 @@ const SHORT_TOKEN_LIQUIDITY: u64 = 60_000_000_000_019;
 const LIMIT_INCREASE_TRIGGER_PRICE_USD: u128 = 400_000;
 /// The trigger price, in USD, of the tests' stop losses, which do not execute.
 const STOP_LOSS_TRIGGER_PRICE_USD: u128 = 1;
+/// The min output of the tests' limit swaps.
+const LIMIT_SWAP_MIN_OUTPUT: u64 = 1;
 /// How long after an order's creation the validator clock must be before a
 /// price fetched then is from the order's creation on. The same margin as
 /// [`Deployment::execute_with_pyth`] waits.
@@ -300,6 +302,30 @@ impl Deployment {
             builder.nonce(nonce);
         }
         let (rpc, order) = builder.build_with_address().await?;
+        rpc.send().await?;
+        Ok(order)
+    }
+
+    /// Create a LimitSwap of [`COLLATERAL_AMOUNT`] of the collateral token into
+    /// the short token of [`MARKET`] for `owner`, through that market.
+    pub(crate) async fn create_limit_swap(
+        &self,
+        owner: &Client<SignerRef>,
+        market_token: &Pubkey,
+    ) -> eyre::Result<Pubkey> {
+        let collateral_token = self.token(COLLATERAL_TOKEN).expect("must exist").address;
+        let (rpc, order) = owner
+            .limit_swap(
+                &self.store,
+                market_token,
+                false,
+                LIMIT_SWAP_MIN_OUTPUT,
+                &collateral_token,
+                COLLATERAL_AMOUNT,
+                [market_token],
+            )
+            .build_with_address()
+            .await?;
         rpc.send().await?;
         Ok(order)
     }

@@ -795,6 +795,22 @@ impl Order {
         Ok(())
     }
 
+    /// Validate an update the owner requests with `params`, in addition to
+    /// [`Self::validate_update`], which also runs for a direct update and when a
+    /// requested update is applied.
+    ///
+    /// A limit swap uses only the `min_output` and `valid_from_ts` of an update,
+    /// so an update of one must set at least one of them.
+    pub(crate) fn validate_update_request(&self, params: &UpdateOrderParams) -> Result<()> {
+        if matches!(self.params.kind()?, OrderKind::LimitSwap) {
+            require!(
+                params.min_output.is_some() || params.valid_from_ts.is_some(),
+                CoreError::InvalidArgument
+            );
+        }
+        Ok(())
+    }
+
     /// CHECK: `params` must have passed [`Self::validate_update`].
     fn apply_update(&mut self, params: &UpdateOrderParams) {
         let current = &mut self.params;
@@ -1418,6 +1434,20 @@ mod tests {
         assert_eq!(order.header.updated_at_slot, APPLY_SLOT);
         assert_eq!(order.header.id, NEXT_ID);
         assert!(order.header.action_state().unwrap().is_pending());
+    }
+
+    #[test]
+    fn a_requested_update_of_fields_a_limit_swap_does_not_use_still_applies() {
+        const MIN_OUTPUT: u128 = 7;
+
+        let mut order = test_order(OrderKind::LimitSwap);
+        order.params.min_output = MIN_OUTPUT;
+
+        order
+            .apply_requested_update(NEXT_ID, &trigger_update(), &apply_clock())
+            .unwrap();
+        assert_eq!(order.params.trigger_price, NEW_TRIGGER_PRICE);
+        assert_eq!(order.params.min_output, MIN_OUTPUT);
     }
 
     #[test]
