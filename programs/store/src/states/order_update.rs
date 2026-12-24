@@ -203,4 +203,70 @@ mod tests {
         update.set_params(&params);
         assert!(update.params() == params);
     }
+
+    #[test]
+    fn requested_params_keep_their_stored_bits() {
+        let all = UpdateOrderParams {
+            size_delta_value: Some(REQUESTED_SIZE_DELTA_VALUE),
+            acceptable_price: Some(REQUESTED_ACCEPTABLE_PRICE),
+            trigger_price: Some(REQUESTED_TRIGGER_PRICE),
+            min_output: Some(REQUESTED_MIN_OUTPUT),
+            valid_from_ts: Some(REQUESTED_VALID_FROM_TS),
+        };
+        let none = UpdateOrderParams {
+            size_delta_value: None,
+            acceptable_price: None,
+            trigger_price: None,
+            min_output: None,
+            valid_from_ts: None,
+        };
+        // The `flags` byte stored for each parameter. These must never change.
+        let cases = [
+            (
+                UpdateOrderParams {
+                    size_delta_value: all.size_delta_value,
+                    ..none
+                },
+                0b0000_0001,
+            ),
+            (
+                UpdateOrderParams {
+                    acceptable_price: all.acceptable_price,
+                    ..none
+                },
+                0b0000_0010,
+            ),
+            (
+                UpdateOrderParams {
+                    trigger_price: all.trigger_price,
+                    ..none
+                },
+                0b0000_0100,
+            ),
+            (
+                UpdateOrderParams {
+                    min_output: all.min_output,
+                    ..none
+                },
+                0b0000_1000,
+            ),
+            (
+                UpdateOrderParams {
+                    valid_from_ts: all.valid_from_ts,
+                    ..none
+                },
+                0b0001_0000,
+            ),
+        ];
+        for (params, flags) in cases {
+            let mut written: OrderUpdate = bytemuck::Zeroable::zeroed();
+            written.set_params(&params);
+            assert_eq!(written.flags.into_value(), flags);
+
+            let mut stored: OrderUpdate = bytemuck::Zeroable::zeroed();
+            stored.set_params(&all);
+            stored.flags = OrderUpdateFlagContainer::from_value(flags);
+            assert!(stored.params() == params, "flags {flags:#010b}");
+        }
+    }
 }

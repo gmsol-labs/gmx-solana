@@ -217,7 +217,7 @@ crate::flags!(TradeFlag, 8, u8);
 pub enum PositionFlag {
     /// A liquidation or auto-deleveraging paid the position cut rent out of the
     /// position account, and `prepare_position` has not restored it.
-    CutRentReleased,
+    CutRentReleased = 0,
     // CHECK: should have no more than `MAX_POSITION_FLAGS` of flags.
 }
 
@@ -239,15 +239,15 @@ pub enum OrderFlag {
 #[derive(num_enum::IntoPrimitive, num_enum::TryFromPrimitive)]
 pub enum OrderUpdateFlag {
     /// The size delta value is set.
-    SizeDeltaValue,
+    SizeDeltaValue = 0,
     /// The acceptable price is set.
-    AcceptablePrice,
+    AcceptablePrice = 1,
     /// The trigger price is set.
-    TriggerPrice,
+    TriggerPrice = 2,
     /// The min output is set.
-    MinOutput,
+    MinOutput = 3,
     /// The valid-from timestamp is set.
-    ValidFromTs,
+    ValidFromTs = 4,
     // CHECK: should have no more than `MAX_ORDER_UPDATE_FLAGS` of flags.
 }
 
