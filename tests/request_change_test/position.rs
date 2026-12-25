@@ -123,6 +123,18 @@ fn is_cut_rent_released(state: &PositionState) -> bool {
     PositionFlagContainer::from_value(state.flags).get_flag(PositionFlag::CutRentReleased)
 }
 
+const POSITION_INCREASED_LOG: &str = "Program log: [Position] increased";
+const POSITION_DECREASED_LOG: &str = "Program log: [Position] decreased";
+
+/// Whether `line` is logged right before `[Position] executed with
+/// trade_id=`, which follows the position commit, so after every step of the
+/// execution that can still fail.
+fn is_logged_at_commit(logs: &[String], line: &str) -> bool {
+    logs.windows(2).any(|pair| {
+        pair[0] == line && pair[1].starts_with("Program log: [Position] executed with trade_id=")
+    })
+}
+
 /// Read the [`TradeEvent`] of the last transaction of `address`.
 async fn last_trade(client: &Client<SignerRef>, address: &Pubkey) -> eyre::Result<TradeEvent> {
     let slot = client.get_slot(None).await?;
@@ -176,6 +188,12 @@ async fn a_full_close_keeps_the_cut_rent_and_invalidates_decreases() -> eyre::Re
         trade.after.invalidated_decrease_order_id,
         closed.invalidated_decrease_order_id
     );
+    let logs = deployment.last_transaction_logs(&decrease).await?;
+    assert!(logs.iter().any(|log| log == Deployment::POSITION_KEPT_LOG));
+    assert!(!logs
+        .iter()
+        .any(|log| log == Deployment::POSITION_REMOVED_LOG));
+    assert!(is_logged_at_commit(&logs, POSITION_DECREASED_LOG));
 
     let err = owner
         .cancel_order_if_no_position(store, &increase, None)
@@ -199,6 +217,8 @@ async fn a_full_close_keeps_the_cut_rent_and_invalidates_decreases() -> eyre::Re
         action_state(&owner, &increase).await?,
         ActionState::Completed
     ));
+    let logs = deployment.last_transaction_logs(&increase).await?;
+    assert!(is_logged_at_commit(&logs, POSITION_INCREASED_LOG));
 
     Ok(())
 }
@@ -230,6 +250,13 @@ async fn a_failed_increase_keeps_the_empty_position_open() -> eyre::Result<()> {
         ActionState::Cancelled
     ));
     assert_eq!(owner.rpc().get_balance(&position).await?, position_lamports);
+    let logs = deployment.last_transaction_logs(&order).await?;
+    assert!(logs
+        .iter()
+        .any(|log| log.starts_with("Program log: Execute order error")));
+    assert!(!logs
+        .iter()
+        .any(|log| log.starts_with("Program log: [Position]")));
 
     Ok(())
 }
@@ -267,6 +294,11 @@ async fn a_full_close_keeping_the_account_keeps_decreases_valid() -> eyre::Resul
         .await
         .expect_err("a decrease must stay valid when the full close keeps the account");
     assert_core_error(err, CoreError::OrderNotInvalidatedByPosition);
+    let logs = deployment.last_transaction_logs(&decrease).await?;
+    assert!(logs.iter().any(|log| log == Deployment::POSITION_KEPT_LOG));
+    assert!(!logs
+        .iter()
+        .any(|log| log == Deployment::POSITION_REMOVED_LOG));
 
     Ok(())
 }
@@ -504,6 +536,11 @@ async fn a_liquidation_pays_out_the_cut_rent_and_invalidates_all_orders() -> eyr
         rebuilt.invalidated_decrease_order_id,
         state.invalidated_decrease_order_id
     );
+    let logs = deployment.last_transaction_logs(position).await?;
+    assert!(logs.iter().any(|log| log == Deployment::POSITION_KEPT_LOG));
+    assert!(!logs
+        .iter()
+        .any(|log| log == Deployment::POSITION_REMOVED_LOG));
 
     owner
         .cancel_order_if_no_position(&deployment.store, &liquidated.increase, None)
