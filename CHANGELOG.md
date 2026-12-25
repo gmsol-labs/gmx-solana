@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking Changes
 
 - programs(treasury): While Store's `RequestChangeDelay` is not zero, `cancel_swap` cannot cancel a pending swap before it expires and fails with `RequestNotExpired`.
+- programs(store): When an order's position is missing and `Cancel` is disabled, only an ORDER_KEEPER other than the owner can use `cancel_order_if_no_position` on that order.
 
 ### Added
 
@@ -17,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - programs(store): Added the `RequestChangeDelay` store amount, `0` by default and at most one hour. While it is not zero, the owner cancels or updates a pending limit-type order only through a request that takes effect after the delay, cannot close any other pending request before it expires, and cannot close an empty position account; a full close keeps the position account, and `set_builder_fee` accepts a checkpoint only in the slot the order was created or last updated in. Setting it back to `0` turns these rules off. The README's Known Issues lists the accepted limits.
 - programs(store): Added `request_cancel_order`, `request_update_order`, `apply_order_update` and `close_order_update`, and the `OrderUpdate` account. They emit `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed`.
 - programs(store): Added `ActionHeader::pending_change` and `ActionHeader::pending_effective_at`, and `PositionState::invalidated_increase_order_id`, `PositionState::invalidated_decrease_order_id` and `PositionState::flags`, taken from reserved space, so account layouts and sizes are unchanged.
-- programs(store): `cancel_order_if_no_position` also cancels an order its position invalidated, and the order's owner may send it.
+- programs(store): `cancel_order_if_no_position` also cancels an order its position invalidated, and the order's owner may send it. If the position account is missing, the order kind's `Cancel` flag must be enabled for the owner.
 - programs(utils): Added `action::PendingChange`, `order::OrderUpdateFlag` and `order::PositionFlag`.
 - sdk(decode): Added the `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed` CPI events and the `OrderUpdate` account.
 
