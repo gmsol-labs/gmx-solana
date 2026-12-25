@@ -12,6 +12,7 @@ mod cancel;
 mod direct_paths;
 mod expiry;
 mod position;
+mod position_recreation;
 mod update;
 
 use std::{

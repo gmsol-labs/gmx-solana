@@ -985,8 +985,9 @@
         "",
         "The position does not exist, or, while the store's",
         "[`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) was",
-        "not zero, a full close of it invalidated the order: a decrease order",
-        "created before any full close, or an increase order created before a",
+        "not zero, the position invalidated the order: an increase or decrease",
+        "order created before the position account, a decrease order created",
+        "before any full close, or an increase order created before a",
         "liquidation or auto-deleveraging, or since, until",
         "[`prepare_position`](crate::gmsol_store::prepare_position) restored the",
         "position cut rent.",
@@ -19093,7 +19094,13 @@
         "# Note",
         "A position whose cut rent a liquidation or auto-deleveraging released",
         "has it restored here, paid by the `owner`. Increase orders on the",
-        "position created or updated before then cannot execute."
+        "position created or updated before then cannot execute.",
+        "",
+        "A position account that this instruction creates while the store's",
+        "[`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) is",
+        "not zero invalidates the increase and decrease orders on the position",
+        "created or updated before then. An update requested before then leaves",
+        "the order invalidated when it is applied later."
       ],
       "discriminator": [
         178,
@@ -25945,7 +25952,7 @@
     {
       "code": 6143,
       "name": "OrderInvalidatedByPosition",
-      "msg": "a full close of the position invalidated the order"
+      "msg": "the position invalidated the order"
     },
     {
       "code": 6144,

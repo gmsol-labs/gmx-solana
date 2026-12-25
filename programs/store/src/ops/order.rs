@@ -974,7 +974,7 @@ impl ExecuteOrderOperation<'_, '_> {
                 !self.throw_on_execution_error,
                 CoreError::OrderInvalidatedByPosition
             );
-            msg!("Order invalidated by a full close of its position");
+            msg!("Order invalidated by its position");
             return Ok((false, Box::new(TransferOut::new_failed()), false));
         }
 

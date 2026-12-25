@@ -142,8 +142,10 @@ pub enum AmountKey {
     /// and anyone applies an update, once `OracleMaxAge` has passed since
     /// then. While it is not zero, owners also cannot cancel pending market
     /// orders, deposits, withdrawals, shifts, GLV deposits and GLV withdrawals
-    /// before they expire, or close empty position accounts. A full close of a
-    /// position keeps its account and invalidates its decrease orders; a
+    /// before they expire, or close empty position accounts. A position account
+    /// created while it is not zero invalidates its increase and decrease orders
+    /// created or updated before then. A full close of a position keeps its account
+    /// and invalidates its decrease orders; a
     /// liquidation or auto-deleveraging also pays the position cut rent out
     /// and invalidates its increase orders until the cut rent is restored. `0`
     /// turns these rules off, also for changes already requested.

@@ -259,18 +259,22 @@ impl PositionState {
         self.invalidated_increase_order_id = self.invalidated_increase_order_id.max(last_order_id);
     }
 
-    /// Record a full close that kept the position cut rent, with
-    /// `last_order_id` the last order id of the position's market.
+    /// Invalidate decrease orders through the given order ID.
     pub(crate) fn invalidate_decreases(&mut self, last_order_id: u64) {
         self.invalidated_decrease_order_id = self.invalidated_decrease_order_id.max(last_order_id);
+    }
+
+    /// Invalidate increase and decrease orders through the given order ID.
+    pub(crate) fn invalidate_orders(&mut self, last_order_id: u64) {
+        self.invalidate_increases(last_order_id);
+        self.invalidate_decreases(last_order_id);
     }
 
     /// Record a liquidation or auto-deleveraging that released the position
     /// cut rent, with `last_order_id` the last order id of the position's
     /// market.
     pub(crate) fn release_cut_rent(&mut self, last_order_id: u64) {
-        self.invalidate_decreases(last_order_id);
-        self.invalidate_increases(last_order_id);
+        self.invalidate_orders(last_order_id);
         self.set_cut_rent_released(true);
     }
 
@@ -508,6 +512,19 @@ mod tests {
             INVALIDATED_DECREASE_ORDER_ID_OFFSET
         );
         assert_eq!(std::mem::offset_of!(PositionState, flags), FLAGS_OFFSET);
+    }
+
+    #[test]
+    fn invalidating_orders_records_both_order_ids_without_releasing_cut_rent() {
+        let mut position = Position::default();
+        position.state.invalidate_orders(FIRST_LAST_ORDER_ID);
+
+        assert!(position.invalidates(OrderKind::LimitIncrease, FIRST_LAST_ORDER_ID));
+        assert!(position.invalidates(OrderKind::LimitDecrease, FIRST_LAST_ORDER_ID));
+        assert!(!position.invalidates(OrderKind::LimitIncrease, FIRST_LAST_ORDER_ID + 1));
+        assert!(!position.invalidates(OrderKind::LimitDecrease, FIRST_LAST_ORDER_ID + 1));
+        assert!(!position.invalidates(OrderKind::LimitSwap, FIRST_LAST_ORDER_ID));
+        assert!(!position.is_cut_rent_released());
     }
 
     #[test]

@@ -2179,6 +2179,12 @@ pub mod gmsol_store {
     /// A position whose cut rent a liquidation or auto-deleveraging released
     /// has it restored here, paid by the `owner`. Increase orders on the
     /// position created or updated before then cannot execute.
+    ///
+    /// A position account that this instruction creates while the store's
+    /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) is
+    /// not zero invalidates the increase and decrease orders on the position
+    /// created or updated before then. An update requested before then leaves
+    /// the order invalidated when it is applied later.
     pub fn prepare_position(
         ctx: Context<PreparePosition>,
         params: CreateOrderParams,
@@ -2317,8 +2323,9 @@ pub mod gmsol_store {
     ///
     /// The position does not exist, or, while the store's
     /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) was
-    /// not zero, a full close of it invalidated the order: a decrease order
-    /// created before any full close, or an increase order created before a
+    /// not zero, the position invalidated the order: an increase or decrease
+    /// order created before the position account, a decrease order created
+    /// before any full close, or an increase order created before a
     /// liquidation or auto-deleveraging, or since, until
     /// [`prepare_position`](crate::gmsol_store::prepare_position) restored the
     /// position cut rent.
@@ -4908,8 +4915,8 @@ pub enum CoreError {
     /// directly instead of requesting it.
     #[msg("owner requests are taken only while the request change delay is not zero")]
     RequestChangeNotDelayed,
-    /// A full close of the order's position invalidated the order.
-    #[msg("a full close of the position invalidated the order")]
+    /// The order's position invalidated the order.
+    #[msg("the position invalidated the order")]
     OrderInvalidatedByPosition,
     /// The order's position exists and has not invalidated the order.
     #[msg("the position exists and has not invalidated the order")]
