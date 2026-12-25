@@ -2132,9 +2132,9 @@ fn with_proxy_counters(mut proxy: Account, next_nonce: u64, gt_quota_spent: u64)
 
 #[tokio::test]
 async fn gt_buyback_spends_the_signed_amount_into_the_window_exchange() -> eyre::Result<()> {
-    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let deployment = current_deployment().await?;
     let _accounts = deployment.use_accounts().await?;
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     deployment
         .with_evm_proxy_config(&[], async {
             let buyback = GtBuybackFixture::new(deployment).await?;
@@ -2208,9 +2208,9 @@ async fn gt_buyback_spends_the_signed_amount_into_the_window_exchange() -> eyre:
 
 #[tokio::test]
 async fn gt_buyback_reads_the_hint_from_the_chain() -> eyre::Result<()> {
-    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let deployment = current_deployment().await?;
     let _accounts = deployment.use_accounts().await?;
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     deployment
         .with_evm_proxy_config(&[], async {
             let buyback = GtBuybackFixture::new(deployment).await?;
@@ -2246,9 +2246,9 @@ async fn gt_buyback_reads_the_hint_from_the_chain() -> eyre::Result<()> {
 
 #[tokio::test]
 async fn gt_buyback_requires_the_recorded_verifiers_and_vault() -> eyre::Result<()> {
-    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let deployment = current_deployment().await?;
     let _accounts = deployment.use_accounts().await?;
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     deployment
         .with_evm_proxy_config(&[], async {
             let buyback = GtBuybackFixture::new(deployment).await?;
@@ -2321,9 +2321,9 @@ async fn gt_buyback_requires_the_recorded_verifiers_and_vault() -> eyre::Result<
 
 #[tokio::test]
 async fn gt_buyback_fails_until_config_records_all_three() -> eyre::Result<()> {
-    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let deployment = current_deployment().await?;
     let _accounts = deployment.use_accounts().await?;
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let client = &deployment.client;
     deployment
         .with_evm_proxy_config(&[], async {
@@ -2357,9 +2357,9 @@ async fn gt_buyback_fails_until_config_records_all_three() -> eyre::Result<()> {
 
 #[tokio::test]
 async fn gt_buyback_rejects_zero_disallowed_and_unprepared_spends() -> eyre::Result<()> {
-    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let deployment = current_deployment().await?;
     let _accounts = deployment.use_accounts().await?;
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     deployment
         .with_evm_proxy_config(&[], async {
             let buyback = GtBuybackFixture::new(deployment).await?;
@@ -2463,9 +2463,9 @@ async fn gt_buyback_rejects_zero_disallowed_and_unprepared_spends() -> eyre::Res
 
 #[tokio::test]
 async fn gt_buyback_binds_signed_fields_and_shared_checks() -> eyre::Result<()> {
-    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let deployment = current_deployment().await?;
     let _accounts = deployment.use_accounts().await?;
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let client = &deployment.client;
     deployment
         .with_evm_proxy_config(&[], async {

@@ -5,7 +5,7 @@ use std::{
     panic::{resume_unwind, AssertUnwindSafe},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc,
     },
     time::{Duration, Instant},
@@ -86,15 +86,19 @@ const ENV_CHAINLINK_ACCESS_CONTROLLER: &str = "CHAINLINK_ACCESS_CONTROLLER";
 const ENV_GMSOL_WRITE_OUTPUT: &str = "GMSOL_WRITE_OUTPUT";
 const ENV_GMSOL_EXTRA_USERS: &str = "GMSOL_EXTRA_USERS";
 
-/// Seconds `teardown` waits before it takes back the users' SOL. It must outlast a full run, since
-/// tests queued on a lock have not registered their use of the accounts yet.
-const DEFAULT_REFUND_WAIT_SECS: u64 = 900;
+/// Seconds `teardown` waits before it checks that no test uses the accounts and takes back the users'
+/// SOL.
+const DEFAULT_REFUND_WAIT_SECS: u64 = 1;
 
 const MAX_DEVIATION_FACTOR: u128 = MARKET_USD_UNIT / 100_000;
 
 /// Serializes the tests that move a builder fee global: the cap, or the
 /// `BuilderFee` feature flag. See [`Deployment::lock_builder_fee_globals`].
 static BUILDER_FEE_GLOBALS_LOCK: Mutex<()> = Mutex::const_new(());
+/// Serializes the tests that change the GT exchange time window.
+///
+/// Note that `teardown` takes back the users' SOL as soon as no test uses the accounts, so a test
+/// should call [`Deployment::use_accounts`] before it waits for this lock.
 pub(super) static GT_EXCHANGE_WINDOW_LOCK: Mutex<()> = Mutex::const_new(());
 static EVM_PROXY_CONFIG_LOCK: Mutex<()> = Mutex::const_new(());
 
@@ -2103,6 +2107,21 @@ impl Deployment {
         self.get_ata_amount(token, &user).await
     }
 
+    /// A transfer from the payer to itself, with an amount used only once in this process. It makes
+    /// the transaction that carries it differ from every other one.
+    fn unique_instruction(&self) -> Instruction {
+        static NEXT_LAMPORTS: AtomicU64 = AtomicU64::new(1);
+
+        let payer = self.client.payer();
+        let lamports = NEXT_LAMPORTS.fetch_add(1, Ordering::Relaxed);
+        system_instruction::transfer(&payer, &payer, lamports)
+    }
+
+    /// Mint `amount` of the token to `user`, or transfer it for the native mint.
+    ///
+    /// Note that tests running at the same time may ask for the same amount for the same user, and
+    /// the validator processes identical transactions only once, so each transaction carries a
+    /// [`unique_instruction`](Self::unique_instruction).
     pub(crate) async fn mint_or_transfer_to(
         &self,
         token_name: &str,
@@ -2136,6 +2155,7 @@ impl Deployment {
             self.client
                 .store_transaction()
                 .pre_instruction(prepare, true)
+                .pre_instruction(self.unique_instruction(), true)
                 .pre_instruction(system_instruction::transfer(&payer, &account, amount), true)
                 .pre_instruction(instruction::sync_native(&ID, &account)?, true)
                 .send()
@@ -2144,6 +2164,7 @@ impl Deployment {
             self.client
                 .store_transaction()
                 .pre_instruction(prepare, true)
+                .pre_instruction(self.unique_instruction(), true)
                 .pre_instruction(
                     instruction::mint_to_checked(
                         &ID,
@@ -2429,13 +2450,10 @@ impl Deployment {
     pub(crate) async fn prepare_market(
         &self,
         selector: [&str; 3],
-        mut long_token_amount: u64,
-        mut short_token_amount: u64,
+        long_token_amount: u64,
+        short_token_amount: u64,
         skip_preflight: bool,
     ) -> eyre::Result<&Pubkey> {
-        long_token_amount += rand::random::<u8>() as u64;
-        short_token_amount += rand::random::<u8>() as u64;
-
         let [index, long_token, short_token] = selector;
         let market_token = self
             .market_token(index, long_token, short_token)

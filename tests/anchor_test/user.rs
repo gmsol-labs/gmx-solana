@@ -318,9 +318,9 @@ async fn gt_exchange_delegate_and_third_party_rent() -> eyre::Result<()> {
     const DELEGATE_SPEND: u64 = 5;
     const OWNER_SPEND: u64 = 3;
 
-    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let deployment = current_deployment().await?;
     let _guard = deployment.use_accounts().await?;
+    let _window_guard = GT_EXCHANGE_WINDOW_LOCK.lock().await;
     let owner = deployment
         .client
         .try_clone_with_payer(shared_signer(Keypair::new()))?;
