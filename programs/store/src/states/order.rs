@@ -102,6 +102,7 @@ use super::{
         swap::SwapActionParams,
         token::TokenAndAccount,
     },
+    gt::GtState,
     user::UserHeader,
     Oracle, Seed, Store,
 };
@@ -394,6 +395,39 @@ impl TransferOut {
     }
 }
 
+/// The owner's GT rank recorded for the order fee discount when an order is
+/// created or its update is requested. Referral status is not recorded: a
+/// referrer can only be set once, and having one can only increase the discount.
+#[zero_copy]
+#[cfg_attr(feature = "debug", derive(derive_more::Debug))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct OrderFeeDiscountRank {
+    /// `0` if no rank is recorded, `1` if `rank` is. An order without one uses
+    /// the owner's current rank.
+    version: u8,
+    /// The recorded GT rank.
+    rank: u8,
+    #[cfg_attr(feature = "debug", debug(skip))]
+    padding_0: [u8; 6],
+}
+
+impl OrderFeeDiscountRank {
+    const VERSION: u8 = 1;
+
+    pub(crate) fn new(rank: u8) -> Self {
+        Self {
+            version: Self::VERSION,
+            rank,
+            padding_0: [0; 6],
+        }
+    }
+
+    /// Get the recorded rank, if one is recorded.
+    pub(crate) fn rank(&self) -> Option<u8> {
+        (self.version == Self::VERSION).then_some(self.rank)
+    }
+}
+
 /// Order.
 #[account(zero_copy)]
 #[cfg_attr(feature = "debug", derive(derive_more::Debug))]
@@ -419,9 +453,12 @@ pub struct Order {
     pub(crate) builder: Pubkey,
     /// The builder's fee factor, snapshotted when the builder fee is set.
     pub(crate) builder_fee_factor: u128,
+    /// The owner's GT rank recorded when the order was created or its last
+    /// applied update was requested. `update_order_v2` keeps it.
+    pub(crate) fee_discount_rank: OrderFeeDiscountRank,
     #[cfg_attr(feature = "debug", debug(skip))]
     #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
-    reserved: [u8; 80],
+    reserved: [u8; 72],
 }
 
 impl Seed for Order {
@@ -459,6 +496,37 @@ impl Closable for Order {
 }
 
 impl Order {
+    /// Install the GT rank recorded with an applied update, if it has one.
+    pub(crate) fn apply_requested_fee_discount_rank(
+        &mut self,
+        fee_discount_rank: OrderFeeDiscountRank,
+    ) {
+        if fee_discount_rank.rank().is_some() {
+            self.fee_discount_rank = fee_discount_rank;
+        }
+    }
+
+    /// Get the GT rank for the order fee discount: the recorded rank of an
+    /// owner's increase or decrease order while the delay is not zero, if it is
+    /// one of the configured ranks, and the owner's current rank otherwise.
+    pub(crate) fn order_fee_discount_rank(
+        &self,
+        request_change_delay: u64,
+        gt: &GtState,
+        current_rank: u8,
+    ) -> Result<u8> {
+        if request_change_delay != 0 && self.params.kind()?.is_user_initiated_position() {
+            if let Some(rank) = self
+                .fee_discount_rank
+                .rank()
+                .filter(|rank| gt.is_valid_rank(*rank))
+            {
+                return Ok(rank);
+            }
+        }
+        Ok(current_rank)
+    }
+
     /// Get rent for position cut.
     pub(crate) fn position_cut_rent(is_pure: bool, include_execution_fee: bool) -> Result<u64> {
         use anchor_spl::token::TokenAccount;
@@ -1280,6 +1348,8 @@ mod tests {
     const BUILDER_FEE_AMOUNT_OFFSET: usize = 2328;
     const BUILDER_OFFSET: usize = 2336;
     const BUILDER_FEE_FACTOR_OFFSET: usize = 2368;
+    const FEE_DISCOUNT_RANK_OFFSET: usize = 2384;
+    const RESERVED_OFFSET: usize = 2392;
 
     #[test]
     fn order_account_layout() {
@@ -1296,6 +1366,139 @@ mod tests {
         );
         // u128 requires 16-byte alignment.
         assert_eq!(BUILDER_FEE_FACTOR_OFFSET % 16, 0);
+        assert_eq!(
+            std::mem::offset_of!(Order, fee_discount_rank),
+            FEE_DISCOUNT_RANK_OFFSET
+        );
+        assert_eq!(std::mem::offset_of!(Order, reserved), RESERVED_OFFSET);
+    }
+
+    // GT ranks of the test GT state.
+    const MAX_RANK: u8 = 9;
+    // The highest rank the GT state has room for, and the next one.
+    const LAST_STORABLE_RANK: u8 = 15;
+    const FIRST_UNSTORABLE_RANK: u8 = 16;
+    const UNKNOWN_VERSION: u8 = 2;
+    const DELAY: u64 = 1;
+    const NO_DELAY: u64 = 0;
+    const CURRENT_RANK: u8 = 2;
+    const RECORDED_RANK: u8 = 0;
+    const PREVIOUS_RANK: u8 = 3;
+
+    fn test_gt() -> GtState {
+        GtState::with_max_rank(u64::from(MAX_RANK))
+    }
+
+    #[test]
+    fn fee_discount_rank_selection_respects_order_kind_and_delay() {
+        let gt = test_gt();
+        for kind in [
+            OrderKind::MarketIncrease,
+            OrderKind::LimitIncrease,
+            OrderKind::MarketDecrease,
+            OrderKind::LimitDecrease,
+            OrderKind::StopLossDecrease,
+        ] {
+            let mut order = test_order(kind);
+            assert_eq!(
+                order
+                    .order_fee_discount_rank(DELAY, &gt, CURRENT_RANK)
+                    .unwrap(),
+                CURRENT_RANK
+            );
+
+            order.fee_discount_rank = OrderFeeDiscountRank::new(RECORDED_RANK);
+            assert_eq!(
+                order
+                    .order_fee_discount_rank(DELAY, &gt, CURRENT_RANK)
+                    .unwrap(),
+                RECORDED_RANK
+            );
+            assert_eq!(
+                order
+                    .order_fee_discount_rank(NO_DELAY, &gt, CURRENT_RANK)
+                    .unwrap(),
+                CURRENT_RANK
+            );
+        }
+
+        let mut swap = test_order(OrderKind::LimitSwap);
+        swap.fee_discount_rank = OrderFeeDiscountRank::new(RECORDED_RANK);
+        assert_eq!(
+            swap.order_fee_discount_rank(DELAY, &gt, CURRENT_RANK)
+                .unwrap(),
+            CURRENT_RANK
+        );
+    }
+
+    #[test]
+    fn execution_uses_the_current_rank_for_an_unusable_record() {
+        let gt = test_gt();
+        let mut order = test_order(OrderKind::LimitIncrease);
+        order.fee_discount_rank = OrderFeeDiscountRank::new(MAX_RANK);
+        assert_eq!(
+            order
+                .order_fee_discount_rank(DELAY, &gt, CURRENT_RANK)
+                .unwrap(),
+            MAX_RANK
+        );
+
+        for rank in [MAX_RANK + 1, LAST_STORABLE_RANK, FIRST_UNSTORABLE_RANK] {
+            order.fee_discount_rank = OrderFeeDiscountRank::new(rank);
+            assert_eq!(
+                order
+                    .order_fee_discount_rank(DELAY, &gt, CURRENT_RANK)
+                    .unwrap(),
+                CURRENT_RANK
+            );
+        }
+
+        order.fee_discount_rank = bytemuck::Zeroable::zeroed();
+        assert_eq!(
+            order
+                .order_fee_discount_rank(DELAY, &gt, CURRENT_RANK)
+                .unwrap(),
+            CURRENT_RANK
+        );
+
+        order.fee_discount_rank = OrderFeeDiscountRank::new(RECORDED_RANK);
+        order.fee_discount_rank.version = UNKNOWN_VERSION;
+        assert_eq!(
+            order
+                .order_fee_discount_rank(DELAY, &gt, CURRENT_RANK)
+                .unwrap(),
+            CURRENT_RANK
+        );
+    }
+
+    #[test]
+    fn applying_an_update_without_a_recorded_rank_keeps_the_order_rank() {
+        let gt = test_gt();
+        let mut order = test_order(OrderKind::LimitIncrease);
+        order.fee_discount_rank = OrderFeeDiscountRank::new(PREVIOUS_RANK);
+
+        order.apply_requested_fee_discount_rank(bytemuck::Zeroable::zeroed());
+        assert_eq!(order.fee_discount_rank.rank(), Some(PREVIOUS_RANK));
+
+        let mut unknown = OrderFeeDiscountRank::new(RECORDED_RANK);
+        unknown.version = UNKNOWN_VERSION;
+        order.apply_requested_fee_discount_rank(unknown);
+        assert_eq!(order.fee_discount_rank.rank(), Some(PREVIOUS_RANK));
+        assert_eq!(
+            order
+                .order_fee_discount_rank(DELAY, &gt, CURRENT_RANK)
+                .unwrap(),
+            PREVIOUS_RANK
+        );
+    }
+
+    #[test]
+    fn applying_an_update_with_recorded_zero_replaces_the_order_rank() {
+        let mut order = test_order(OrderKind::LimitIncrease);
+        order.fee_discount_rank = OrderFeeDiscountRank::new(PREVIOUS_RANK);
+
+        order.apply_requested_fee_discount_rank(OrderFeeDiscountRank::new(RECORDED_RANK));
+        assert_eq!(order.fee_discount_rank.rank(), Some(RECORDED_RANK));
     }
 
     #[test]

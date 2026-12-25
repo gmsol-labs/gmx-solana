@@ -20426,12 +20426,19 @@
         "# Arguments",
         "- `params`: Update Order Parameters.",
         "",
+        "# Note",
+        "For an increase or decrease order, the update records the owner's GT rank",
+        "at the request. Execution uses that rank with the current order fee discount",
+        "factors after the update is applied, while the delay is not zero.",
+        "",
         "# Errors",
         "- The [`owner`](RequestUpdateOrder::owner) must be a signer and the owner of the `order`.",
         "- The [`store`](RequestUpdateOrder::store) must be initialized.",
         "- The [`market`](RequestUpdateOrder::market) must be owned by the `store`.",
         "- The [`order`](RequestUpdateOrder::order) must belong to the `store` and the `market`,",
         "be a pending limit-type order and have no cancel or update pending.",
+        "- The [`user`](RequestUpdateOrder::user) must be initialized and belong to the `owner`",
+        "and the `store`.",
         "- The [`order_update`](RequestUpdateOrder::order_update) must not exist yet.",
         "- The update feature must be enabled for the order.",
         "- The updated parameters must be valid for the order type.",
@@ -20456,7 +20463,10 @@
             "execution lamports."
           ],
           "writable": true,
-          "signer": true
+          "signer": true,
+          "relations": [
+            "user"
+          ]
         },
         {
           "name": "store",
@@ -20464,7 +20474,8 @@
             "Store."
           ],
           "relations": [
-            "market"
+            "market",
+            "user"
           ]
         },
         {
@@ -20480,6 +20491,33 @@
             "The limit-type order to update."
           ],
           "writable": true
+        },
+        {
+          "name": "user",
+          "docs": [
+            "The User Account of the order's owner."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  117,
+                  115,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "store"
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
         },
         {
           "name": "order_update",
@@ -31898,11 +31936,23 @@
             "type": "u128"
           },
           {
+            "name": "fee_discount_rank",
+            "docs": [
+              "The owner's GT rank recorded when the order was created or its last",
+              "applied update was requested. `update_order_v2` keeps it."
+            ],
+            "type": {
+              "defined": {
+                "name": "OrderFeeDiscountRank"
+              }
+            }
+          },
+          {
             "name": "reserved",
             "type": {
               "array": [
                 "u8",
-                80
+                72
               ]
             }
           }
@@ -32135,6 +32185,47 @@
             ],
             "type": {
               "option": "pubkey"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrderFeeDiscountRank",
+      "docs": [
+        "The owner's GT rank recorded for the order fee discount when an order is",
+        "created or its update is requested. Referral status is not recorded: a",
+        "referrer can only be set once, and having one can only increase the discount."
+      ],
+      "serialization": "bytemuck",
+      "repr": {
+        "kind": "c"
+      },
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "version",
+            "docs": [
+              "`0` if no rank is recorded, `1` if `rank` is. An order without one uses",
+              "the owner's current rank."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "rank",
+            "docs": [
+              "The recorded GT rank."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "padding_0",
+            "type": {
+              "array": [
+                "u8",
+                6
+              ]
             }
           }
         ]
@@ -32644,11 +32735,22 @@
             "type": "u64"
           },
           {
+            "name": "fee_discount_rank",
+            "docs": [
+              "The owner's GT rank recorded when the update was requested."
+            ],
+            "type": {
+              "defined": {
+                "name": "OrderFeeDiscountRank"
+              }
+            }
+          },
+          {
             "name": "reserved",
             "type": {
               "array": [
                 "u8",
-                32
+                24
               ]
             }
           }

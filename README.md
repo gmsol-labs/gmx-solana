@@ -163,6 +163,8 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 
 - An ORDER_KEEPER completes a requested cancel by executing the order, which cannot happen before the order's `valid_from_ts`. If `valid_from_ts` is later than the cancel's effective time, the cancel waits for it, unless the owner closes the order once `OracleMaxAge` has passed since the effective time.
 
+- While `RequestChangeDelay` is not zero, an increase or decrease order created before the program recorded GT ranks has none. Its order fee discount follows the owner's current rank, so lowering the rank can still make its execution fail, until the owner re-creates the order or an update requested with `request_update_order` is applied.
+
 ### Price Impact
 
 - Price impact can be reduced by using positions and swaps and trading across markets, chains, forks, other protocols, this is partially mitigated with virtual inventory tracking.

@@ -14,7 +14,7 @@ use crate::{
         callback::CallbackAuthority,
         common::action::{On, PendingChange},
         feature::ActionDisabledFlag,
-        Market, Order, OrderUpdate, RoleKey, Seed, Store, UpdateOrderParams,
+        Market, Order, OrderUpdate, RoleKey, Seed, Store, UpdateOrderParams, UserHeader,
     },
     CoreError,
 };
@@ -107,6 +107,15 @@ pub struct RequestUpdateOrder<'info> {
         constraint = order.load()?.header.owner == owner.key() @ CoreError::OwnerMismatched,
     )]
     pub order: AccountLoader<'info, Order>,
+    /// The User Account of the order's owner.
+    #[account(
+        constraint = user.load()?.is_initialized() @ CoreError::InvalidUserAccount,
+        has_one = store,
+        has_one = owner,
+        seeds = [UserHeader::SEED, store.key().as_ref(), owner.key().as_ref()],
+        bump = user.load()?.bump,
+    )]
+    pub user: AccountLoader<'info, UserHeader>,
     /// The account holding the requested update.
     #[account(
         init,
@@ -129,7 +138,7 @@ impl RequestUpdateOrder<'_> {
     pub(crate) fn invoke(ctx: Context<Self>, params: &UpdateOrderParams) -> Result<()> {
         let accounts = &ctx.accounts;
         let clock = Clock::get()?;
-        let (delay, order_id, max_execution_lamports, market_token) = {
+        let (delay, order_id, max_execution_lamports, market_token, fee_discount_rank) = {
             let store = accounts.store.load()?;
             let order = accounts.order.load()?;
             validate_order_change(&store, &order, ActionDisabledFlag::Update)?;
@@ -139,6 +148,11 @@ impl RequestUpdateOrder<'_> {
                 order.header.id,
                 order.header.max_execution_lamports,
                 *order.market_token(),
+                if order.params().kind()?.is_user_initiated_position() {
+                    Some(accounts.user.load()?.gt.rank())
+                } else {
+                    None
+                },
             )
         };
         let next_id = accounts.market.load_mut()?.indexer_mut().next_order_id()?;
@@ -159,6 +173,7 @@ impl RequestUpdateOrder<'_> {
             effective_at,
             max_execution_lamports,
             &clock,
+            fee_discount_rank,
         );
         // The keeper applying the update is paid out of this deposit, so the
         // order keeps its own execution lamports.
@@ -246,13 +261,14 @@ impl ApplyOrderUpdate<'_> {
         let accounts = &ctx.accounts;
         let clock = Clock::get()?;
         let now = clock.unix_timestamp;
-        let (params, next_id, effective_at, max_execution_lamports) = {
+        let (params, next_id, effective_at, max_execution_lamports, fee_discount_rank) = {
             let update = accounts.order_update.load()?;
             (
                 update.params(),
                 update.next_id,
                 update.effective_at,
                 update.max_execution_lamports,
+                update.fee_discount_rank,
             )
         };
 
@@ -280,6 +296,7 @@ impl ApplyOrderUpdate<'_> {
             let taken = order.header.take_change(PendingChange::Update, now)?;
             require_eq!(taken, effective_at, CoreError::Internal);
             order.apply_requested_update(next_id, &params, &clock)?;
+            order.apply_requested_fee_discount_rank(fee_discount_rank);
         }
 
         {
