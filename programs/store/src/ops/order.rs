@@ -1039,7 +1039,9 @@ impl ExecuteOrderOperation<'_, '_> {
             // position cut pays it out to the keeper.
             if self.store.load()?.request_change_delay() == 0 {
                 self.close_position()?;
+                msg!("[Position] the position is removed");
             } else if transfer_out.executed() {
+                msg!("[Position] the position is empty, keeping the position account");
                 let kind = self.order.load()?.params().kind()?;
                 if matches!(kind, OrderKind::Liquidation | OrderKind::AutoDeleveraging) {
                     self.release_position_cut_rent()?;
@@ -1047,6 +1049,8 @@ impl ExecuteOrderOperation<'_, '_> {
                     self.invalidate_position_decreases()?;
                 }
             }
+        } else if remove_position && transfer_out.executed() {
+            msg!("[Position] the position is empty, keeping the position account");
         }
 
         Ok((remove_position, transfer_out, should_send_trade_event))
@@ -2497,9 +2501,7 @@ impl PositionCutOperation<'_, '_> {
         let (is_position_removed, transfer_out, should_send_trade_event) = self.execute_order()?;
         require!(transfer_out.executed(), CoreError::Internal);
         self.order.load_mut()?.header.completed()?;
-        if is_position_removed {
-            msg!("[Position] the position is removed");
-        } else {
+        if !is_position_removed {
             msg!(
                 "[Position] the position is not removed, setting the rent receiver to the executor"
             );

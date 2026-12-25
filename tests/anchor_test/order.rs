@@ -429,6 +429,7 @@ async fn balanced_market_order() -> eyre::Result<()> {
         .await?;
     let signature = rpc.send().await?;
     tracing::info!(%order, %signature, %size, "created an order to fully decrease the position and swap");
+    let position = client.order(&order).await?.params.position;
 
     let mut builder = keeper.execute_order(store, oracle, &order, false)?;
     deployment
@@ -444,6 +445,11 @@ async fn balanced_market_order() -> eyre::Result<()> {
             true,
         )
         .await?;
+    assert_eq!(client.rpc().get_balance(&position).await?, 0);
+    let logs = deployment.last_transaction_logs(&order).await?;
+    assert!(logs
+        .iter()
+        .any(|log| log == Deployment::POSITION_REMOVED_LOG));
     Ok(())
 }
 
