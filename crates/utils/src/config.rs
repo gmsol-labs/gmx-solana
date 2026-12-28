@@ -143,10 +143,17 @@ pub enum AmountKey {
     /// then. While it is not zero, owners also cannot cancel pending market
     /// orders, deposits, withdrawals, shifts, GLV deposits and GLV withdrawals
     /// before they expire, or close empty position accounts. A full close of a
-    /// position keeps its account and invalidates its decrease orders; a
-    /// liquidation or auto-deleveraging also pays the position cut rent out
-    /// and invalidates its increase orders until the cut rent is restored. `0`
-    /// turns these rules off, also for changes already requested.
+    /// position keeps its account and invalidates decrease orders whose current
+    /// ids are at or below the recorded id, unless the closing order's
+    /// `should_keep_position_account` flag is set. An applied update replaces
+    /// the order's id. While the delay is nonzero, a liquidation or
+    /// auto-deleveraging that empties the position releases the position cut
+    /// rent and blocks all increases. Restoring that rent sets the invalidated
+    /// increase order id to the greater of its saved value and the market's
+    /// last allocated order id. An increase whose current id is at or below
+    /// that id remains invalid. Setting the delay to `0` allows direct owner
+    /// closes and updates again. It leaves recorded invalidation ids and
+    /// pending changes in place.
     RequestChangeDelay,
 }
 
