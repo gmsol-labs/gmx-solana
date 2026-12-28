@@ -201,6 +201,14 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 - [Node](https://nodejs.org/en/download)
 - [Just](https://github.com/casey/just?tab=readme-ov-file#installation)
 
+### Request change delay rollback
+
+To turn off delayed changes, set `RequestChangeDelay` to `0` while keeping the Store binary that supports them. This does not clear pending change markers, close `OrderUpdate` accounts or erase the position's invalidated order ids.
+
+Before downgrading to a Store binary that predates request change delay support, have owners complete or discard every pending update. At zero delay, an owner can discard one by updating the order directly with `update_order_v2` or closing it with `close_order_v2`. Anyone can then call `close_order_update` to return the obsolete account's deposit and rent to its owner.
+
+Keep a Store binary that supports delayed changes until all `OrderUpdate` accounts are closed and no position has a nonzero `invalidated_increase_order_id` or `invalidated_decrease_order_id`. Older binaries treat the pending-change and invalidation fields as reserved space and do not preserve those rules.
+
 ### Commands
 
 To run all tests:
