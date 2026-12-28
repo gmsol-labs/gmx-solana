@@ -305,10 +305,12 @@ impl Store {
         self.amount.request_change_delay
     }
 
-    /// Get how long after a requested change takes effect anyone but an order
-    /// keeper can complete it, in seconds: the oracle max age, after which no
-    /// execution priced before the change can land. `0` while the request
-    /// change delay is zero.
+    /// Get how long after a requested change takes effect the owner must wait
+    /// to close the order for a cancel, or anyone but an order keeper must wait
+    /// to apply an update, in seconds: the oracle max age, after which no
+    /// execution priced before the change can land. An order keeper completes
+    /// a cancel by executing the order. `0` while the request change delay is
+    /// zero.
     pub fn request_change_completion_delay(&self) -> u64 {
         if self.request_change_delay() == 0 {
             return 0;
