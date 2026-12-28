@@ -2454,6 +2454,24 @@ pub mod gmsol_store {
     /// executes only after the update is applied with
     /// [`apply_order_update`](crate::gmsol_store::apply_order_update).
     ///
+    /// # Note
+    /// Amending an order invalidated by a full close or position cut waits for
+    /// this delay and application, so an invalidated stop-loss provides no
+    /// protection while the update waits. Execution checks that the new id
+    /// exceeds the position's invalidated id for the order kind. If a position
+    /// cut released the rent, restore it before requesting an update to an
+    /// increase order. An update requested before restoration can still be
+    /// applied, but its id remains invalid. The owner funds a separate update
+    /// deposit, from which an ORDER_KEEPER is paid for applying it.
+    ///
+    /// Alternatively, the owner can cancel the invalidated order with
+    /// [`cancel_order_if_no_position`](crate::gmsol_store::cancel_order_if_no_position)
+    /// and create a new one with [`create_order_v2`](crate::gmsol_store::create_order_v2).
+    /// A new order gets a fresh id without waiting for an update delay or
+    /// funding an update deposit, subject to the usual execution checks.
+    /// Creating a new increase order requires restoring any released
+    /// position cut rent first.
+    ///
     /// # Accounts
     /// *[See the documentation for the accounts.](RequestUpdateOrder)*
     ///
