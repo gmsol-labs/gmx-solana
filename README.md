@@ -163,6 +163,12 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 
 - An ORDER_KEEPER completes a requested cancel by executing the order, which cannot happen before the order's `valid_from_ts`. If `valid_from_ts` is later than the cancel's effective time, the cancel waits for it, unless the owner closes the order once `OracleMaxAge` has passed since the effective time.
 
+- An owner can make a pending size-only limit increase fail before the change delay passes by withdrawing the position's collateral through a market decrease that a keeper executes first. If the increase then fails for insufficient collateral with `throw_on_execution_error` set to false, it is cancelled. The delay does not prevent this collateral withdrawal.
+
+- An ORDER_KEEPER can apply an update from its effective time even while eligible reports from before that time remain fresh. Applying it prevents those reports from filling the order on its old terms. The keeper is paid from the update deposit, and the order keeps its own execution fee for a later execution, so applying first can pay a keeper more than filling the old terms.
+
+- An order can miss a trigger reached between an update's effective time and its application. The old parameters require adjusted oracle timestamps before the effective time, while the new parameters cannot use timestamps before application. A trigger reached only in that interval does not fill the order.
+
 ### Price Impact
 
 - Price impact can be reduced by using positions and swaps and trading across markets, chains, forks, other protocols, this is partially mitigated with virtual inventory tracking.
