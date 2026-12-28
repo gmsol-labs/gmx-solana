@@ -56,7 +56,10 @@ use gmsol_utils::{
     token_config::{TokenFlag, UpdateTokenConfigParams},
 };
 use rand::{rngs::StdRng, CryptoRng, RngCore, SeedableRng};
-use solana_client::rpc_config::RpcSendTransactionConfig;
+use solana_client::{
+    rpc_client::GetConfirmedSignaturesForAddress2Config,
+    rpc_config::{RpcSendTransactionConfig, RpcTransactionConfig},
+};
 use solana_sdk::{
     address_lookup_table::AddressLookupTableAccount,
     commitment_config::CommitmentConfig,
@@ -248,6 +251,15 @@ impl Deployment {
 
     /// Decimals the deployment initializes Store's GT with.
     pub(crate) const GT_DECIMALS: u8 = 7;
+
+    /// The log of an execution that closes the position account.
+    pub(crate) const POSITION_REMOVED_LOG: &'static str =
+        "Program log: [Position] the position is removed";
+
+    /// The log of an execution that empties the position and keeps its
+    /// account.
+    pub(crate) const POSITION_KEPT_LOG: &'static str =
+        "Program log: [Position] the position is empty, keeping the position account";
 
     /// Market selector for cross-market swap source test.
     pub const SELECT_SWAP_SOURCE_MARKET: [&'static str; 3] =
@@ -1754,6 +1766,46 @@ impl Deployment {
         let clock: solana_sdk::clock::Clock = solana_sdk::account::from_account(&account)
             .ok_or_else(|| gmsol_solana_utils::Error::custom("invalid validator clock"))?;
         Ok(clock.unix_timestamp)
+    }
+
+    /// Read the log messages of the last confirmed transaction of `address`.
+    pub(crate) async fn last_transaction_logs(
+        &self,
+        address: &Pubkey,
+    ) -> eyre::Result<Vec<String>> {
+        let rpc = self.client.rpc();
+        let signature = rpc
+            .get_signatures_for_address_with_config(
+                address,
+                GetConfirmedSignaturesForAddress2Config {
+                    limit: Some(1),
+                    commitment: Some(CommitmentConfig::confirmed()),
+                    ..Default::default()
+                },
+            )
+            .await?
+            .first()
+            .ok_or_eyre("no transaction found")?
+            .signature
+            .parse()?;
+        let transaction = rpc
+            .get_transaction_with_config(
+                &signature,
+                RpcTransactionConfig {
+                    encoding: None,
+                    commitment: Some(CommitmentConfig::confirmed()),
+                    max_supported_transaction_version: Some(0),
+                },
+            )
+            .await?;
+        Option::from(
+            transaction
+                .transaction
+                .meta
+                .ok_or_eyre("the transaction must have a status")?
+                .log_messages,
+        )
+        .ok_or_eyre("the transaction must have log messages")
     }
 
     /// Create the EVM proxy of `evm_address`, or validate an existing one,

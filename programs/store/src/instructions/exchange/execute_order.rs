@@ -352,8 +352,11 @@ impl<'info> ExecuteIncreaseOrSwapOrderV2<'info> {
 
         accounts.transfer_tokens_in(&signer, remaining_accounts, &event_emitter)?;
 
-        let (is_position_removed, transfer_out, should_send_trade_event) = accounts
-            .perform_execution(remaining_accounts, throw_on_execution_error, &event_emitter)?;
+        let (_, transfer_out, should_send_trade_event) = accounts.perform_execution(
+            remaining_accounts,
+            throw_on_execution_error,
+            &event_emitter,
+        )?;
 
         let executed = transfer_out.executed();
         if executed {
@@ -372,10 +375,6 @@ impl<'info> ExecuteIncreaseOrSwapOrderV2<'info> {
                 .load()?;
             let event = TradeEventRef::from(&*event);
             event_emitter.emit_cpi(&event)?;
-        }
-
-        if is_position_removed {
-            msg!("[Position] the position is removed");
         }
 
         // It must be placed at the end to be executed correctly.
@@ -824,8 +823,11 @@ impl<'info> ExecuteDecreaseOrderV2<'info> {
 
         let event_authority = accounts.event_authority.clone();
         let event_emitter = EventEmitter::new(&event_authority, ctx.bumps.event_authority);
-        let (is_position_removed, transfer_out, should_send_trade_event) = accounts
-            .perform_execution(remaining_accounts, throw_on_execution_error, &event_emitter)?;
+        let (_, transfer_out, should_send_trade_event) = accounts.perform_execution(
+            remaining_accounts,
+            throw_on_execution_error,
+            &event_emitter,
+        )?;
 
         let executed = transfer_out.executed();
         if executed {
@@ -840,10 +842,6 @@ impl<'info> ExecuteDecreaseOrderV2<'info> {
             let event = event_loader.load()?;
             let event = TradeEventRef::from(&*event);
             event_emitter.emit_cpi(&event)?;
-        }
-
-        if is_position_removed {
-            msg!("[Position] the position is removed");
         }
 
         // It must be placed at the end to be executed correctly.

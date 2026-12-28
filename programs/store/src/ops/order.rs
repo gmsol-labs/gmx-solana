@@ -1039,7 +1039,9 @@ impl ExecuteOrderOperation<'_, '_> {
             // position cut pays it out to the keeper.
             if self.store.load()?.request_change_delay() == 0 {
                 self.close_position()?;
+                msg!("[Position] the position is removed");
             } else if transfer_out.executed() {
+                msg!("[Position] the position is empty, keeping the position account");
                 let kind = self.order.load()?.params().kind()?;
                 if matches!(kind, OrderKind::Liquidation | OrderKind::AutoDeleveraging) {
                     self.release_position_cut_rent()?;
@@ -1047,6 +1049,8 @@ impl ExecuteOrderOperation<'_, '_> {
                     self.invalidate_position_decreases()?;
                 }
             }
+        } else if remove_position && transfer_out.executed() {
+            msg!("[Position] the position is empty, keeping the position account");
         }
 
         Ok((remove_position, transfer_out, should_send_trade_event))
@@ -1388,6 +1392,13 @@ impl ExecuteOrderOperation<'_, '_> {
                 }
 
                 position.commit();
+                // Logged only once the change is committed, so that an execution
+                // that fails softly above reports no position change.
+                if kind.is_increase_position() {
+                    msg!("[Position] increased");
+                } else {
+                    msg!("[Position] decreased");
+                }
                 msg!(
                     "[Position] executed with trade_id={}",
                     self.position
@@ -2032,7 +2043,6 @@ fn execute_increase_position(
                 position.market().market_meta().market_token_mint,
                 report,
             ))?;
-        msg!("[Position] increased");
 
         (long_amount, short_amount, paid_fee_value)
     };
@@ -2423,7 +2433,6 @@ fn execute_decrease_position(
 
     let paid_fee_value = *report.fees().paid_order_and_borrowing_fee_value();
 
-    msg!("[Position] decreased");
     position
         .event_emitter()
         .emit_cpi(&PositionDecreased::from_report(
@@ -2497,9 +2506,7 @@ impl PositionCutOperation<'_, '_> {
         let (is_position_removed, transfer_out, should_send_trade_event) = self.execute_order()?;
         require!(transfer_out.executed(), CoreError::Internal);
         self.order.load_mut()?.header.completed()?;
-        if is_position_removed {
-            msg!("[Position] the position is removed");
-        } else {
+        if !is_position_removed {
             msg!(
                 "[Position] the position is not removed, setting the rent receiver to the executor"
             );
