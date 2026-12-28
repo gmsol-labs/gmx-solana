@@ -143,6 +143,12 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 [treasury-program-link]: https://explorer.solana.com/address/GTuvYD5SxkTq4FLG6JV1FQ5dkczr1AfgDcBHaFsBdtBg/anchor-program
 [gmx-solana-programs-link]: https://github.com/gmsol-labs/gmx-solana-programs
 
+### Programs that own limit-type orders
+
+Before enabling `RequestChangeDelay`, including re-enabling it, verify that every known integration owning limit-type orders through a PDA can sign or forward `request_cancel_order` for that PDA and then close the order after the completion delay. An integration that cannot do this must close its open limit-type orders while the delay is zero and stop placing them before the delay is enabled. This applies to existing and newly placed orders.
+
+While the delay is not zero, a pending limit-type order cannot be closed directly by its owner without a requested cancel. An integration that cannot request one may leave collateral in escrow until the order executes or can otherwise be cancelled. The Treasury creates only market swaps; under a delay, its `cancel_swap` waits for `RequestExpiration` instead.
+
 ## Known Issues
 
 ### Keepers
