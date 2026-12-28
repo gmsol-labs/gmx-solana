@@ -163,6 +163,8 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 
 - An ORDER_KEEPER completes a requested cancel by executing the order, which cannot happen before the order's `valid_from_ts`. If `valid_from_ts` is later than the cancel's effective time, the cancel waits for it, unless the owner closes the order once `OracleMaxAge` has passed since the effective time.
 
+- Close and update-application times follow current settings, also for requests already pending. While `RequestChangeDelay` is not zero, an owner can close a pending market order, deposit, withdrawal, shift, GLV deposit or GLV withdrawal from `updated_at + RequestExpiration`. The owner can complete a requested limit-order cancel, and anyone without the ORDER_KEEPER role can apply an update, from the stored effective time plus the current `OracleMaxAge`. Changes to `RequestExpiration` or `OracleMaxAge` move the corresponding deadlines. Changing the delay between nonzero values leaves those deadlines unchanged. Setting the delay to `0` lets owners close directly and removes the `OracleMaxAge` wait for applying an update, but an update still cannot be applied before its stored effective time.
+
 ### Price Impact
 
 - Price impact can be reduced by using positions and swaps and trading across markets, chains, forks, other protocols, this is partially mitigated with virtual inventory tracking.
