@@ -2386,6 +2386,13 @@ pub mod gmsol_store {
 
     /// Update an order by the owner.
     ///
+    /// # Note
+    /// At zero request change delay, a successful direct update discards any
+    /// pending cancel or update. Setting the delay to zero alone does not
+    /// discard it. A discarded update's `OrderUpdate` account still holds its
+    /// deposit and rent; anyone can return its balance to the owner with
+    /// [`close_order_update`](crate::gmsol_store::close_order_update).
+    ///
     /// # Accounts
     /// *[See the documentation for the accounts.](UpdateOrderV2)*
     ///
@@ -2403,8 +2410,8 @@ pub mod gmsol_store {
     ///   - The order type must support updates
     /// - The feature must be enabled in the `store` for updating the given kind of `order`.
     /// - The updated parameters must be valid for the order type.
-    /// - No cancel or update may be pending on the `order`, and the store's
-    ///   [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) must be zero.
+    /// - The store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay)
+    ///   must be zero, whether or not a cancel or update is pending on the `order`.
     ///   Otherwise the owner uses [`request_update_order`](crate::gmsol_store::request_update_order).
     pub fn update_order_v2(ctx: Context<UpdateOrderV2>, params: UpdateOrderParams) -> Result<()> {
         UpdateOrderV2::invoke(ctx, &params)
