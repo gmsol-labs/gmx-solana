@@ -299,7 +299,7 @@ impl Store {
     }
 
     /// Get the delay before an owner's cancel or update of a pending
-    /// limit-type order, or close of an empty position account, takes effect,
+    /// limit-type order takes effect,
     /// in seconds. `0` turns the request change rules off.
     pub fn request_change_delay(&self) -> u64 {
         self.amount.request_change_delay
