@@ -778,6 +778,10 @@ impl<'info> internal::Close<'info, Order> for CloseOrderV2<'info> {
         if store.request_change_delay() == 0 {
             return Ok(());
         }
+        require!(
+            order.header.pending_change()? != PendingChange::Update,
+            CoreError::RequestChangePending
+        );
         match order.header.pending_effective_at(PendingChange::Cancel)? {
             Some(effective_at) => {
                 let closable_at = effective_at

@@ -4,12 +4,16 @@
 use gmsol_programs::{anchor_lang::error::ErrorCode, gmsol_store::types::UpdateOrderParams};
 use gmsol_sdk::{client::ops::ExchangeOps, constants::MARKET_USD_UNIT};
 use gmsol_store::CoreError;
-use gmsol_utils::{action::ActionState, config::ActionDisabledFlag};
+use gmsol_utils::{
+    action::{ActionState, PendingChange},
+    config::ActionDisabledFlag,
+};
 
 use super::{
-    assert_core_error, assert_execution_error, request_change_deployment, setup::Deployment,
-    transaction_fee, wait_for_clock, COLLATERAL_AMOUNT, COLLATERAL_TOKEN, EXECUTION_FEE_LAMPORTS,
-    PRICE_AFTER_CREATION_SECS, SIZE_USD, TEST_ORACLE_MAX_AGE, TEST_REQUEST_CHANGE_DELAY,
+    assert_core_error, assert_execution_error, request_change_deployment,
+    request_change_deployment_alone, setup::Deployment, transaction_fee, wait_for_clock,
+    COLLATERAL_AMOUNT, COLLATERAL_TOKEN, EXECUTION_FEE_LAMPORTS, PRICE_AFTER_CREATION_SECS,
+    SIZE_USD, TEST_ORACLE_MAX_AGE, TEST_REQUEST_CHANGE_DELAY,
 };
 
 /// How far past a change's effective time an execution meant to land after it
@@ -548,6 +552,100 @@ async fn others_apply_unpaid() -> eyre::Result<()> {
         anyone.rpc().get_balance(&owner.payer()).await?,
         owner_lamports + update_lamports
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn owner_close_reports_a_pending_update_under_a_delay() -> eyre::Result<()> {
+    const REQUEST_CHANGE_PENDING_CODE: u32 = 6139;
+
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("owner_close_reports_a_pending_update_under_a_delay");
+    let _enter = span.enter();
+
+    let (owner, order, update, requested) = requested_update(deployment).await?;
+    let before = owner.order(&order).await?;
+    let (_, escrow) = before
+        .tokens
+        .initial_collateral
+        .token_and_account()
+        .expect("the collateral escrow must exist");
+    let escrowed = deployment.get_token_account_amount(&escrow).await?;
+
+    let err = owner
+        .close_order(&order)?
+        .build()
+        .await?
+        .send()
+        .await
+        .expect_err("the order still has a requested update");
+    assert_eq!(
+        gmsol_sdk::Error::from(err).anchor_error_code(),
+        Some(REQUEST_CHANGE_PENDING_CODE)
+    );
+    let now = Deployment::clock_timestamp(&owner).await?;
+    assert!(
+        now < requested.effective_at,
+        "the first close must run before the update takes effect: now={now}, effective_at={}",
+        requested.effective_at
+    );
+
+    let after_completion = requested
+        .effective_at
+        .saturating_add_unsigned(TEST_ORACLE_MAX_AGE)
+        .saturating_add(LANDING_MARGIN_SECS);
+    wait_for_clock(&owner, after_completion).await?;
+    let err = owner
+        .close_order(&order)?
+        .build()
+        .await?
+        .send()
+        .await
+        .expect_err("the effective update is still unapplied");
+    assert_eq!(
+        gmsol_sdk::Error::from(err).anchor_error_code(),
+        Some(REQUEST_CHANGE_PENDING_CODE)
+    );
+
+    let after = owner.order(&order).await?;
+    assert_eq!(after.header.pending_change, u8::from(PendingChange::Update));
+    assert_eq!(after.header.pending_effective_at, requested.effective_at);
+    assert!(deployment.order_update(&owner, &update).await?.is_some());
+    assert_eq!(
+        deployment.get_token_account_amount(&escrow).await?,
+        escrowed
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cleared_delay_lets_the_owner_close_after_a_requested_update() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment_alone().await?;
+    let span = tracing::info_span!("a_cleared_delay_lets_the_owner_close_after_a_requested_update");
+    let _enter = span.enter();
+
+    let (owner, order, update, _) = requested_update(deployment).await?;
+    deployment
+        .with_request_change_delay(0, async {
+            assert_eq!(
+                owner.order(&order).await?.header.pending_change,
+                u8::from(PendingChange::Update)
+            );
+            owner.close_order(&order)?.build().await?.send().await?;
+            Ok(())
+        })
+        .await?;
+    assert!(owner
+        .order_with_config(&order, Default::default())
+        .await?
+        .into_value()
+        .is_none());
+    deployment
+        .close_order_update(&owner, &owner.payer(), &order, &update)
+        .send()
+        .await?;
 
     Ok(())
 }

@@ -2273,6 +2273,9 @@ pub mod gmsol_store {
     ///     delay is not zero. With a cancel requested,
     ///     [`Store::request_change_completion_delay`](crate::states::Store::request_change_completion_delay)
     ///     must have passed since it took effect.
+    ///     While the delay is nonzero, closing returns [`CoreError::RequestChangePending`]
+    ///     if an update is pending or the cancel's completion delay has not elapsed.
+    ///     With no change requested, it returns [`CoreError::RequestChangeDelayed`].
     /// - The feature must be enabled for closing the given kind of `order`, unless the owner
     ///   completes a cancel requested with
     ///   [`request_cancel_order`](crate::gmsol_store::request_cancel_order).
