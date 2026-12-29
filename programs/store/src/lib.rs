@@ -2428,16 +2428,29 @@ pub mod gmsol_store {
     /// # Accounts
     /// *[See the documentation for the accounts.](RequestCancelOrder)*
     ///
+    /// # Arguments
+    /// - `order_id`: The market-scoped id of the order the owner signed the cancel for.
+    ///
+    /// # Note
+    /// Pass the market and id from the order shown to the owner for approval.
+    /// If either has changed, show the current order and ask the owner to sign a
+    /// new request. Applying an update changes the id. A new order at the same
+    /// address can have the same id in a different market. Other fields can
+    /// change without changing the market or id.
+    ///
     /// # Errors
     /// - The [`owner`](RequestCancelOrder::owner) must be a signer and the owner of the `order`.
     /// - The [`store`](RequestCancelOrder::store) must be initialized.
+    /// - The [`market`](RequestCancelOrder::market) must belong to the `store`.
     /// - The [`order`](RequestCancelOrder::order) must belong to the `store`, be a pending
     ///   limit-type order and have no cancel or update pending.
+    /// - The order's market must match `market` (`MarketMismatched`).
+    /// - The order's current id must match `order_id` (`OrderIdMismatched`).
     /// - The cancel feature must be enabled for the order.
     /// - The store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) must
     ///   not be zero.
-    pub fn request_cancel_order(ctx: Context<RequestCancelOrder>) -> Result<()> {
-        RequestCancelOrder::invoke(ctx)
+    pub fn request_cancel_order(ctx: Context<RequestCancelOrder>, order_id: u64) -> Result<()> {
+        RequestCancelOrder::invoke(ctx, order_id)
     }
 
     /// Request an update of a pending limit-type order by the owner.
@@ -4918,6 +4931,9 @@ pub enum CoreError {
     /// which `prepare_position` restores.
     #[msg("the position cut rent must be restored with `prepare_position` first")]
     PositionCutRentReleased,
+    /// The order's id is not the one the owner signed for.
+    #[msg("order id mismatched")]
+    OrderIdMismatched,
     // NOTE: New variants must be appended here to keep existing error codes stable.
 }
 
