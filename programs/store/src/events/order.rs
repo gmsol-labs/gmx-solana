@@ -435,6 +435,11 @@ pub struct OrderUpdateRequested {
     pub requested_at: i64,
     /// The time the update takes effect.
     pub effective_at: i64,
+    /// The slot in which the update was requested.
+    pub requested_at_slot: u64,
+    /// The execution lamports deposited with the request, excluding account rent.
+    /// This caps the keeper's payout when the update is applied.
+    pub max_execution_lamports: u64,
 }
 
 impl InitSpace for OrderUpdateRequested {

@@ -181,6 +181,8 @@ impl RequestUpdateOrder<'_> {
                 params: *params,
                 requested_at: clock.unix_timestamp,
                 effective_at,
+                requested_at_slot: clock.slot,
+                max_execution_lamports,
             },
         )?;
         Ok(())

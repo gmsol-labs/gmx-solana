@@ -32800,6 +32800,21 @@
               "The time the update takes effect."
             ],
             "type": "i64"
+          },
+          {
+            "name": "requested_at_slot",
+            "docs": [
+              "The slot in which the update was requested."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "max_execution_lamports",
+            "docs": [
+              "The execution lamports deposited with the request, excluding account rent.",
+              "This caps the keeper's payout when the update is applied."
+            ],
+            "type": "u64"
           }
         ]
       }
