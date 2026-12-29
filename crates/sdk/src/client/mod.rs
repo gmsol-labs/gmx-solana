@@ -7,6 +7,9 @@ pub mod accounts;
 /// Utilities for transaction history.
 pub mod transaction_history;
 
+/// Delayed order changes and update-account lookup.
+pub mod order_change;
+
 /// Definition of [`TokenMap`].
 pub mod token_map;
 

@@ -45,14 +45,8 @@ async fn requesting_an_update_keeps_the_order_as_it_was() -> eyre::Result<()> {
     let before = owner.order(&order).await?;
     let new_trigger_price = deployment.collateral_unit_price(UPDATED_LIMIT_TRIGGER_PRICE_USD);
 
-    deployment
-        .request_update_order(
-            &owner,
-            &market_token,
-            &order,
-            trigger_update(new_trigger_price),
-        )
-        .await?
+    let signature = owner
+        .request_update_order(&order, &before, trigger_update(new_trigger_price))
         .send()
         .await?;
 
@@ -70,6 +64,15 @@ async fn requesting_an_update_keeps_the_order_as_it_was() -> eyre::Result<()> {
     let update_address =
         deployment.order_update_address(&order, &before.header.market, before.header.id);
     assert_eq!(requested.order_update, update_address);
+    let receipt = owner
+        .order_change_receipt(
+            &signature,
+            &order,
+            &before,
+            gmsol_sdk::client::order_change::OrderChangeRequest::Update(update_address),
+        )
+        .await?;
+    assert_eq!(receipt.effective_at, requested.effective_at);
     let update = deployment
         .order_update(&owner, &update_address)
         .await?
@@ -200,15 +203,15 @@ async fn keeper_applies_from_the_effective_time_and_others_after_the_completion_
         .await?;
     let requested = deployment.last_update_requested(&owner, &order).await?;
 
-    let err = deployment
-        .apply_order_update(&keeper, &order, EXECUTION_FEE_LAMPORTS)
+    let err = keeper
+        .apply_order_update(&requested.order_update, EXECUTION_FEE_LAMPORTS)
         .await?
         .send()
         .await
         .expect_err("the update must not apply before it takes effect");
     assert_core_error(err, CoreError::RequestChangePending);
-    let err = deployment
-        .apply_order_update(&anyone, &order, EXECUTION_FEE_LAMPORTS)
+    let err = anyone
+        .apply_order_update(&requested.order_update, EXECUTION_FEE_LAMPORTS)
         .await?
         .send()
         .await
@@ -216,8 +219,8 @@ async fn keeper_applies_from_the_effective_time_and_others_after_the_completion_
     assert_core_error(err, CoreError::PermissionDenied);
 
     wait_for_clock(&keeper, requested.effective_at + APPLY_MARGIN_SECS).await?;
-    deployment
-        .apply_order_update(&keeper, &order, EXECUTION_FEE_LAMPORTS)
+    keeper
+        .apply_order_update(&requested.order_update, EXECUTION_FEE_LAMPORTS)
         .await?
         .send()
         .await?;
@@ -635,10 +638,12 @@ async fn leftover_update_after_execution_is_closable_by_anyone() -> eyre::Result
     let update_lamports = anyone.rpc().get_balance(&update).await?;
     let owner_lamports = anyone.rpc().get_balance(&owner.payer()).await?;
 
-    deployment
-        .close_order_update(&anyone, &owner.payer(), &order, &update)
-        .send()
-        .await?;
+    let updates = anyone
+        .order_updates(&deployment.store, Some(&owner.payer()))
+        .await?
+        .into_value();
+    assert!(updates[&update].closable);
+    anyone.close_order_update(&update).await?.send().await?;
     assert!(deployment.order_update(&owner, &update).await?.is_none());
     let closed = deployment.last_update_closed(&anyone, &order).await?;
     assert_eq!(closed.order, order);
@@ -667,11 +672,8 @@ async fn leftover_update_after_the_order_is_closed_is_closable() -> eyre::Result
         .into_value()
         .is_none());
 
-    deployment
-        .close_order_update(&keeper, &owner.payer(), &order, &update)
-        .send()
-        .await?;
-    assert!(deployment.order_update(&owner, &update).await?.is_none());
+    keeper.close_order_update(&update).await?.send().await?;
+    assert!(owner.order_update(&update).await?.is_none());
     assert_eq!(
         deployment
             .last_update_closed(&keeper, &order)

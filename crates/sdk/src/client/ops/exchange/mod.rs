@@ -35,10 +35,15 @@ use glv_withdrawal::{
     CloseGlvWithdrawalBuilder, CreateGlvWithdrawalBuilder, ExecuteGlvWithdrawalBuilder,
 };
 use gmsol_programs::gmsol_store::{
+    accounts::Order,
     client::{accounts, args},
     types::UpdateOrderParams,
+    ID,
 };
-use gmsol_solana_utils::{transaction_builder::TransactionBuilder, IntoAtomicGroup};
+use gmsol_solana_utils::{
+    program_trait::fix_optional_account_metas, transaction_builder::TransactionBuilder,
+    IntoAtomicGroup,
+};
 use gmsol_utils::{
     order::{OrderKind, PositionCutKind},
     pubkey::optional_address,
@@ -350,6 +355,30 @@ pub trait ExchangeOps<C> {
     /// Close an order.
     fn close_order(&self, order: &Pubkey) -> crate::Result<CloseOrderBuilder<C>>;
 
+    /// Request cancellation of the order identified by the captured market and ID.
+    fn request_cancel_order(&self, address: &Pubkey, order: &Order) -> TransactionBuilder<'_, C>;
+
+    /// Request a delayed update using the captured order to derive the update account.
+    fn request_update_order(
+        &self,
+        address: &Pubkey,
+        order: &Order,
+        params: UpdateOrderParams,
+    ) -> TransactionBuilder<'_, C>;
+
+    /// Apply the requested update. The Store caps a keeper's fee claim at the deposit.
+    fn apply_order_update(
+        &self,
+        address: &Pubkey,
+        execution_fee: u64,
+    ) -> impl Future<Output = crate::Result<TransactionBuilder<'_, C>>>;
+
+    /// Close an obsolete update and return the balance to its original owner.
+    fn close_order_update(
+        &self,
+        address: &Pubkey,
+    ) -> impl Future<Output = crate::Result<TransactionBuilder<'_, C>>>;
+
     /// Cancel order if the position does not exist.
     fn cancel_order_if_no_position(
         &self,
@@ -601,6 +630,112 @@ impl<C: Deref<Target = impl Signer> + Clone> ExchangeOps<C> for Client<C> {
 
     fn close_order(&self, order: &Pubkey) -> crate::Result<CloseOrderBuilder<C>> {
         Ok(CloseOrderBuilder::new(self, order))
+    }
+
+    fn request_cancel_order(&self, address: &Pubkey, order: &Order) -> TransactionBuilder<'_, C> {
+        self.store_transaction()
+            .anchor_args(args::RequestCancelOrder {
+                order_id: order.header.id,
+            })
+            .anchor_accounts(accounts::RequestCancelOrder {
+                owner: self.payer(),
+                store: order.header.store,
+                market: order.header.market,
+                order: *address,
+                event_authority: self.store_event_authority(),
+                program: *self.store_program_id(),
+            })
+    }
+
+    fn request_update_order(
+        &self,
+        address: &Pubkey,
+        order: &Order,
+        params: UpdateOrderParams,
+    ) -> TransactionBuilder<'_, C> {
+        self.store_transaction()
+            .anchor_args(args::RequestUpdateOrder { params })
+            .anchor_accounts(accounts::RequestUpdateOrder {
+                owner: self.payer(),
+                store: order.header.store,
+                market: order.header.market,
+                order: *address,
+                order_update: self.find_order_update_address(
+                    address,
+                    &order.header.market,
+                    order.header.id,
+                ),
+                system_program: solana_sdk::system_program::ID,
+                event_authority: self.store_event_authority(),
+                program: *self.store_program_id(),
+            })
+    }
+
+    async fn apply_order_update(
+        &self,
+        address: &Pubkey,
+        execution_fee: u64,
+    ) -> crate::Result<TransactionBuilder<'_, C>> {
+        let update = self
+            .order_update(address)
+            .await?
+            .ok_or(crate::Error::NotFound)?;
+        let order = self.order(&update.order).await?;
+        if order.header.id != update.order_id
+            || order.header.market != update.market
+            || order.header.store != update.store
+            || order.header.owner != update.owner
+        {
+            return Err(crate::Error::custom("order update is obsolete"));
+        }
+        let callback = Callback::from_header(&order.header)?;
+        let CallbackParams {
+            callback_authority,
+            callback_program,
+            callback_shared_data_account,
+            callback_partitioned_data_account,
+            ..
+        } = self.get_callback_params(callback.as_ref());
+        Ok(self
+            .store_transaction()
+            .anchor_args(args::ApplyOrderUpdate { execution_fee })
+            .accounts(fix_optional_account_metas(
+                accounts::ApplyOrderUpdate {
+                    authority: self.payer(),
+                    store: update.store,
+                    owner: update.owner,
+                    order: update.order,
+                    order_update: *address,
+                    callback_authority,
+                    callback_program,
+                    callback_shared_data_account,
+                    callback_partitioned_data_account,
+                    event_authority: self.store_event_authority(),
+                    program: *self.store_program_id(),
+                },
+                &ID,
+                self.store_program_id(),
+            )))
+    }
+
+    async fn close_order_update(
+        &self,
+        address: &Pubkey,
+    ) -> crate::Result<TransactionBuilder<'_, C>> {
+        let update = self
+            .order_update(address)
+            .await?
+            .ok_or(crate::Error::NotFound)?;
+        Ok(self
+            .store_transaction()
+            .anchor_args(args::CloseOrderUpdate {})
+            .anchor_accounts(accounts::CloseOrderUpdate {
+                owner: update.owner,
+                order: update.order,
+                order_update: *address,
+                event_authority: self.store_event_authority(),
+                program: *self.store_program_id(),
+            }))
     }
 
     async fn cancel_order_if_no_position(

@@ -273,6 +273,24 @@ pub fn find_order_address(
     )
 }
 
+/// Find the PDA for an update requested for this order, market and current order ID.
+pub fn find_order_update_address(
+    order: &Pubkey,
+    market: &Pubkey,
+    order_id: u64,
+    store_program_id: &Pubkey,
+) -> (Pubkey, u8) {
+    Pubkey::find_program_address(
+        &[
+            b"order_update",
+            order.as_ref(),
+            market.as_ref(),
+            &order_id.to_le_bytes(),
+        ],
+        store_program_id,
+    )
+}
+
 /// Find PDA for position.
 pub fn find_position_address(
     store: &Pubkey,

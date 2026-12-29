@@ -227,6 +227,27 @@ Use the following command to verify the CLI is installed properly:
 gmsol -V
 ```
 
+#### Delayed order changes
+
+When the Store enables a request change delay, use `gmsol exchange request-cancel-order <ORDER>`
+to schedule a limit-order cancel. Run `gmsol exchange close-order <ORDER>` after the effective time
+plus the Store's completion window. For a delayed edit, use `request-update-order` or
+`request-update-swap` with the corresponding direct command's order update options.
+The confirmed request prints its effective time and, for an update, its update account address.
+
+Use `gmsol exchange apply-order-update <ORDER_UPDATE>` to apply the edit. A keeper can apply at the
+effective time. Other signers can apply after the completion window. A keeper may opt in to a fee
+with `--execution-fee-lamports`, capped at the deposit. The remainder returns to the owner.
+If keeper execution reports `OrderUpdateNotApplied`, apply the update and rebuild the execution
+against the updated order.
+
+Use `gmsol exchange list-order-updates` to discover obsolete updates and
+`gmsol exchange close-order-update <ORDER_UPDATE>` to return their rent and deposit to the owner.
+At zero delay, use `close-order`, `update-order`, and `update-swap` directly.
+
+Rust callers can use the delayed methods on `ExchangeOps` and the lookup and receipt helpers on
+`Client`. Build the request using the order snapshot shown to the signer.
+
 ### Troubleshooting
 
 #### 1. Failed to start `test-validator` on MacOS
