@@ -22,6 +22,9 @@ pub trait ConfigOps<C> {
     ) -> TransactionBuilder<C>;
 
     /// Insert a global amount.
+    ///
+    /// The Store requires `request_expiration` to cover a nonzero
+    /// `request_change_delay`, both in seconds.
     fn insert_global_amount(
         &self,
         store: &Pubkey,
@@ -45,7 +48,7 @@ pub trait ConfigOps<C> {
         address: &Pubkey,
     ) -> TransactionBuilder<C>;
 
-    /// Insert a global amount by key.
+    /// Insert a global amount by key. See [`Self::insert_global_amount`].
     fn insert_global_amount_by_key(
         &self,
         store: &Pubkey,

@@ -7,11 +7,12 @@ use gmsol_sdk::{
     Client,
 };
 use gmsol_solana_utils::signer::SignerRef;
-use gmsol_store::{constants::MAX_REQUEST_CHANGE_DELAY, CoreError};
+use gmsol_store::CoreError;
 use gmsol_utils::{action::ActionState, config::AmountKey};
+use solana_sdk::pubkey::Pubkey;
 
 use super::{
-    assert_core_error, request_change_deployment,
+    assert_core_error, request_change_deployment, request_change_deployment_alone,
     setup::{CurrentOrderTimestamp, Deployment},
     wait_for_clock, COLLATERAL_AMOUNT, SIZE_USD, TEST_ORACLE_MAX_AGE, TEST_REQUEST_CHANGE_DELAY,
     TEST_REQUEST_EXPIRATION,
@@ -252,28 +253,189 @@ async fn keeper_closes_cancelled_requests_immediately() -> eyre::Result<()> {
 }
 
 #[tokio::test]
-async fn insert_amount_refuses_a_delay_above_one_hour() -> eyre::Result<()> {
-    let (deployment, _guard) = request_change_deployment().await?;
-    let span = tracing::info_span!("insert_amount_refuses_a_delay_above_one_hour");
-    let _enter = span.enter();
+async fn expiration_must_cover_the_current_delay() -> eyre::Result<()> {
+    use AmountKey::{RequestChangeDelay, RequestExpiration};
 
+    let (deployment, _guard) = request_change_deployment_alone().await?;
     let store = &deployment.store;
     let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
 
+    let delay = TEST_REQUEST_CHANGE_DELAY;
+    let lower_delay = delay - 1;
+    let higher_expiration = delay + 1;
+    let starting_amounts = (delay, TEST_REQUEST_EXPIRATION);
+    deployment
+        .with_request_amounts_restored(false, async {
+            assert_request_amounts(&keeper, store, starting_amounts).await?;
+            refuse_amount(&keeper, store, RequestExpiration, 0, starting_amounts).await?;
+            refuse_amount(
+                &keeper,
+                store,
+                RequestExpiration,
+                lower_delay,
+                starting_amounts,
+            )
+            .await?;
+            set_amount(&keeper, store, RequestExpiration, delay, (delay, delay)).await?;
+            set_amount(
+                &keeper,
+                store,
+                RequestExpiration,
+                higher_expiration,
+                (delay, higher_expiration),
+            )
+            .await?;
+            set_amount(
+                &keeper,
+                store,
+                RequestChangeDelay,
+                lower_delay,
+                (lower_delay, higher_expiration),
+            )
+            .await?;
+            set_amount(
+                &keeper,
+                store,
+                RequestExpiration,
+                lower_delay,
+                (lower_delay, lower_delay),
+            )
+            .await?;
+            refuse_amount(
+                &keeper,
+                store,
+                RequestExpiration,
+                lower_delay - 1,
+                (lower_delay, lower_delay),
+            )
+            .await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn enabling_or_raising_delay_requires_sufficient_expiration() -> eyre::Result<()> {
+    use AmountKey::{RequestChangeDelay, RequestExpiration};
+
+    let (deployment, _guard) = request_change_deployment_alone().await?;
+    let store = &deployment.store;
+    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
+
+    deployment
+        .with_request_amounts_restored(false, async {
+            set_amount(
+                &keeper,
+                store,
+                RequestChangeDelay,
+                0,
+                (0, TEST_REQUEST_EXPIRATION),
+            )
+            .await?;
+            set_amount(&keeper, store, RequestExpiration, 0, (0, 0)).await?;
+            refuse_amount(&keeper, store, RequestChangeDelay, 1, (0, 0)).await?;
+            set_amount(&keeper, store, RequestExpiration, 1, (0, 1)).await?;
+            set_amount(&keeper, store, RequestChangeDelay, 1, (1, 1)).await?;
+            set_amount(&keeper, store, RequestChangeDelay, 0, (0, 1)).await?;
+            set_amount(&keeper, store, RequestExpiration, 14, (0, 14)).await?;
+            refuse_amount(&keeper, store, RequestChangeDelay, 15, (0, 14)).await?;
+            set_amount(&keeper, store, RequestChangeDelay, 14, (14, 14)).await?;
+            refuse_amount(&keeper, store, RequestChangeDelay, 15, (14, 14)).await?;
+            set_amount(&keeper, store, RequestChangeDelay, 0, (0, 14)).await?;
+            set_amount(&keeper, store, RequestExpiration, 0, (0, 0)).await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn sufficient_expiration_does_not_raise_the_one_hour_delay_cap() -> eyre::Result<()> {
+    use AmountKey::{RequestChangeDelay, RequestExpiration};
+
+    let (deployment, _guard) = request_change_deployment_alone().await?;
+    let store = &deployment.store;
+    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
+
+    deployment
+        .with_request_amounts_restored(false, async {
+            set_amount(
+                &keeper,
+                store,
+                RequestExpiration,
+                3_601,
+                (TEST_REQUEST_CHANGE_DELAY, 3_601),
+            )
+            .await?;
+            set_amount(&keeper, store, RequestChangeDelay, 3_599, (3_599, 3_601)).await?;
+            set_amount(&keeper, store, RequestChangeDelay, 3_600, (3_600, 3_601)).await?;
+            refuse_amount(&keeper, store, RequestChangeDelay, 3_601, (3_600, 3_601)).await
+        })
+        .await
+}
+
+#[tokio::test]
+async fn unrelated_amount_write_leaves_request_amounts_unchanged() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment_alone().await?;
+    let store = &deployment.store;
+    let keeper = deployment.user_client(Deployment::DEFAULT_KEEPER)?;
+
+    deployment
+        .with_request_amounts_restored(true, async {
+            let before = keeper.store(store).await?.amount;
+            let recent_time_window = 1;
+            assert_ne!(before.recent_time_window, recent_time_window);
+            keeper
+                .insert_global_amount_by_key(
+                    store,
+                    AmountKey::RecentTimeWindow,
+                    &recent_time_window,
+                )
+                .send()
+                .await?;
+            let after = keeper.store(store).await?.amount;
+            assert_eq!(after.recent_time_window, recent_time_window);
+            assert_eq!(after.request_change_delay, before.request_change_delay);
+            assert_eq!(after.request_expiration, before.request_expiration);
+            Ok(())
+        })
+        .await
+}
+
+async fn set_amount(
+    keeper: &Client<SignerRef>,
+    store: &Pubkey,
+    key: AmountKey,
+    amount: u64,
+    expected: (u64, u64),
+) -> eyre::Result<()> {
+    keeper
+        .insert_global_amount_by_key(store, key, &amount)
+        .send()
+        .await?;
+    assert_request_amounts(keeper, store, expected).await
+}
+
+async fn refuse_amount(
+    keeper: &Client<SignerRef>,
+    store: &Pubkey,
+    key: AmountKey,
+    amount: u64,
+    expected: (u64, u64),
+) -> eyre::Result<()> {
     let err = keeper
-        .insert_global_amount_by_key(
-            store,
-            AmountKey::RequestChangeDelay,
-            &(MAX_REQUEST_CHANGE_DELAY + 1),
-        )
+        .insert_global_amount_by_key(store, key, &amount)
         .send()
         .await
-        .expect_err("a delay above one hour must be refused");
+        .expect_err("the invalid request amount must be refused");
     assert_core_error(err, CoreError::InvalidArgument);
-    assert_eq!(
-        keeper.store(store).await?.amount.request_change_delay,
-        TEST_REQUEST_CHANGE_DELAY
-    );
+    assert_request_amounts(keeper, store, expected).await
+}
 
+async fn assert_request_amounts(
+    keeper: &Client<SignerRef>,
+    store: &Pubkey,
+    (delay, expiration): (u64, u64),
+) -> eyre::Result<()> {
+    let stored = keeper.store(store).await?.amount;
+    assert_eq!(stored.request_change_delay, delay);
+    assert_eq!(stored.request_expiration, expiration);
     Ok(())
 }

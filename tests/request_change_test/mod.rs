@@ -637,21 +637,81 @@ impl Deployment {
     where
         Fut: Future<Output = eyre::Result<T>>,
     {
-        self.insert_store_amounts(&[(AmountKey::RequestChangeDelay, delay)])
-            .await?;
+        self.with_request_amounts_restored(false, async {
+            self.insert_store_amounts(&[(AmountKey::RequestChangeDelay, delay)])
+                .await?;
+            fut.await
+        })
+        .await
+    }
+
+    /// Restore the request amounts and, if requested, the recent time window
+    /// before the caller releases the guard from [`request_change_deployment_alone`].
+    pub(crate) async fn with_request_amounts_restored<Fut, T>(
+        &self,
+        restore_recent_time_window: bool,
+        fut: Fut,
+    ) -> eyre::Result<T>
+    where
+        Fut: Future<Output = eyre::Result<T>>,
+    {
+        let keeper = self.user_client(Self::DEFAULT_KEEPER)?;
+        let starting_amounts = keeper.store(&self.store).await?.amount;
 
         let result = AssertUnwindSafe(fut).catch_unwind().await;
 
-        let restored = self
-            .insert_store_amounts(&[(AmountKey::RequestChangeDelay, TEST_REQUEST_CHANGE_DELAY)])
-            .await;
+        let disable_delay =
+            keeper.insert_global_amount_by_key(&self.store, AmountKey::RequestChangeDelay, &0);
+        let restore_expiration = keeper.insert_global_amount_by_key(
+            &self.store,
+            AmountKey::RequestExpiration,
+            &starting_amounts.request_expiration,
+        );
+        let restore_delay = keeper.insert_global_amount_by_key(
+            &self.store,
+            AmountKey::RequestChangeDelay,
+            &starting_amounts.request_change_delay,
+        );
+        let mut restore = disable_delay.merge(restore_expiration).merge(restore_delay);
+        if restore_recent_time_window {
+            restore = restore.merge(keeper.insert_global_amount_by_key(
+                &self.store,
+                AmountKey::RecentTimeWindow,
+                &starting_amounts.recent_time_window,
+            ));
+        }
+        let cleanup: eyre::Result<()> = async {
+            restore.send().await?;
+            let restored = keeper.store(&self.store).await?.amount;
+            let actual = (
+                restored.request_change_delay,
+                restored.request_expiration,
+                restore_recent_time_window.then_some(restored.recent_time_window),
+            );
+            let expected = (
+                starting_amounts.request_change_delay,
+                starting_amounts.request_expiration,
+                restore_recent_time_window.then_some(starting_amounts.recent_time_window),
+            );
+            eyre::ensure!(
+                actual == expected,
+                "restored (delay, expiration, recent time window) {actual:?}, expected {expected:?}"
+            );
+            Ok(())
+        }
+        .await;
 
-        let value = match result {
-            Ok(result) => result?,
+        if let Err(error) = cleanup {
+            if matches!(&result, Ok(Ok(_))) {
+                return Err(error.wrap_err("failed to restore Store amounts"));
+            }
+            eprintln!("Failed to restore Store amounts after the test failed: {error:#}");
+        }
+
+        match result {
+            Ok(result) => result,
             Err(panic) => resume_unwind(panic),
-        };
-        restored?;
-        Ok(value)
+        }
     }
 
     async fn insert_store_amounts(&self, amounts: &[(AmountKey, u64)]) -> eyre::Result<()> {
