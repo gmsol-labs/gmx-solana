@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - programs(store): Added `request_cancel_order`, `request_update_order`, `apply_order_update` and `close_order_update`, and the `OrderUpdate` account. They emit `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed`.
 - programs(store): Added `ActionHeader::pending_change` and `ActionHeader::pending_effective_at`, and `PositionState::invalidated_increase_order_id`, `PositionState::invalidated_decrease_order_id` and `PositionState::flags`, taken from reserved space, so account layouts and sizes are unchanged.
 - programs(store): `cancel_order_if_no_position` also cancels an order its position invalidated, and the order's owner may send it.
-- programs(store): Added `Order::fee_discount_rank`, taken from reserved space. An increase or decrease order records the owner's GT rank when it is created or its update is requested, and while `RequestChangeDelay` is not zero its order fee discount uses that rank. `request_update_order` takes the owner's User Account.
+- programs(store): Added `Order::fee_discount_rank`, taken from reserved space. While `RequestChangeDelay` is not zero, the order fee discount of the owner's increase and decrease orders uses the GT rank recorded when the order was created or its last applied update was requested.
 - programs(utils): Added `action::PendingChange`, `order::OrderUpdateFlag` and `order::PositionFlag`.
 - sdk(decode): Added the `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed` CPI events and the `OrderUpdate` account.
 
