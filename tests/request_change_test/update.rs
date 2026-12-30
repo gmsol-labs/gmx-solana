@@ -3,17 +3,20 @@
 
 use gmsol_programs::{anchor_lang::error::ErrorCode, gmsol_store::types::UpdateOrderParams};
 use gmsol_sdk::{client::ops::ExchangeOps, constants::MARKET_USD_UNIT};
+use gmsol_solana_utils::transaction_builder::default_before_sign;
 use gmsol_store::CoreError;
 use gmsol_utils::{
     action::{ActionState, PendingChange},
     config::ActionDisabledFlag,
 };
+use solana_client::rpc_config::RpcSendTransactionConfig;
+use solana_sdk::{account::from_account, clock::Clock, sysvar};
 
 use super::{
     assert_core_error, assert_execution_error, request_change_deployment,
     request_change_deployment_alone, setup::Deployment, transaction_fee, wait_for_clock,
-    COLLATERAL_AMOUNT, COLLATERAL_TOKEN, EXECUTION_FEE_LAMPORTS, PRICE_AFTER_CREATION_SECS,
-    SIZE_USD, TEST_ORACLE_MAX_AGE, TEST_REQUEST_CHANGE_DELAY,
+    CLOCK_POLL_INTERVAL, COLLATERAL_AMOUNT, COLLATERAL_TOKEN, EXECUTION_FEE_LAMPORTS,
+    PRICE_AFTER_CREATION_SECS, SIZE_USD, TEST_ORACLE_MAX_AGE, TEST_REQUEST_CHANGE_DELAY,
 };
 
 /// How far past a change's effective time an execution meant to land after it
@@ -559,6 +562,10 @@ async fn others_apply_unpaid() -> eyre::Result<()> {
 #[tokio::test]
 async fn owner_close_reports_a_pending_update_under_a_delay() -> eyre::Result<()> {
     const REQUEST_CHANGE_PENDING_CODE: u32 = 6139;
+    assert_eq!(
+        u32::from(CoreError::RequestChangePending),
+        REQUEST_CHANGE_PENDING_CODE
+    );
 
     let (deployment, _guard) = request_change_deployment().await?;
     let span = tracing::info_span!("owner_close_reports_a_pending_update_under_a_delay");
@@ -571,7 +578,10 @@ async fn owner_close_reports_a_pending_update_under_a_delay() -> eyre::Result<()
         .initial_collateral
         .token_and_account()
         .expect("the collateral escrow must exist");
-    let escrowed = deployment.get_token_account_amount(&escrow).await?;
+    assert_eq!(
+        deployment.get_token_account_amount(&escrow).await?,
+        Some(COLLATERAL_AMOUNT)
+    );
 
     let err = owner
         .close_order(&order)?
@@ -580,10 +590,7 @@ async fn owner_close_reports_a_pending_update_under_a_delay() -> eyre::Result<()
         .send()
         .await
         .expect_err("the order still has a requested update");
-    assert_eq!(
-        gmsol_sdk::Error::from(err).anchor_error_code(),
-        Some(REQUEST_CHANGE_PENDING_CODE)
-    );
+    assert_core_error(err, CoreError::RequestChangePending);
     let now = Deployment::clock_timestamp(&owner).await?;
     assert!(
         now < requested.effective_at,
@@ -595,18 +602,41 @@ async fn owner_close_reports_a_pending_update_under_a_delay() -> eyre::Result<()
         .effective_at
         .saturating_add_unsigned(TEST_ORACLE_MAX_AGE)
         .saturating_add(LANDING_MARGIN_SECS);
-    wait_for_clock(&owner, after_completion).await?;
+    // Use the same bank commitment for the clock read and close preflight.
+    let commitment = owner.commitment();
+    let rpc = owner.rpc();
+    let min_context_slot = loop {
+        let response = rpc
+            .get_account_with_commitment(&sysvar::clock::id(), commitment)
+            .await?;
+        let clock: Clock = response
+            .value
+            .as_ref()
+            .and_then(from_account)
+            .ok_or_else(|| eyre::eyre!("validator clock account missing or invalid"))?;
+        if clock.unix_timestamp >= after_completion {
+            break response.context.slot;
+        }
+        tokio::time::sleep(CLOCK_POLL_INTERVAL).await;
+    };
     let err = owner
         .close_order(&order)?
         .build()
         .await?
-        .send()
+        .send_with_options(
+            false,
+            None,
+            None,
+            RpcSendTransactionConfig {
+                preflight_commitment: Some(commitment.commitment),
+                min_context_slot: Some(min_context_slot),
+                ..Default::default()
+            },
+            default_before_sign,
+        )
         .await
         .expect_err("the effective update is still unapplied");
-    assert_eq!(
-        gmsol_sdk::Error::from(err).anchor_error_code(),
-        Some(REQUEST_CHANGE_PENDING_CODE)
-    );
+    assert_core_error(err, CoreError::RequestChangePending);
 
     let after = owner.order(&order).await?;
     assert_eq!(after.header.pending_change, u8::from(PendingChange::Update));
@@ -614,7 +644,7 @@ async fn owner_close_reports_a_pending_update_under_a_delay() -> eyre::Result<()
     assert!(deployment.order_update(&owner, &update).await?.is_some());
     assert_eq!(
         deployment.get_token_account_amount(&escrow).await?,
-        escrowed
+        Some(COLLATERAL_AMOUNT)
     );
 
     Ok(())
