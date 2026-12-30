@@ -2401,14 +2401,14 @@ pub mod gmsol_store {
     /// [`close_order_update`](crate::gmsol_store::close_order_update), which returns
     /// that balance to the owner.
     ///
-    /// With a nonzero delay, the owner can use
+    /// While the delay is not zero, the owner can use
     /// [`request_update_order`](crate::gmsol_store::request_update_order) only when
     /// the order has no pending cancel or update.
     ///
     /// # Errors
     /// - The [`owner`](UpdateOrderV2::owner) must be a signer and the owner of the `order`.
     /// - The [`store`](UpdateOrderV2::store) must be initialized.
-    /// - The [`market`](UpdateOrderV2::market) must be initialized, enabled and owned by the `store`.
+    /// - The [`market`](UpdateOrderV2::market) must be initialized and belong to the `store`.
     /// - The [`order`](UpdateOrderV2::order) must be:
     ///   - Initialized and owned by both the `store` and the `owner`
     ///   - Associated with the provided `market`
