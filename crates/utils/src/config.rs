@@ -122,6 +122,7 @@ pub enum AmountKey {
     /// Recent time window (seconds).
     RecentTimeWindow,
     /// Request expiration (seconds).
+    /// When setting `RequestExpiration`, use at least the current `RequestChangeDelay`.
     RequestExpiration,
     /// Oracle max age (seconds).
     OracleMaxAge,
@@ -147,6 +148,7 @@ pub enum AmountKey {
     /// liquidation or auto-deleveraging also pays the position cut rent out
     /// and invalidates its increase orders until the cut rent is restored. `0`
     /// turns these rules off, also for changes already requested.
+    /// When setting `RequestChangeDelay`, use at most the current `RequestExpiration`.
     RequestChangeDelay,
 }
 

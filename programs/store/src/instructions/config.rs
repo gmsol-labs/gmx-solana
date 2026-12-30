@@ -46,7 +46,22 @@ pub(crate) fn unchecked_insert_amount(
             CoreError::InvalidArgument
         );
     }
-    *ctx.accounts.store.load_mut()?.get_amount_mut(key)? = amount;
+    let mut store = ctx.accounts.store.load_mut()?;
+    match parsed_key {
+        AmountKey::RequestExpiration => {
+            validate_request_amounts(store.request_change_delay(), amount)?;
+        }
+        AmountKey::RequestChangeDelay => {
+            validate_request_amounts(amount, store.amount.request_expiration)?;
+        }
+        _ => {}
+    }
+    *store.get_amount_mut(key)? = amount;
+    Ok(())
+}
+
+fn validate_request_amounts(delay: Amount, expiration: Amount) -> Result<()> {
+    require_gte!(expiration, delay, CoreError::InvalidArgument);
     Ok(())
 }
 
