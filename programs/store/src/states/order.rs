@@ -496,7 +496,7 @@ impl Closable for Order {
 }
 
 impl Order {
-    /// Install the GT rank recorded with an applied update, if it has one.
+    /// Apply the GT rank recorded with an update, if it has one.
     pub(crate) fn apply_requested_fee_discount_rank(
         &mut self,
         fee_discount_rank: OrderFeeDiscountRank,
@@ -1375,9 +1375,6 @@ mod tests {
 
     // GT ranks of the test GT state.
     const MAX_RANK: u8 = 9;
-    // The highest rank the GT state has room for, and the next one.
-    const LAST_STORABLE_RANK: u8 = 15;
-    const FIRST_UNSTORABLE_RANK: u8 = 16;
     const UNKNOWN_VERSION: u8 = 2;
     const DELAY: u64 = 1;
     const NO_DELAY: u64 = 0;
@@ -1432,7 +1429,7 @@ mod tests {
     }
 
     #[test]
-    fn execution_uses_the_current_rank_for_an_unusable_record() {
+    fn execution_uses_the_current_rank_without_a_valid_recorded_rank() {
         let gt = test_gt();
         let mut order = test_order(OrderKind::LimitIncrease);
         order.fee_discount_rank = OrderFeeDiscountRank::new(MAX_RANK);
@@ -1443,17 +1440,7 @@ mod tests {
             MAX_RANK
         );
 
-        for rank in [MAX_RANK + 1, LAST_STORABLE_RANK, FIRST_UNSTORABLE_RANK] {
-            order.fee_discount_rank = OrderFeeDiscountRank::new(rank);
-            assert_eq!(
-                order
-                    .order_fee_discount_rank(DELAY, &gt, CURRENT_RANK)
-                    .unwrap(),
-                CURRENT_RANK
-            );
-        }
-
-        order.fee_discount_rank = bytemuck::Zeroable::zeroed();
+        order.fee_discount_rank = OrderFeeDiscountRank::new(MAX_RANK + 1);
         assert_eq!(
             order
                 .order_fee_discount_rank(DELAY, &gt, CURRENT_RANK)

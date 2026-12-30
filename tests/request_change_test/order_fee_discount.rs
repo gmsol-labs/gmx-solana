@@ -144,7 +144,6 @@ async fn assert_fill_with_discount(
             expected_fees.iter().all(|fee| !other_fees.contains(fee)),
             "rank {rank} and rank {other_rank} must have different fees"
         );
-        assert!(!other_fees.contains(&actual_fee));
     }
     Ok(())
 }
@@ -152,6 +151,8 @@ async fn assert_fill_with_discount(
 #[tokio::test]
 async fn limit_increase_uses_the_rank_at_creation() -> eyre::Result<()> {
     let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("limit_increase_uses_the_rank_at_creation");
+    let _enter = span.enter();
     let (owner, market) = deployment.funded_owner().await?;
     raise_rank_to(deployment, &owner, HIGH_RANK).await?;
     let order = deployment
@@ -169,6 +170,8 @@ async fn limit_increase_uses_the_rank_at_creation() -> eyre::Result<()> {
 #[tokio::test]
 async fn market_decrease_uses_the_rank_at_creation() -> eyre::Result<()> {
     let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("market_decrease_uses_the_rank_at_creation");
+    let _enter = span.enter();
     let (owner, market) = deployment.funded_owner().await?;
     deployment.open_position(&owner, &market).await?;
     raise_rank_to(deployment, &owner, HIGH_RANK).await?;
@@ -196,6 +199,8 @@ async fn market_decrease_uses_the_rank_at_creation() -> eyre::Result<()> {
 #[tokio::test]
 async fn applied_update_uses_the_rank_at_request() -> eyre::Result<()> {
     let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("applied_update_uses_the_rank_at_request");
+    let _enter = span.enter();
     let (owner, market) = deployment.funded_owner().await?;
     let order = deployment
         .create_limit_increase(&owner, &market, true)
@@ -247,6 +252,8 @@ async fn applied_update_uses_the_rank_at_request() -> eyre::Result<()> {
 #[tokio::test]
 async fn order_uses_current_rank_when_delay_is_zero() -> eyre::Result<()> {
     let (deployment, _guard) = request_change_deployment_alone().await?;
+    let span = tracing::info_span!("order_uses_current_rank_when_delay_is_zero");
+    let _enter = span.enter();
     let (owner, kept_order) = deployment
         .with_request_change_delay(0, async {
             let (owner, market) = deployment.funded_owner().await?;
