@@ -142,16 +142,18 @@ pub enum AmountKey {
     /// and anyone applies an update, once `OracleMaxAge` has passed since
     /// then. While it is not zero, owners also cannot cancel pending market
     /// orders, deposits, withdrawals, shifts, GLV deposits and GLV withdrawals
-    /// before they expire, or close empty position accounts. While it is not
-    /// zero, a full close of a position keeps its account. Unless the closing
-    /// order sets `should_keep_position_account`, a full close also invalidates
-    /// decrease orders whose current ids are at or below the position's
-    /// `invalidated_decrease_order_id`. A liquidation or auto-deleveraging
-    /// that empties the position also pays the position cut rent out and
-    /// invalidates all increase orders until the cut rent is restored.
-    /// After restoration, increase orders whose current ids are at or below
-    /// the position's `invalidated_increase_order_id` remain invalid. `0`
-    /// turns these rules off, also for changes already requested.
+    /// before they expire, or close empty position accounts. While the delay
+    /// is not zero, a full close keeps the position account. Unless the closing
+    /// order sets `should_keep_position_account`, a full close records the market's last
+    /// order id in `invalidated_decrease_order_id`. Decrease orders whose
+    /// current ids are at or below it cannot execute. A liquidation or
+    /// auto-deleveraging that empties the position also pays the position cut
+    /// rent out and invalidates all increase orders until the cut rent is
+    /// restored. Once it is restored, increase orders whose current ids are
+    /// at or below `invalidated_increase_order_id` remain invalid.
+    /// Setting the delay to `0` allows direct owner closes and updates. Full
+    /// closes stop recording new invalidation ids. Existing invalidation ids,
+    /// released position cut rent and pending changes still affect execution.
     RequestChangeDelay,
 }
 

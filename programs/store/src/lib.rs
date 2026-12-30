@@ -154,7 +154,7 @@
 //! - [`prepare_trade_event_buffer`](gmsol_store::prepare_trade_event_buffer): Prepare trade event buffer.
 //! - [`create_order_v2`]: Create an order by the owner.
 //! - [`update_order_v2`]: Update an order by the owner.
-//! - [`request_cancel_order`]: Request cancellation of a pending limit-type order by the owner.
+//! - [`request_cancel_order`]: Request a cancel of a pending limit-type order by the owner.
 //! - [`request_update_order`]: Request an update of a pending limit-type order by the owner.
 //! - [`apply_order_update`]: Apply an update the owner requested, once it has taken effect.
 //! - [`close_order_update`]: Close an order update the order no longer waits for, returning its rent and deposit to the owner.
@@ -2319,16 +2319,16 @@ pub mod gmsol_store {
 
     /// Cancel an order that its position no longer accepts.
     ///
-    /// The position must be missing or have invalidated the order. Invalidation
-    /// compares the order's current id to the position's recorded id. A decrease
-    /// is invalid at or below `invalidated_decrease_order_id`, and an increase
-    /// is invalid at or below `invalidated_increase_order_id` or while the
-    /// position cut rent is released. See
-    /// [`prepare_position`](crate::gmsol_store::prepare_position) for rent restoration.
-    ///
-    /// While [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay)
-    /// is not zero, a full close records invalidation unless the closing order
-    /// sets `should_keep_position_account`.
+    /// The position does not exist, or it invalidated the order. A decrease
+    /// order is invalid when its current id is at or below the position's
+    /// `invalidated_decrease_order_id`. An increase order is invalid when its
+    /// current id is at or below `invalidated_increase_order_id` or while the
+    /// position cut rent is released. While the store's
+    /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) is not
+    /// zero, a full close invalidates decrease orders unless the closing order
+    /// sets `should_keep_position_account`. See
+    /// [`prepare_position`](crate::gmsol_store::prepare_position) for restoring
+    /// the position cut rent.
     ///
     /// # Accounts
     /// *[See the documentation for the accounts.](CancelOrderIfNoPosition)*
@@ -2436,9 +2436,8 @@ pub mod gmsol_store {
     /// *[See the documentation for the accounts.](RequestCancelOrder)*
     ///
     /// # Note
-    /// To determine whether a price is from before the effective time, Store
-    /// subtracts the token feed's timestamp adjustment from its oracle timestamp.
-    /// The token feed config builder defaults the adjustment to `0`.
+    /// Compare the effective time with the oracle timestamp minus the token
+    /// feed's timestamp adjustment. `FeedConfig::new` sets the adjustment to `0`.
     ///
     /// # Errors
     /// - The [`owner`](RequestCancelOrder::owner) must be a signer and the owner of the `order`.
@@ -2473,9 +2472,8 @@ pub mod gmsol_store {
     /// - `params`: Update Order Parameters.
     ///
     /// # Note
-    /// To determine whether a price is from before the effective time, Store
-    /// subtracts the token feed's timestamp adjustment from its oracle timestamp.
-    /// The token feed config builder defaults the adjustment to `0`.
+    /// Compare the effective time with the oracle timestamp minus the token
+    /// feed's timestamp adjustment. `FeedConfig::new` sets the adjustment to `0`.
     ///
     /// # Errors
     /// - The [`owner`](RequestUpdateOrder::owner) must be a signer and the owner of the `order`.
