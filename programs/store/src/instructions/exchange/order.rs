@@ -379,6 +379,11 @@ impl<'info> internal::Create<'info, Order> for CreateOrderV2<'info> {
         self.transfer_tokens(params)?;
 
         let kind = params.kind;
+        let fee_discount_rank = if kind.is_user_initiated_position() {
+            Some(self.user.load()?.gt.rank())
+        } else {
+            None
+        };
         let allow_closed = match kind {
             // Allow creating order to increase collateral while the market is closed.
             OrderKind::MarketIncrease => {
@@ -407,6 +412,7 @@ impl<'info> internal::Create<'info, Order> for CreateOrderV2<'info> {
                 bumps.event_authority,
             )))
             .allow_closed(allow_closed)
+            .fee_discount_rank(fee_discount_rank)
             .build();
 
         match kind {

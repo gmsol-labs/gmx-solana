@@ -2195,6 +2195,11 @@ pub mod gmsol_store {
     /// - `nonce`: Nonce bytes used to derive the address for the order.
     /// - `params`: Order Parameters specifying the market, order kind, and other details.
     ///
+    /// # Note
+    /// An increase or decrease order records the owner's GT rank. While the store's
+    /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) is not zero,
+    /// its order fee discount uses that rank, with the current discount factors.
+    ///
     /// # Errors
     /// This instruction will fail if:
     /// - The [`owner`](CreateOrderV2::owner) is not a signer or has insufficient balance for the
@@ -2392,6 +2397,10 @@ pub mod gmsol_store {
     /// # Arguments
     /// - `params`: Update Order Parameters.
     ///
+    /// # Note
+    /// The order keeps the GT rank recorded when it was created or its last applied
+    /// update was requested.
+    ///
     /// # Errors
     /// - The [`owner`](UpdateOrderV2::owner) must be a signer and the owner of the `order`.
     /// - The [`store`](UpdateOrderV2::store) must be initialized.
@@ -2460,12 +2469,19 @@ pub mod gmsol_store {
     /// # Arguments
     /// - `params`: Update Order Parameters.
     ///
+    /// # Note
+    /// For an increase or decrease order, the update records the owner's GT rank
+    /// at the request. Execution uses that rank with the current order fee discount
+    /// factors after the update is applied, while the delay is not zero.
+    ///
     /// # Errors
     /// - The [`owner`](RequestUpdateOrder::owner) must be a signer and the owner of the `order`.
     /// - The [`store`](RequestUpdateOrder::store) must be initialized.
     /// - The [`market`](RequestUpdateOrder::market) must be owned by the `store`.
     /// - The [`order`](RequestUpdateOrder::order) must belong to the `store` and the `market`,
     ///   be a pending limit-type order and have no cancel or update pending.
+    /// - The [`user`](RequestUpdateOrder::user) must be initialized and belong to the `owner`
+    ///   and the `store`.
     /// - The [`order_update`](RequestUpdateOrder::order_update) must not exist yet.
     /// - The update feature must be enabled for the order.
     /// - The updated parameters must be valid for the order type.
@@ -2497,6 +2513,10 @@ pub mod gmsol_store {
     ///
     /// # Arguments
     /// - `execution_fee`: The execution fee claimed by an ORDER_KEEPER, capped by the deposit.
+    ///
+    /// # Note
+    /// For an increase or decrease order, the order also gets the GT rank recorded
+    /// with the request.
     ///
     /// # Errors
     /// - The [`authority`](ApplyOrderUpdate::authority) must be a signer, and an ORDER_KEEPER

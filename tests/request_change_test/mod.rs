@@ -11,6 +11,7 @@ mod builder_fee;
 mod cancel;
 mod direct_paths;
 mod expiry;
+mod order_fee_discount;
 mod position;
 mod update;
 
@@ -485,6 +486,7 @@ impl Deployment {
                 store: self.store,
                 market,
                 order: *order,
+                user: owner.find_user_address(&self.store, &owner.payer()),
                 order_update: self.order_update_address(order, &market, order_id),
                 system_program: system_program::ID,
                 event_authority: owner.store_event_authority(),

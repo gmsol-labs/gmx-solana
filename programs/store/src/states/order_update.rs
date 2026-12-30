@@ -1,7 +1,10 @@
 use anchor_lang::prelude::*;
 use gmsol_utils::order::{OrderUpdateFlag, MAX_ORDER_UPDATE_FLAGS};
 
-use super::{order::UpdateOrderParams, Seed};
+use super::{
+    order::{OrderFeeDiscountRank, UpdateOrderParams},
+    Seed,
+};
 
 gmsol_utils::flags!(OrderUpdateFlag, MAX_ORDER_UPDATE_FLAGS, u8);
 
@@ -52,9 +55,11 @@ pub struct OrderUpdate {
     /// The execution lamports deposited with the request, out of which the
     /// order keeper applying the update is paid.
     pub max_execution_lamports: u64,
+    /// The owner's GT rank recorded when the update was requested.
+    pub(crate) fee_discount_rank: OrderFeeDiscountRank,
     #[cfg_attr(feature = "debug", debug(skip))]
     #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
-    reserved: [u8; 32],
+    reserved: [u8; 24],
 }
 
 impl Seed for OrderUpdate {
@@ -80,6 +85,7 @@ impl OrderUpdate {
         effective_at: i64,
         max_execution_lamports: u64,
         clock: &Clock,
+        fee_discount_rank: Option<u8>,
     ) {
         self.bump = bump;
         self.store = store;
@@ -93,6 +99,9 @@ impl OrderUpdate {
         self.requested_at_slot = clock.slot;
         self.effective_at = effective_at;
         self.set_params(params);
+        if let Some(rank) = fee_discount_rank {
+            self.fee_discount_rank = OrderFeeDiscountRank::new(rank);
+        }
     }
 
     fn set_params(&mut self, params: &UpdateOrderParams) {
@@ -150,6 +159,8 @@ mod tests {
     const ORDER_ID_OFFSET: usize = 136;
     const SIZE_DELTA_VALUE_OFFSET: usize = 176;
     const MAX_EXECUTION_LAMPORTS_OFFSET: usize = 248;
+    const FEE_DISCOUNT_RANK_OFFSET: usize = 256;
+    const RESERVED_OFFSET: usize = 264;
     const U128_ALIGNMENT: usize = 16;
 
     const REQUESTED_SIZE_DELTA_VALUE: u128 = 2_000;
@@ -174,6 +185,11 @@ mod tests {
             std::mem::offset_of!(OrderUpdate, max_execution_lamports),
             MAX_EXECUTION_LAMPORTS_OFFSET
         );
+        assert_eq!(
+            std::mem::offset_of!(OrderUpdate, fee_discount_rank),
+            FEE_DISCOUNT_RANK_OFFSET
+        );
+        assert_eq!(std::mem::offset_of!(OrderUpdate, reserved), RESERVED_OFFSET);
     }
 
     #[test]

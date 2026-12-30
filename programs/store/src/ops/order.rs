@@ -32,7 +32,10 @@ use crate::{
             },
             utils::{Adl, ClosableMarket, ValidateMarketBalances},
         },
-        order::{Order, OrderActionParams, OrderKind, OrderTokenAccounts, TransferOut},
+        order::{
+            Order, OrderActionParams, OrderFeeDiscountRank, OrderKind, OrderTokenAccounts,
+            TransferOut,
+        },
         position::PositionKind,
         user::UserHeader,
         AmountKey, HasMarketMeta, Market, MarketPriceOptions, NonceBytes, Oracle, Position, Store,
@@ -136,6 +139,8 @@ pub(crate) struct CreateOrderOperation<'a, 'info> {
     callback_partitioned_data_account: Option<&'a AccountInfo<'info>>,
     #[builder(default)]
     allow_closed: bool,
+    #[builder(default)]
+    fee_discount_rank: Option<u8>,
     #[builder(setter(into))]
     event_emitter: Option<EventEmitter<'a, 'info>>,
 }
@@ -231,6 +236,9 @@ impl<'a, 'info> CreateOrderOperation<'a, 'info> {
                 (&from, &from),
                 (&to, &from),
             )?;
+            if let Some(rank) = self.fee_discount_rank {
+                order.fee_discount_rank = OrderFeeDiscountRank::new(rank);
+            }
         }
         self.handle_created(position)
     }
@@ -1139,12 +1147,20 @@ impl ExecuteOrderOperation<'_, '_> {
             let user = self.user.load()?;
             (user.gt.rank(), user.referral.referrer().is_some())
         };
+        let rank = {
+            let store = self.store.load()?;
+            self.order.load()?.order_fee_discount_rank(
+                store.request_change_delay(),
+                store.gt(),
+                rank,
+            )?
+        };
         let discount_factor = self
             .store
             .load()?
             .order_fee_discount_factor(rank, is_referred)?;
         msg!(
-            "[Order] apply a {} order fee discount (factor) for this {} rank {} user",
+            "[Order] apply a {} order fee discount (factor) for a {} user, GT rank {}",
             discount_factor,
             if is_referred {
                 "referred"
