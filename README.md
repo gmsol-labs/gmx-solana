@@ -191,17 +191,9 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 
 - GM tokens could become illiquid due to high pnl factor or high reserved usd. Users can deposit illiquid GM tokens into GLV and withdraw liquidity from a different market, leaving the GLV with illiquid tokens. The glv_max_market_token_value and glv_max_market_token_amount parameters should account for the riskiness of a market to avoid having too many GM tokens from a risky market.
 
-## Rolling Back Request Change Delay
+### Request Change Delay Rollback
 
-To disable delayed order changes, set `RequestChangeDelay` to `0` while running a Store version that supports them. This stops new change requests. Existing pending changes, `OrderUpdate` accounts and position invalidation ids remain.
-
-Before rolling back Store to a version from before the delay:
-
-1. Resolve every pending update. At zero delay, anyone can call `apply_order_update` once the saved effective time arrives. The owner can also drop a pending update by updating the order directly with `update_order_v2` or closing it with `close_order_v2`. Anyone can call `close_order_update` to return the deposit and rent from an update account its order no longer uses. Confirm that every `OrderUpdate` account is closed.
-2. Resolve every pending cancel, including limit swaps. At zero delay, the owner can close a limit-type order with a pending cancel through `close_order_v2` without waiting. An order keeper can complete a pending cancel through order execution when the execution conditions are met. Confirm that no order still has a pending change.
-3. Confirm that no position account has a nonzero `invalidated_increase_order_id` or `invalidated_decrease_order_id`. These ids persist until the account closes. At zero delay, an owner can use `close_empty_position` once the empty account meets the minimum age, or a full close can remove the account if the keep flag is unset. Keep the compatible Store version while any affected account remains open.
-
-A Store version from before the delay can replace an order's id while leaving its pending update marker in place, ignore pending cancels during execution, and close a position account without preserving its invalidation ids.
+- A Store version from before request change delay support does not honor pending changes or the position's invalidated order ids. Before rolling back, set `RequestChangeDelay` to `0` on a version that supports it. Confirm no order has a pending cancel or update, all `OrderUpdate` accounts are closed, and no position has a nonzero `invalidated_increase_order_id` or `invalidated_decrease_order_id`. At zero delay, anyone can apply a due update with `apply_order_update` or close a left-over update with `close_order_update`. The owner can also drop a pending update with `update_order_v2` or close the order with `close_order_v2`, including one with a pending cancel. Invalidation ids persist until the position account closes. At zero delay, the owner can close an empty position after its minimum age, or a full close can remove the account if `should_keep_position_account` is unset.
 
 ## Development
 
