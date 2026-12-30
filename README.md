@@ -157,13 +157,15 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 
 - Orders may be prevented from execution by a malicious user intentionally causing a market to be unbalanced resulting in a high price impact, this should be costly and difficult to benefit from.
 
+### Pending Request Timing
+
+- While `RequestChangeDelay` is not zero, the earliest owner close time for a pending market order, deposit, withdrawal, shift, GLV deposit or GLV withdrawal is `updated_at + RequestExpiration`. Changing the store's `RequestExpiration` moves that time even for requests already pending.
+
+- For a requested cancel of a limit-type order or a requested update, the effective time is fixed at the request. While the delay is not zero, the owner can close an order with a pending cancel and anyone but an ORDER_KEEPER can apply a requested update from the effective time plus the current `OracleMaxAge`. Changing `OracleMaxAge` moves those earliest times. Setting the delay to `0` removes both waits. An update can still only be applied from its effective time.
+
 ### Request Change Delay
 
 - While `RequestChangeDelay` is not zero, a liquidation or auto-deleveraging that empties a position invalidates the pending orders on it at once, without waiting for the delay. An owner who gets their own position liquidated cancels its orders this way, at the cost of the liquidation.
-
-- While `RequestChangeDelay` is not zero, the earliest time an owner can close a pending market order, deposit, withdrawal, shift, GLV deposit or GLV withdrawal is `updated_at + RequestExpiration`, using the store's current expiration. Changing `RequestExpiration` can move that time for a request that is already pending.
-
-- The owner of a limit-type order with a pending cancel can close it, and anyone but an ORDER_KEEPER can apply a requested update, from the stored effective time plus the current `OracleMaxAge` while the delay is not zero. Changing the delay between nonzero values leaves the stored effective time unchanged. Setting it to `0` removes the wait for the owner to close and the extra wait to apply an update. The update's stored effective time still gates application.
 
 - An ORDER_KEEPER completes a requested cancel by executing the order, which cannot happen before the order's `valid_from_ts`. If `valid_from_ts` is later than the cancel's effective time, the cancel waits for it, unless the owner closes the order once `OracleMaxAge` has passed since the effective time.
 
