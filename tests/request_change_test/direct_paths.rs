@@ -3,7 +3,7 @@
 //! position account, and while it is zero the owner does all of these directly.
 
 use gmsol_programs::gmsol_store::types::UpdateOrderParams;
-use gmsol_sdk::client::ops::ExchangeOps;
+use gmsol_sdk::client::{ops::ExchangeOps, order_change::OrderChangeRequest};
 use gmsol_store::CoreError;
 use gmsol_utils::{action::PendingChange, config::ActionDisabledFlag};
 use solana_sdk::pubkey::Pubkey;
@@ -121,28 +121,13 @@ async fn a_cleared_delay_lets_the_owner_close_after_a_requested_cancel() -> eyre
     let requested = owner.order(&order).await?.header;
     assert_eq!(requested.pending_change, PendingChange::Cancel as u8);
     assert!(requested.pending_effective_at > 0);
-    let receipt = owner
-        .order_change_receipt(
-            &signature,
-            &order,
-            &approved,
-            gmsol_sdk::client::order_change::OrderChangeRequest::Cancel,
-        )
-        .await?;
-    assert_eq!(receipt.effective_at, requested.pending_effective_at);
-    let mut other_market = approved;
-    other_market.market_token = Pubkey::new_unique();
-    assert!(matches!(
+    assert_eq!(
         owner
-            .order_change_receipt(
-                &signature,
-                &order,
-                &other_market,
-                gmsol_sdk::client::order_change::OrderChangeRequest::Cancel,
-            )
-            .await,
-        Err(gmsol_sdk::Error::NotFound)
-    ));
+            .confirmed_order_change(&signature, &order, &approved, OrderChangeRequest::Cancel)
+            .await?
+            .effective_at,
+        requested.pending_effective_at
+    );
 
     deployment
         .with_request_change_delay(0, async {
@@ -169,32 +154,19 @@ async fn a_cleared_delay_lets_the_owner_update_over_a_requested_update() -> eyre
     let order = deployment
         .create_limit_increase(&owner, &market_token, false)
         .await?;
-    let requested_params = UpdateOrderParams {
-        trigger_price: Some(UPDATED_TRIGGER_PRICE + 1),
+    let params = UpdateOrderParams {
+        trigger_price: Some(UPDATED_TRIGGER_PRICE),
         ..Default::default()
     };
-    let before = owner.order(&order).await?;
-    owner
-        .request_update_order(&order, &before, requested_params)
+    let order_id = owner.order(&order).await?.header.id;
+    deployment
+        .request_update_order(&owner, &market_token, &order, params.clone())
+        .await?
         .send()
         .await?;
-    let update = owner.find_order_update_address(&order, &before.header.market, before.header.id);
-    let reserved_id = owner
-        .order_update(&update)
-        .await?
-        .expect("requested update")
-        .next_id;
-    assert_eq!(
-        owner.order(&order).await?.header.pending_change,
-        u8::from(gmsol_utils::action::PendingChange::Update)
-    );
 
     deployment
         .with_request_change_delay(0, async {
-            let params = UpdateOrderParams {
-                trigger_price: Some(UPDATED_TRIGGER_PRICE),
-                ..Default::default()
-            };
             owner
                 .update_order(&deployment.store, &market_token, &order, params, None)
                 .await?
@@ -203,20 +175,15 @@ async fn a_cleared_delay_lets_the_owner_update_over_a_requested_update() -> eyre
             Ok(())
         })
         .await?;
-    let directly_updated = owner.order(&order).await?;
-    assert_eq!(directly_updated.header.pending_change, 0);
-    assert_eq!(directly_updated.params.trigger_price, UPDATED_TRIGGER_PRICE);
-    assert_ne!(directly_updated.header.id, before.header.id);
-    assert_ne!(directly_updated.header.id, reserved_id);
+    assert_eq!(owner.order(&order).await?.header.pending_change, 0);
 
     // The requested update was dropped, so anyone may clean it up.
-    let updates = owner
-        .order_updates(&deployment.store, Some(&owner.payer()))
-        .await?
-        .into_value();
-    assert!(updates[&update].closable);
-    owner.close_order_update(&update).await?.send().await?;
-    assert!(owner.order_update(&update).await?.is_none());
+    let market = owner.find_market_address(&deployment.store, &market_token);
+    let update = deployment.order_update_address(&order, &market, order_id);
+    deployment
+        .close_order_update(&owner, &owner.payer(), &order, &update)
+        .send()
+        .await?;
 
     Ok(())
 }

@@ -51,15 +51,6 @@ pub enum Error {
         /// Why sending or confirming failed.
         source: Box<solana_client::client_error::ClientError>,
     },
-    /// A transaction landed and failed at the requested commitment.
-    #[cfg(feature = "solana-client")]
-    #[error("transaction {signature} failed on-chain: {source}")]
-    TransactionFailed {
-        /// Signature of the failed transaction.
-        signature: solana_sdk::signature::Signature,
-        /// Error reported in the transaction status.
-        source: solana_sdk::transaction::TransactionError,
-    },
     /// RPC client error.
     #[cfg(feature = "solana-rpc-client-api")]
     #[error("rpc-client-api: {0}")]
@@ -88,14 +79,6 @@ impl Error {
     /// Create a custom error.
     pub fn custom(msg: impl ToString) -> Self {
         Self::Custom(msg.to_string())
-    }
-
-    #[cfg(feature = "solana-client")]
-    pub(crate) fn into_legacy_send_error(self) -> Self {
-        match self {
-            Self::TransactionFailed { source, .. } => Self::Client(Box::new(source.into())),
-            other => other,
-        }
     }
 
     /// Signature of a submitted transaction whose outcome is unknown

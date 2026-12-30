@@ -38,12 +38,8 @@ use gmsol_programs::gmsol_store::{
     accounts::Order,
     client::{accounts, args},
     types::UpdateOrderParams,
-    ID,
 };
-use gmsol_solana_utils::{
-    program_trait::fix_optional_account_metas, transaction_builder::TransactionBuilder,
-    IntoAtomicGroup,
-};
+use gmsol_solana_utils::{transaction_builder::TransactionBuilder, IntoAtomicGroup, ProgramExt};
 use gmsol_utils::{
     order::{OrderKind, PositionCutKind},
     pubkey::optional_address,
@@ -355,19 +351,22 @@ pub trait ExchangeOps<C> {
     /// Close an order.
     fn close_order(&self, order: &Pubkey) -> crate::Result<CloseOrderBuilder<C>>;
 
-    /// Request cancellation of the order identified by the captured market and ID.
+    /// Request cancellation using the order's market and current id.
     ///
-    /// The owner signs for the market and full order ID in the supplied snapshot.
-    /// Use a Store that supports the market-and-ID cancel instruction.
-    fn request_cancel_order(&self, address: &Pubkey, order: &Order) -> TransactionBuilder<'_, C>;
+    /// Pass the order shown to the owner for approval.
+    fn request_cancel_order(
+        &self,
+        order_address: &Pubkey,
+        order: &Order,
+    ) -> TransactionBuilder<'_, C>;
 
-    /// Request a delayed update using the captured order to derive the update account.
+    /// Request a delayed update using the order's market and current id to derive the update account.
     ///
     /// The owner signs and funds the update PDA's rent plus a separate deposit equal
     /// to the order's maximum execution lamports. Requesting does not apply the edit.
     fn request_update_order(
         &self,
-        address: &Pubkey,
+        order_address: &Pubkey,
         order: &Order,
         params: UpdateOrderParams,
     ) -> TransactionBuilder<'_, C>;
@@ -375,20 +374,23 @@ pub trait ExchangeOps<C> {
     /// Apply the update at the given update PDA.
     ///
     /// A keeper can sign from the effective time. Other signers wait for the Store's
-    /// completion window. The Store caps a keeper's lamport claim at the deposit
+    /// completion delay. The Store caps a keeper's lamport claim at the deposit
     /// and returns the remaining balance to the original owner.
+    ///
+    /// Reads the update and its order. Returns [`crate::Error::NotFound`] if the update
+    /// is absent or the order no longer waits for it.
     fn apply_order_update(
         &self,
-        address: &Pubkey,
+        order_update: &Pubkey,
         execution_fee: u64,
     ) -> impl Future<Output = crate::Result<TransactionBuilder<'_, C>>>;
 
-    /// Close an obsolete update at the given update PDA and refund its original owner.
+    /// Close a left over update account and refund its original owner.
     ///
     /// Any payer can submit cleanup once the order no longer waits for that update.
     fn close_order_update(
         &self,
-        address: &Pubkey,
+        order_update: &Pubkey,
     ) -> impl Future<Output = crate::Result<TransactionBuilder<'_, C>>>;
 
     /// Cancel order if the position does not exist.
@@ -644,7 +646,11 @@ impl<C: Deref<Target = impl Signer> + Clone> ExchangeOps<C> for Client<C> {
         Ok(CloseOrderBuilder::new(self, order))
     }
 
-    fn request_cancel_order(&self, address: &Pubkey, order: &Order) -> TransactionBuilder<'_, C> {
+    fn request_cancel_order(
+        &self,
+        order_address: &Pubkey,
+        order: &Order,
+    ) -> TransactionBuilder<'_, C> {
         self.store_transaction()
             .anchor_args(args::RequestCancelOrder {
                 order_id: order.header.id,
@@ -653,7 +659,7 @@ impl<C: Deref<Target = impl Signer> + Clone> ExchangeOps<C> for Client<C> {
                 owner: self.payer(),
                 store: order.header.store,
                 market: order.header.market,
-                order: *address,
+                order: *order_address,
                 event_authority: self.store_event_authority(),
                 program: *self.store_program_id(),
             })
@@ -661,7 +667,7 @@ impl<C: Deref<Target = impl Signer> + Clone> ExchangeOps<C> for Client<C> {
 
     fn request_update_order(
         &self,
-        address: &Pubkey,
+        order_address: &Pubkey,
         order: &Order,
         params: UpdateOrderParams,
     ) -> TransactionBuilder<'_, C> {
@@ -671,9 +677,9 @@ impl<C: Deref<Target = impl Signer> + Clone> ExchangeOps<C> for Client<C> {
                 owner: self.payer(),
                 store: order.header.store,
                 market: order.header.market,
-                order: *address,
+                order: *order_address,
                 order_update: self.find_order_update_address(
-                    address,
+                    order_address,
                     &order.header.market,
                     order.header.id,
                 ),
@@ -685,20 +691,21 @@ impl<C: Deref<Target = impl Signer> + Clone> ExchangeOps<C> for Client<C> {
 
     async fn apply_order_update(
         &self,
-        address: &Pubkey,
+        order_update: &Pubkey,
         execution_fee: u64,
     ) -> crate::Result<TransactionBuilder<'_, C>> {
         let update = self
-            .order_update(address)
+            .order_update(order_update)
             .await?
             .ok_or(crate::Error::NotFound)?;
-        let order = self.order(&update.order).await?;
-        if order.header.id != update.order_id
-            || order.header.market != update.market
-            || order.header.store != update.store
-            || order.header.owner != update.owner
-        {
-            return Err(crate::Error::custom("order update is obsolete"));
+        let order = self
+            .order_waiting_for_update(&update)
+            .await?
+            .ok_or(crate::Error::NotFound)?;
+        if order.header.store != update.store || order.header.owner != update.owner {
+            return Err(crate::Error::custom(
+                "order update has a different Store or owner",
+            ));
         }
         let callback = Callback::from_header(&order.header)?;
         let CallbackParams {
@@ -708,16 +715,16 @@ impl<C: Deref<Target = impl Signer> + Clone> ExchangeOps<C> for Client<C> {
             callback_partitioned_data_account,
             ..
         } = self.get_callback_params(callback.as_ref());
-        Ok(self
-            .store_transaction()
-            .anchor_args(args::ApplyOrderUpdate { execution_fee })
-            .accounts(fix_optional_account_metas(
+        let ix = self
+            .store_program_for_builders(&update.store)
+            .anchor_instruction(args::ApplyOrderUpdate { execution_fee })
+            .anchor_accounts(
                 accounts::ApplyOrderUpdate {
                     authority: self.payer(),
                     store: update.store,
                     owner: update.owner,
                     order: update.order,
-                    order_update: *address,
+                    order_update: *order_update,
                     callback_authority,
                     callback_program,
                     callback_shared_data_account,
@@ -725,17 +732,18 @@ impl<C: Deref<Target = impl Signer> + Clone> ExchangeOps<C> for Client<C> {
                     event_authority: self.store_event_authority(),
                     program: *self.store_program_id(),
                 },
-                &ID,
-                self.store_program_id(),
-            )))
+                true,
+            )
+            .build();
+        Ok(self.store_transaction().args(ix.data).accounts(ix.accounts))
     }
 
     async fn close_order_update(
         &self,
-        address: &Pubkey,
+        order_update: &Pubkey,
     ) -> crate::Result<TransactionBuilder<'_, C>> {
         let update = self
-            .order_update(address)
+            .order_update(order_update)
             .await?
             .ok_or(crate::Error::NotFound)?;
         Ok(self
@@ -744,7 +752,7 @@ impl<C: Deref<Target = impl Signer> + Clone> ExchangeOps<C> for Client<C> {
             .anchor_accounts(accounts::CloseOrderUpdate {
                 owner: update.owner,
                 order: update.order,
-                order_update: *address,
+                order_update: *order_update,
                 event_authority: self.store_event_authority(),
                 program: *self.store_program_id(),
             }))

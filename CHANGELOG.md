@@ -13,7 +13,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- sdk(sdk), cli(gmsol): Request delayed order cancels and updates, apply updates, and find and close obsolete update accounts, with effective times and pending-change guidance.
 - sdk(solana-utils): Added `BundleBuilder::from_shared_rpc_client_with_options`, which builds a bundle on an `RpcClient` the caller already has.
 - programs(store): Added the `RequestChangeDelay` store amount, `0` by default and at most one hour. While it is not zero, the owner cancels or updates a pending limit-type order only through a request that takes effect after the delay, cannot close any other pending request before it expires, and cannot close an empty position account; a full close keeps the position account, and `set_builder_fee` accepts a checkpoint only in the slot the order was created or last updated in. Setting it back to `0` turns these rules off. The README's Known Issues lists the accepted limits.
 - programs(store): Added `request_cancel_order`, `request_update_order`, `apply_order_update` and `close_order_update`, and the `OrderUpdate` account. They emit `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed`.
@@ -21,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - programs(store): `cancel_order_if_no_position` also cancels an order its position invalidated, and the order's owner may send it.
 - programs(utils): Added `action::PendingChange`, `order::OrderUpdateFlag` and `order::PositionFlag`.
 - sdk(decode): Added the `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed` CPI events and the `OrderUpdate` account.
+- sdk(sdk): Added SDK builders and CLI commands to request order changes, apply updates and close left over `OrderUpdate` accounts, with effective times and pending change guidance.
 
 ### Changed
 

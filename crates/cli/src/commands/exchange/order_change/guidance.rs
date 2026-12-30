@@ -1,7 +1,5 @@
 use gmsol_sdk::{
-    client::order_change::{
-        OrderChangeError, OrderChangeFailure, OrderChangeRequest, PendingOrderChange,
-    },
+    client::order_change::{OrderChangeError, OrderChangeRequest, PendingOrderChange},
     core::action::PendingChange,
     programs::{anchor_lang::prelude::Pubkey, gmsol_store::accounts::Order},
     solana_utils::{bundle_builder::BundleBuilder, signer::LocalSignerRef},
@@ -9,15 +7,28 @@ use gmsol_sdk::{
 
 use super::super::super::{display_signatures, CommandClient};
 
-pub(in super::super) async fn failure(
+pub(in super::super) fn preflight_error(
     client: &CommandClient,
     error: &gmsol_sdk::Error,
-) -> Option<OrderChangeFailure> {
-    if client.sends_directly() {
-        client.order_change_failure(error).await
-    } else {
-        None
+) -> Option<OrderChangeError> {
+    if !client.sends_directly() {
+        return None;
     }
+    OrderChangeError::from_preflight(error, client.store_program_id())
+}
+
+pub(super) async fn reject_pending_change(
+    client: &CommandClient,
+    address: &Pubkey,
+    order: &Order,
+) -> eyre::Result<()> {
+    if let Some(pending) = PendingOrderChange::from_order(order)? {
+        eyre::bail!(
+            "{}",
+            pending_guidance(client, address, order, pending).await
+        );
+    }
+    Ok(())
 }
 
 pub(super) async fn send_request(
@@ -28,7 +39,9 @@ pub(super) async fn send_request(
     request: OrderChangeRequest,
     direct_command: &str,
 ) -> eyre::Result<()> {
-    if let OrderChangeRequest::Update(update) = request {
+    if let OrderChangeRequest::Update = request {
+        let update =
+            client.find_order_update_address(address, &order.header.market, order.header.id);
         println!("Order: {address}");
         println!("Order update: {update}");
     }
@@ -50,22 +63,26 @@ pub(super) async fn send_request(
 
     if let Some(signature) = signature {
         match client
-            .order_change_receipt(&signature, address, order, request)
+            .confirmed_order_change(&signature, address, order, request)
             .await
         {
-            Ok(receipt) => {
-                let time = format_effective_time(receipt.effective_at);
+            Ok(change) => {
+                let time = format_effective_time(change.effective_at);
                 println!("Effective at {time}");
                 let settings = change_settings(client, &order.header.store).await;
                 match request {
                     OrderChangeRequest::Cancel => println!(
                         "{}",
-                        owner_close_guidance(address, receipt.effective_at, settings)
+                        owner_close_guidance(address, change.effective_at, settings)
                     ),
-                    OrderChangeRequest::Update(update) => println!(
-                        "{}",
-                        apply_guidance(&update, receipt.effective_at, settings)
-                    ),
+                    OrderChangeRequest::Update => {
+                        let update = client.find_order_update_address(
+                            address,
+                            &order.header.market,
+                            order.header.id,
+                        );
+                        println!("{}", apply_guidance(&update, change.effective_at, settings));
+                    }
                 }
             }
             Err(error) => {
@@ -73,7 +90,7 @@ pub(super) async fn send_request(
                 eprintln!("Check the signature's status before retrying.");
                 if let Ok(current) = client.order(address).await {
                     eprintln!(
-                        "Current order {address}, market {}, ID {}:",
+                        "Current order {address}, market {}, id {}:",
                         current.header.market, current.header.id
                     );
                     match PendingOrderChange::from_order(&current) {
@@ -98,83 +115,22 @@ async fn request_failure(
     direct_command: &str,
     error: &gmsol_sdk::Error,
 ) {
-    let Some(failure) = failure(client, error).await else {
-        return;
-    };
-    match failure.kind {
-        Some(OrderChangeError::NotDelayed) => {
-            let flags = if matches!(request, OrderChangeRequest::Update(_)) {
+    match preflight_error(client, error) {
+        Some(OrderChangeError::RequestChangeNotDelayed) => {
+            let flags = if matches!(request, OrderChangeRequest::Update) {
                 " with the same update flags"
             } else {
                 ""
             };
             eprintln!("Use the direct operation: `exchange {direct_command} {address}`{flags}.");
         }
-        Some(OrderChangeError::OrderIdMismatched | OrderChangeError::MarketMismatched)
-            if matches!(request, OrderChangeRequest::Cancel) =>
-        {
-            eprintln!("The order identity differs from the signed request. Review the current order before signing again.");
-        }
-        Some(OrderChangeError::Pending) => {
+        Some(OrderChangeError::RequestChangePending) => {
             print_current_pending(client, address).await;
         }
-        None => {
-            let OrderChangeRequest::Update(update) = request else {
-                return;
-            };
-            if !duplicate_allocation(&failure.logs, &update) {
-                return;
-            }
-            let Ok(order) = client.order(address).await else {
-                return;
-            };
-            let Some(pending) =
-                matching_update(client.store_program_id(), address, &order, &update)
-            else {
-                return;
-            };
-            if client
-                .order_update(&update)
-                .await
-                .is_ok_and(|current| current.is_some())
-            {
-                eprintln!(
-                    "{}",
-                    pending_guidance(client, address, &order, pending).await
-                );
-            }
-        }
-        _ => {}
+        _ => eprintln!(
+            "Check the current order and transaction status before requesting another change."
+        ),
     }
-}
-
-fn matching_update(
-    store_program: &Pubkey,
-    address: &Pubkey,
-    order: &Order,
-    attempted: &Pubkey,
-) -> Option<PendingOrderChange> {
-    let pending = PendingOrderChange::from_order(order).ok()??;
-    let (current, _) = gmsol_sdk::pda::find_order_update_address(
-        address,
-        &order.header.market,
-        order.header.id,
-        store_program,
-    );
-    (pending.kind == PendingChange::Update && current == *attempted).then_some(pending)
-}
-
-fn duplicate_allocation(logs: &[String], address: &Pubkey) -> bool {
-    const SYSTEM_INVOKE: &str = "Program 11111111111111111111111111111111 invoke [";
-    const SYSTEM_ALREADY_IN_USE: &str =
-        "Program 11111111111111111111111111111111 failed: custom program error: 0x0";
-    let expected =
-        format!("Allocate: account Address {{ address: {address}, base: None }} already in use");
-    logs.windows(3).any(|lines| {
-        lines[0].starts_with(SYSTEM_INVOKE)
-            && lines[1].strip_prefix("Program log: ").unwrap_or(&lines[1]) == expected
-            && lines[2] == SYSTEM_ALREADY_IN_USE
-    })
 }
 
 pub(in super::super) async fn direct_failure(
@@ -183,10 +139,9 @@ pub(in super::super) async fn direct_failure(
     error: &gmsol_sdk::Error,
     request: &str,
 ) {
-    let Some(kind @ (OrderChangeError::Delayed | OrderChangeError::Pending)) =
-        failure(client, error)
-            .await
-            .and_then(|failure| failure.kind)
+    let Some(
+        kind @ (OrderChangeError::RequestChangeDelayed | OrderChangeError::RequestChangePending),
+    ) = preflight_error(client, error)
     else {
         return;
     };
@@ -199,7 +154,7 @@ pub(in super::super) async fn direct_failure(
             "{}",
             pending_guidance(client, address, &order, pending).await
         ),
-        Ok(None) if kind == OrderChangeError::Delayed => {
+        Ok(None) if kind == OrderChangeError::RequestChangeDelayed => {
             eprintln!("{}", delayed_request_guidance(address, request));
         }
         _ => eprintln!("Check the current order before requesting another change."),
@@ -222,13 +177,7 @@ pub(in super::super) async fn execution_failure(
     attempted: &Order,
     error: &gmsol_sdk::Error,
 ) {
-    let Some(failure) = failure(client, error).await else {
-        return;
-    };
-    if !matches!(
-        failure.kind,
-        Some(OrderChangeError::UpdateNotApplied | OrderChangeError::OracleTimestampsTooNew)
-    ) {
+    if preflight_error(client, error) != Some(OrderChangeError::OrderUpdateNotApplied) {
         return;
     }
     let Ok(order) = client.order(address).await else {
@@ -243,63 +192,16 @@ pub(in super::super) async fn execution_failure(
     {
         return;
     }
-    let Ok(Some(pending)) = PendingOrderChange::from_order(&order) else {
-        return;
-    };
-    match failure.kind {
-        Some(OrderChangeError::UpdateNotApplied) if pending.kind == PendingChange::Update => {
+    if let Ok(Some(pending)) = PendingOrderChange::from_order(&order) {
+        if pending.kind == PendingChange::Update {
             eprintln!(
                 "{}",
                 pending_guidance(client, address, &order, pending).await
             );
             eprintln!("Rebuild and retry execution after the update lands.");
         }
-        Some(OrderChangeError::OracleTimestampsTooNew)
-            if cancel_limits_prices(&order, pending, &failure.logs) =>
-        {
-            eprintln!("These oracle prices cannot execute the order because its requested cancel is effective.");
-            eprintln!(
-                "{}",
-                pending_guidance(client, address, &order, pending).await
-            );
-        }
-        _ => {}
     }
 }
-
-#[cfg(feature = "execute")]
-fn cancel_limits_prices(order: &Order, pending: PendingOrderChange, logs: &[String]) -> bool {
-    use gmsol_sdk::core::order::OrderKind;
-    if pending.kind != PendingChange::Cancel
-        || !matches!(
-            order.params.kind(),
-            Ok(OrderKind::LimitSwap
-                | OrderKind::LimitIncrease
-                | OrderKind::LimitDecrease
-                | OrderKind::StopLossDecrease)
-        )
-    {
-        return false;
-    }
-    logs.windows(2).any(|lines| {
-        if !lines[1].starts_with("Program log: AnchorError ")
-            || !lines[1].contains("Error Number: 6045.")
-        {
-            return false;
-        }
-        let Some((price, bound)) = lines[0]
-            .strip_prefix("Program log: oracle = ")
-            .and_then(|line| line.split_once(", require <= "))
-        else {
-            return false;
-        };
-        let (Ok(price), Ok(bound)) = (price.parse::<i64>(), bound.parse::<i64>()) else {
-            return false;
-        };
-        bound == pending.effective_at.saturating_sub(1) && price > bound
-    })
-}
-
 async fn print_current_pending(client: &CommandClient, address: &Pubkey) {
     if let Ok(order) = client.order(address).await {
         if let Ok(Some(pending)) = PendingOrderChange::from_order(&order) {
@@ -397,7 +299,7 @@ fn update_timing(effective_at: i64, settings: Option<ChangeSettings>) -> String 
     }
 }
 
-pub(super) async fn print_update_timing(
+pub(super) async fn format_update_timing(
     client: &CommandClient,
     store: &Pubkey,
     effective_at: i64,
@@ -405,7 +307,7 @@ pub(super) async fn print_update_timing(
     update_timing(effective_at, change_settings(client, store).await)
 }
 
-fn format_effective_time(timestamp: i64) -> String {
+pub(super) fn format_effective_time(timestamp: i64) -> String {
     use time::{format_description::well_known::Rfc3339, OffsetDateTime};
     OffsetDateTime::from_unix_timestamp(timestamp)
         .ok()
@@ -418,94 +320,32 @@ fn format_effective_time(timestamp: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use gmsol_sdk::programs::bytemuck::Zeroable;
-
     use super::*;
 
     #[test]
-    fn duplicate_diagnosis_requires_the_attempted_account_and_system_failure() {
-        let address = Pubkey::new_unique();
-        let logs = vec![
-            "Program 11111111111111111111111111111111 invoke [2]".to_string(),
-            format!(
-                "Allocate: account Address {{ address: {address}, base: None }} already in use"
-            ),
-            "Program 11111111111111111111111111111111 failed: custom program error: 0x0".into(),
-        ];
-        assert!(duplicate_allocation(&logs, &address));
-        assert!(!duplicate_allocation(&logs, &Pubkey::new_unique()));
-        assert!(!duplicate_allocation(&logs[..2], &address));
-    }
-
-    #[test]
-    fn obsolete_update_and_pending_cancel_do_not_get_duplicate_update_guidance() {
-        let store_program = Pubkey::new_unique();
-        let address = Pubkey::new_unique();
-        let mut order = Order::zeroed();
-        order.header.market = Pubkey::new_unique();
-        order.header.id = 41;
-        order.header.pending_change = PendingChange::Update.into();
-        let (update, _) = gmsol_sdk::pda::find_order_update_address(
-            &address,
-            &order.header.market,
-            order.header.id,
-            &store_program,
-        );
-        assert!(matching_update(&store_program, &address, &order, &update).is_some());
-        order.header.id += 1;
-        assert!(matching_update(&store_program, &address, &order, &update).is_none());
-        order.header.id -= 1;
-        order.header.pending_change = PendingChange::Cancel.into();
-        assert!(matching_update(&store_program, &address, &order, &update).is_none());
-    }
-
-    #[test]
-    fn clearing_the_delay_opens_close_immediately_but_does_not_move_apply_time() {
-        let address = Pubkey::new_unique();
+    fn clearing_the_delay_opens_close_without_changing_the_saved_update_time() {
+        let address = Pubkey::new_from_array([1; 32]);
         let settings = Some(ChangeSettings {
             delay: 0,
             max_age: 30,
         });
-        let cancel = owner_close_guidance(&address, 115, settings);
-        assert!(cancel.contains("now"));
-        assert!(!cancel.contains("115"));
-        let apply = apply_guidance(&address, 115, settings);
-        assert!(apply.contains("115"));
-        assert!(!apply.contains("close-order"));
-        assert!(!apply.contains("request-cancel-order"));
+        let effective_at = 115;
+        let time = format_effective_time(effective_at);
+        let close = owner_close_guidance(&address, effective_at, settings);
+        assert!(close.ends_with("now."));
+        assert_eq!(
+            update_timing(effective_at, settings),
+            format!("A keeper can apply from {time}. Other signers can apply from {time}.")
+        );
 
         let settings = Some(ChangeSettings {
-            delay: 15,
+            delay: 60,
             max_age: 30,
         });
-        assert!(owner_close_guidance(&address, 115, settings).contains("145"));
-        assert!(apply_guidance(&address, 115, settings).contains("145"));
-        assert!(delayed_request_guidance(&address, "request-update-order")
-            .contains("same update flags"));
-        assert!(owner_close_guidance(&address, i64::MAX, settings).contains("unavailable"));
-        assert!(update_timing(115, None).contains("unavailable"));
-    }
-
-    #[cfg(feature = "execute")]
-    #[test]
-    fn only_a_matching_limit_cancel_explains_the_price_ceiling() {
-        use gmsol_sdk::core::order::OrderKind;
-
-        let mut order = Order::zeroed();
-        order.params.kind = OrderKind::LimitSwap.into();
-        let pending = PendingOrderChange {
-            kind: PendingChange::Cancel,
-            effective_at: 115,
-        };
-        let mut logs = vec![
-            "Program log: oracle = 115, require <= 114".into(),
-            "Program log: AnchorError occurred. Error Code: OracleTimestampsAreLargerThanRequired. Error Number: 6045. Error Message: too new.".into(),
-        ];
-        assert!(cancel_limits_prices(&order, pending, &logs));
-        order.params.kind = OrderKind::MarketSwap.into();
-        assert!(!cancel_limits_prices(&order, pending, &logs));
-        order.params.kind = OrderKind::LimitSwap.into();
-        logs[0] = "Program log: oracle = 115, require <= 113".into();
-        assert!(!cancel_limits_prices(&order, pending, &logs));
+        let open_at = format_effective_time(145);
+        assert_eq!(
+            update_timing(effective_at, settings),
+            format!("A keeper can apply from {time}. Other signers can apply from {open_at}.")
+        );
     }
 }

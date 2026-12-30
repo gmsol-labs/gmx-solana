@@ -509,8 +509,7 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
     /// All transactions are built before any RPC submission. Build errors cause
     /// no sends and never fall back to v0 or split transactions. Results retain
     /// the same per-index, unresolved-send and abort semantics as
-    /// [`Self::send_all_with_opts_detailed`]. Confirmed V1 failures return [`crate::Error::Client`].
-    /// The caller supplies the blockhash so
+    /// [`Self::send_all_with_opts_detailed`]. The caller supplies the blockhash so
     /// its lifetime can be tracked when reconciling an unresolved signature.
     pub async fn send_all_v1_with_options(
         &self,
@@ -536,10 +535,7 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
                     "[batch {batch_idx}] v1 transaction {idx} failed");
             },
         )
-        .await
-        .into_iter()
-        .map(|result| result.map_err(crate::Error::into_legacy_send_error))
-        .collect())
+        .await)
     }
 
     /// Estimate fees, saturating unrepresentable v1 totals at `u64::MAX`.
@@ -617,7 +613,6 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
     /// |---|---|---|
     /// | `Ok(signature)` | sent and confirmed | no, it landed |
     /// | [`crate::Error::SendAborted`] | never sent: an earlier batch failed and `continue_on_error` is `false` | yes |
-    /// | [`crate::Error::TransactionFailed`] | landed and failed, with its signature | after addressing the on-chain error |
     /// | [`crate::Error::SendUnresolved`] | may have been sent, outcome unknown (e.g. send timed out, blockhash expired) | only after looking up `signature` |
     /// | any other `Err` | rejected by the RPC node (e.g. preflight), or failed on-chain | yes |
     ///
@@ -842,7 +837,6 @@ async fn send_transaction_batches_detailed<T: SerializableTransaction>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use solana_sdk::{instruction::InstructionError, transaction::TransactionError};
 
     fn ok_sig(slot: u64) -> Result<WithSlot<Signature>, crate::Error> {
         Ok(WithSlot::new(slot, Signature::new_unique()))
@@ -880,13 +874,7 @@ mod tests {
             let signature = *transaction.get_signature();
             match self.0[&signature] {
                 Outcome::Landed => Ok(WithSlot::new(1, signature)),
-                Outcome::Failed => Err(crate::Error::TransactionFailed {
-                    signature,
-                    source: TransactionError::InstructionError(
-                        0,
-                        InstructionError::InvalidAccountData,
-                    ),
-                }),
+                Outcome::Failed => Err(crate::Error::custom("failed")),
                 Outcome::Unresolved => Err(crate::Error::SendUnresolved {
                     signature,
                     source: Box::new(
@@ -1008,31 +996,6 @@ mod tests {
         let (sigs, err) = compress_send_results(results).unwrap_err();
         assert_eq!(sigs.len(), 1);
         assert_eq!(err.unresolved_signature(), Some(&signature));
-    }
-
-    #[tokio::test]
-    async fn failed_transaction_signature_survives_a_successful_setup() {
-        let (client, txns) = scripted_bundle(&[&[Outcome::Landed], &[Outcome::Failed]]);
-        let setup = txns[0][0].signatures[0];
-        let failed = txns[1][0].signatures[0];
-        let results = send_all_txns_detailed(
-            &client,
-            txns,
-            RpcSendTransactionConfig::default(),
-            false,
-            false,
-            None,
-        )
-        .await;
-        let (signatures, error) = compress_send_results(results).unwrap_err();
-        assert_eq!(*signatures[0].value(), setup);
-        assert!(matches!(
-            error,
-            crate::Error::TransactionFailed {
-                signature,
-                source: TransactionError::InstructionError(0, InstructionError::InvalidAccountData)
-            } if signature == failed
-        ));
     }
 
     #[test]
@@ -1427,13 +1390,6 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(tags(&results), expected_tags);
-            if matches!(outcome, Outcome::Failed) {
-                assert!(matches!(
-                    &results[0],
-                    Err(crate::Error::Client(error))
-                        if error.get_transaction_error() == Some(TransactionError::AccountNotFound)
-                ));
-            }
             assert_eq!(
                 submitted.lock().unwrap().len(),
                 if continue_on_error { 3 } else { 2 }

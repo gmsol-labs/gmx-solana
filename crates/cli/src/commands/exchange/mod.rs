@@ -1,8 +1,7 @@
 #[cfg(feature = "execute")]
 pub(crate) mod executor;
-mod order_change;
 
-use order_change::{OrderChangeCommand, OrderUpdateArgs, SwapUpdateArgs};
+mod order_change;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -13,7 +12,8 @@ use clap::ArgGroup;
 use eyre::OptionExt;
 use gmsol_sdk::{
     builders::{token::WrapNative, NonceBytes},
-    core::market::MarketMeta,
+    constants::MARKET_DECIMALS,
+    core::{market::MarketMeta, order::OrderKind},
     decode::gmsol::programs::GMSOLAccountData,
     model::PositionStateExt,
     ops::{
@@ -22,7 +22,10 @@ use gmsol_sdk::{
     },
     programs::{
         anchor_lang::prelude::Pubkey,
-        gmsol_store::{accounts::Market, types::DecreasePositionSwapType},
+        gmsol_store::{
+            accounts::Market,
+            types::{DecreasePositionSwapType, UpdateOrderParams},
+        },
     },
     serde::{serde_market::SerdeMarket, serde_position::SerdePosition, StringPubkey},
     solana_utils::{
@@ -34,6 +37,7 @@ use gmsol_sdk::{
     utils::{Amount, GmAmount, Lamport, Value},
 };
 use indexmap::IndexMap;
+use order_change::OrderChangeCommand;
 
 use crate::{
     commands::utils::{get_token_amount_with_token_map, token_amount, unit_price},
@@ -61,6 +65,8 @@ pub struct Exchange {
 
 #[derive(Debug, clap::Subcommand)]
 enum Command {
+    #[command(flatten)]
+    OrderChange(OrderChangeCommand),
     /// Fetches market accounts.
     Markets {
         #[arg(group = "market-address")]
@@ -217,8 +223,6 @@ enum Command {
         /// Whether to skip callback.
         skip_callabck: bool,
     },
-    #[command(flatten)]
-    OrderChange(OrderChangeCommand),
     /// Create a market increase order.
     MarketIncrease {
         /// The address of the market token of the position's market.
@@ -429,8 +433,23 @@ enum Command {
     },
     /// Update a limit or stop-loss order.
     UpdateOrder {
-        #[command(flatten)]
-        update: OrderUpdateArgs,
+        /// The address of the swap order to update.
+        address: Pubkey,
+        /// New Tigger price.
+        #[arg(long)]
+        price: Option<Value>,
+        /// Acceptable price.
+        #[arg(long)]
+        acceptable_price: Option<Value>,
+        /// Min output amount or value.
+        #[arg(long)]
+        min_output: Option<Amount>,
+        /// New size.
+        #[arg(long)]
+        size: Option<Value>,
+        /// Valid from this timestamp.
+        #[arg(long)]
+        valid_from_ts: Option<humantime::Timestamp>,
         #[command(flatten)]
         should_keep_position: ShouldKeepPosition,
     },
@@ -487,8 +506,14 @@ enum Command {
     },
     /// Update a limit swap order.
     UpdateSwap {
-        #[command(flatten)]
-        update: SwapUpdateArgs,
+        /// The address of the swap order to update.
+        address: Pubkey,
+        /// New limit price (`token_in` to `token_out` price).
+        #[arg(long)]
+        price: Option<Value>,
+        /// Valid from this timestamp.
+        #[arg(long)]
+        valid_from_ts: Option<humantime::Timestamp>,
     },
     /// Cancel an order if no position.
     /// Requires appropriate permissions.
@@ -737,7 +762,7 @@ impl super::Command for Exchange {
         let nonce = self.nonce.map(|nonce| nonce.to_bytes());
         let store = ctx.store();
         let client = ctx.client()?;
-        let token_map = match &self.command {
+        let mut token_map = match &self.command {
             Command::OrderChange(_)
             | Command::CloseOrder { .. }
             | Command::CloseDeposit { .. }
@@ -754,7 +779,12 @@ impl super::Command for Exchange {
                 acceptable_price,
                 ..
             } if collateral_withdrawal_amount.is_zero() && acceptable_price.is_none() => None,
-            Command::UpdateOrder { .. } | Command::UpdateSwap { .. } => None,
+            Command::UpdateOrder {
+                price,
+                acceptable_price,
+                ..
+            } if price.is_none() && acceptable_price.is_none() => None,
+            Command::UpdateSwap { price, .. } if price.is_none() => None,
             Command::Glv { command, .. } => match command {
                 GlvCommand::CloseDeposit { .. }
                 | GlvCommand::CloseWithdrawal { .. }
@@ -1632,13 +1662,79 @@ impl super::Command for Exchange {
                 bundle
             }
             Command::UpdateOrder {
-                update,
+                address,
+                price,
+                acceptable_price,
+                min_output,
+                size,
+                valid_from_ts,
                 should_keep_position,
             } => {
-                let address = &update.address;
                 let order = client.order(address).await?;
                 let kind = order.params.kind()?;
-                let params = update.params(client, store, &order, "update-swap").await?;
+                let market = if token_map.is_some() {
+                    let market_address = client.find_market_address(store, &order.market_token);
+                    Some(client.market(&market_address).await?)
+                } else {
+                    None
+                };
+                let min_output = match kind {
+                    OrderKind::LimitDecrease | OrderKind::StopLossDecrease => min_output
+                        .as_ref()
+                        .map(|value| value.to_u128(MARKET_DECIMALS))
+                        .transpose()?,
+                    OrderKind::LimitIncrease => {
+                        if let Some(amount) = min_output {
+                            if token_map.is_none() {
+                                token_map = Some(client.authorized_token_map(store).await?);
+                            }
+                            Some(
+                                get_token_amount_with_token_map(
+                                    amount,
+                                    &order.params.collateral_token,
+                                    token_map.as_ref().expect("must exist"),
+                                )?
+                                .into(),
+                            )
+                        } else {
+                            None
+                        }
+                    }
+                    OrderKind::LimitSwap => {
+                        eyre::bail!(
+                            "cannot update swap order with this command, use `update-swap` instead"
+                        );
+                    }
+                    kind => {
+                        eyre::bail!("{:?} is not updatable", kind);
+                    }
+                };
+                let params = UpdateOrderParams {
+                    size_delta_value: size.as_ref().map(|s| s.to_u128()).transpose()?,
+                    acceptable_price: acceptable_price
+                        .as_ref()
+                        .map(|price| {
+                            unit_price(
+                                price,
+                                token_map.as_ref().expect("must exist"),
+                                market.as_ref().expect("must exist"),
+                            )
+                        })
+                        .transpose()?,
+                    trigger_price: price
+                        .as_ref()
+                        .map(|price| {
+                            unit_price(
+                                price,
+                                token_map.as_ref().expect("must exist"),
+                                market.as_ref().expect("must exist"),
+                            )
+                        })
+                        .transpose()?,
+                    min_output,
+                    valid_from_ts: valid_from_ts.as_ref().map(to_unix_timestamp).transpose()?,
+                };
+
                 let mut bundle = client.bundle_with_options(options);
 
                 if !params.is_empty() {
@@ -1796,10 +1892,52 @@ impl super::Command for Exchange {
 
                 rpc.into_bundle_with_options(options)?
             }
-            Command::UpdateSwap { update } => {
-                let address = &update.address;
+            Command::UpdateSwap {
+                address,
+                price,
+                valid_from_ts,
+            } => {
                 let order = client.order(address).await?;
-                let params = update.params(client, store, &order).await?;
+                if !matches!(order.params.kind()?, OrderKind::LimitSwap) {
+                    eyre::bail!("the given order is not a limit-swap order");
+                }
+                let token_map = client
+                    .token_map(
+                        &client
+                            .authorized_token_map_address(store)
+                            .await?
+                            .ok_or_eyre("token map is not set")?,
+                    )
+                    .await?;
+                let min_output_amount = price
+                    .as_ref()
+                    .map(|price| {
+                        price_to_min_output_amount(
+                            &token_map,
+                            &order
+                                .tokens
+                                .initial_collateral
+                                .token()
+                                .ok_or_eyre("missing swap in token")?,
+                            order.params.initial_collateral_delta_amount,
+                            &order
+                                .tokens
+                                .final_output_token
+                                .token()
+                                .ok_or_eyre("missing swap out token")?,
+                            *price,
+                        )
+                        .ok_or_eyre("invalid price")
+                    })
+                    .transpose()?;
+                let params = UpdateOrderParams {
+                    size_delta_value: None,
+                    acceptable_price: None,
+                    trigger_price: None,
+                    min_output: min_output_amount.map(Into::into),
+                    valid_from_ts: valid_from_ts.as_ref().map(to_unix_timestamp).transpose()?,
+                };
+
                 client
                     .update_order(store, &order.market_token, address, params, None)
                     .await?
@@ -2313,30 +2451,14 @@ impl super::Command for Exchange {
         };
 
         if let Err(error) = client.send_or_serialize(bundle).await {
-            match &self.command {
-                Command::CloseOrder { order, .. } => {
-                    order_change::direct_failure(client, order, &error, "request-cancel-order")
-                        .await;
-                }
-                Command::UpdateOrder { update, .. } => {
-                    order_change::direct_failure(
-                        client,
-                        &update.address,
-                        &error,
-                        "request-update-order",
-                    )
-                    .await;
-                }
-                Command::UpdateSwap { update } => {
-                    order_change::direct_failure(
-                        client,
-                        &update.address,
-                        &error,
-                        "request-update-swap",
-                    )
-                    .await;
-                }
-                _ => {}
+            let request = match &self.command {
+                Command::CloseOrder { order, .. } => Some((order, "request-cancel-order")),
+                Command::UpdateOrder { address, .. } => Some((address, "request-update-order")),
+                Command::UpdateSwap { address, .. } => Some((address, "request-update-swap")),
+                _ => None,
+            };
+            if let Some((address, request)) = request {
+                order_change::direct_failure(client, address, &error, request).await;
             }
             return Err(error.into());
         }

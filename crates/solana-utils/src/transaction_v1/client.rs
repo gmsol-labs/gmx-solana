@@ -59,7 +59,6 @@ impl Transaction {
     /// An ambiguous send or confirmation failure returns
     /// [`crate::Error::SendUnresolved`] with the locally signed signature. Check
     /// that signature before retrying. V1 support must be enabled by the cluster.
-    /// A node rejection or a confirmed on-chain failure returns [`crate::Error::Client`].
     pub async fn send_and_confirm(
         &self,
         client: &RpcClient,
@@ -72,7 +71,6 @@ impl Transaction {
         client
             .send_and_confirm_transaction_detailed(self, config)
             .await
-            .map_err(crate::Error::into_legacy_send_error)
     }
 }
 

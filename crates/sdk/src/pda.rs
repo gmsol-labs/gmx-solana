@@ -67,7 +67,7 @@ pub const SHIFT_SEED: &[u8] = b"shift";
 /// Seed for [`Order`](store_accounts::Order).
 pub const ORDER_SEED: &[u8] = b"order";
 
-/// Seed for a delayed order update account.
+/// Seed for [`OrderUpdate`](store_accounts::OrderUpdate).
 pub const ORDER_UPDATE_SEED: &[u8] = b"order_update";
 
 /// Seed for [`Position`](store_accounts::Position).

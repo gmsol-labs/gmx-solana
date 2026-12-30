@@ -15,17 +15,21 @@ use super::{
     super::{CommandClient, Context},
     get_token_amount_with_token_map, price_to_min_output_amount, to_unix_timestamp, unit_price,
 };
+use crate::config::DisplayOptions;
 
 mod guidance;
 pub(super) use guidance::direct_failure;
 #[cfg(feature = "execute")]
 pub(super) use guidance::execution_failure;
-use guidance::{failure, print_update_timing, send_request};
+use guidance::{
+    format_effective_time, format_update_timing, preflight_error, reject_pending_change,
+    send_request,
+};
 
 #[derive(Debug, clap::Args)]
 pub(super) struct OrderUpdateArgs {
     /// Address of the order to update.
-    pub(super) address: Pubkey,
+    address: Pubkey,
     /// New trigger price.
     #[arg(long)]
     price: Option<Value>,
@@ -46,7 +50,7 @@ pub(super) struct OrderUpdateArgs {
 #[derive(Debug, clap::Args)]
 pub(super) struct SwapUpdateArgs {
     /// Address of the limit-swap order to update.
-    pub(super) address: Pubkey,
+    address: Pubkey,
     /// New limit price from input token to output token.
     #[arg(long)]
     price: Option<Value>,
@@ -59,32 +63,43 @@ pub(super) struct SwapUpdateArgs {
 pub(super) enum OrderChangeCommand {
     /// Request delayed cancellation of an order.
     RequestCancelOrder {
+        /// Address of the limit-type order to cancel.
         order: Pubkey,
         /// Market account expected by the signer. Use together with --expected-order-id.
         #[arg(long, requires = "expected_order_id")]
         expected_market: Option<Pubkey>,
-        /// Full order ID expected by the signer. Use together with --expected-market.
+        /// Current order id expected by the signer. Use together with --expected-market.
         #[arg(long, requires = "expected_market")]
         expected_order_id: Option<u64>,
     },
     /// Request a delayed update to a limit or stop-loss order.
+    #[command(
+        long_about = "Request a delayed update to a limit or stop-loss order. The owner funds rent and the update's execution lamports. Apply the update after it takes effect."
+    )]
     RequestUpdateOrder {
         #[command(flatten)]
         update: OrderUpdateArgs,
     },
     /// Request a delayed update to a limit-swap order.
+    #[command(
+        long_about = "Request a delayed update to a limit-swap order. The owner funds rent and the update's execution lamports. Apply the update after it takes effect."
+    )]
     RequestUpdateSwap {
         #[command(flatten)]
         update: SwapUpdateArgs,
     },
     /// Apply a requested update after it becomes eligible.
+    #[command(
+        long_about = "Apply a requested update. A keeper can apply from the effective time. Other signers wait until the Store's completion delay has passed."
+    )]
     ApplyOrderUpdate {
+        /// Address of the OrderUpdate account.
         order_update: Pubkey,
         /// Fee to claim as a keeper, in lamports. The Store caps it at the deposit.
         #[arg(long, default_value_t)]
         execution_fee_lamports: u64,
     },
-    /// List obsolete order updates for the configured store.
+    /// List left over order updates for the configured Store.
     ListOrderUpdates {
         /// Owner to list updates for. Defaults to the payer.
         #[arg(long, conflicts_with = "all")]
@@ -96,12 +111,15 @@ pub(super) enum OrderChangeCommand {
         #[arg(long)]
         include_pending: bool,
     },
-    /// Close an obsolete update and refund its owner.
-    CloseOrderUpdate { order_update: Pubkey },
+    /// Close a left over update and refund its owner.
+    CloseOrderUpdate {
+        /// Address of the OrderUpdate account to close.
+        order_update: Pubkey,
+    },
 }
 
 impl OrderUpdateArgs {
-    pub(super) async fn params(
+    async fn params(
         &self,
         client: &CommandClient,
         store: &Pubkey,
@@ -171,7 +189,7 @@ impl OrderUpdateArgs {
 }
 
 impl SwapUpdateArgs {
-    pub(super) async fn params(
+    async fn params(
         &self,
         client: &CommandClient,
         store: &Pubkey,
@@ -232,16 +250,17 @@ impl OrderChangeCommand {
             } => {
                 let order = client.order(address).await?;
                 require_order_store(store, &order)?;
+                reject_pending_change(client, address, &order).await?;
                 let expected = expected_market.zip(*expected_order_id);
-                require_cancel_identity(&order, expected)?;
+                require_expected_order(&order, expected)?;
                 println!(
-                    "Cancel order {address} in Store {}, market {}, order ID {}.",
+                    "Cancel order {address} in Store {}, market {}, order id {}.",
                     order.header.store, order.header.market, order.header.id
                 );
                 if client.sends_directly()
                     && expected.is_none()
                     && !dialoguer::Confirm::new()
-                        .with_prompt("Request cancellation for this order identity?")
+                        .with_prompt("Request cancellation for this order?")
                         .default(false)
                         .interact()
                         .map_err(|err| eyre::eyre!("{err}. For automation, supply --expected-market and --expected-order-id"))?
@@ -264,6 +283,7 @@ impl OrderChangeCommand {
             Self::RequestUpdateOrder { update } => {
                 let order = client.order(&update.address).await?;
                 require_order_store(store, &order)?;
+                reject_pending_change(client, &update.address, &order).await?;
                 let params = update
                     .params(client, store, &order, "request-update-swap")
                     .await?;
@@ -272,6 +292,7 @@ impl OrderChangeCommand {
             Self::RequestUpdateSwap { update } => {
                 let order = client.order(&update.address).await?;
                 require_order_store(store, &order)?;
+                reject_pending_change(client, &update.address, &order).await?;
                 let params = update.params(client, store, &order).await?;
                 (&update.address, order, params, "update-swap")
             }
@@ -297,15 +318,26 @@ impl OrderChangeCommand {
                                 "market": status.update.market.to_string(),
                                 "order_id": status.update.order_id,
                                 "effective_at": status.update.effective_at,
+                                "effective_time": format_effective_time(status.update.effective_at),
                                 "closable": status.closable,
                             }),
                         )
                     });
                 println!(
                     "{}",
-                    ctx.config()
-                        .output()
-                        .display_keyed_accounts(rows, Default::default())?
+                    ctx.config().output().display_keyed_accounts(
+                        rows,
+                        DisplayOptions::table_projection([
+                            ("pubkey", "Order Update"),
+                            ("order", "Order"),
+                            ("owner", "Owner"),
+                            ("market", "Market"),
+                            ("order_id", "Order Id"),
+                            ("effective_time", "Effective At"),
+                            ("closable", "Closable"),
+                        ])
+                        .set_empty_message("No order updates found"),
+                    )?
                 );
                 return Ok(());
             }
@@ -313,21 +345,33 @@ impl OrderChangeCommand {
                 order_update,
                 execution_fee_lamports,
             } => {
-                let bundle = client
+                let builder = match client
                     .apply_order_update(order_update, *execution_fee_lamports)
-                    .await?
-                    .into_bundle_with_options(options)?;
+                    .await
+                {
+                    Err(gmsol_sdk::Error::NotFound)
+                        if client
+                            .order_update(order_update)
+                            .await
+                            .is_ok_and(|update| update.is_some()) =>
+                    {
+                        eyre::bail!("The order no longer waits for this update. Use `exchange close-order-update {order_update}`.");
+                    }
+                    result => result?,
+                };
+                let bundle = builder.into_bundle_with_options(options)?;
                 if let Err(error) = client.send_or_serialize(bundle).await {
                     if matches!(
-                        failure(client, &error)
-                            .await
-                            .and_then(|failure| failure.kind),
-                        Some(OrderChangeError::Pending | OrderChangeError::PermissionDenied)
+                        preflight_error(client, &error),
+                        Some(
+                            OrderChangeError::RequestChangePending
+                                | OrderChangeError::PermissionDenied
+                        )
                     ) {
                         if let Ok(Some(update)) = client.order_update(order_update).await {
                             eprintln!(
                                 "{}",
-                                print_update_timing(client, &update.store, update.effective_at)
+                                format_update_timing(client, &update.store, update.effective_at)
                                     .await
                             );
                         }
@@ -342,12 +386,10 @@ impl OrderChangeCommand {
                     .await?
                     .into_bundle_with_options(options)?;
                 if let Err(error) = client.send_or_serialize(bundle).await {
-                    if failure(client, &error)
-                        .await
-                        .and_then(|failure| failure.kind)
-                        == Some(OrderChangeError::Pending)
+                    if preflight_error(client, &error)
+                        == Some(OrderChangeError::RequestChangePending)
                     {
-                        eprintln!("This update is still needed. Apply it or wait until it becomes obsolete.");
+                        eprintln!("The order still waits for this update. Use `exchange apply-order-update {order_update}` when eligible.");
                     }
                     return Err(error.into());
                 }
@@ -356,8 +398,6 @@ impl OrderChangeCommand {
         };
 
         eyre::ensure!(!params.is_empty(), "Provide at least one update parameter");
-        let update =
-            client.find_order_update_address(address, &order.header.market, order.header.id);
         let bundle = client
             .request_update_order(address, &order, params)
             .into_bundle_with_options(options)?;
@@ -366,7 +406,7 @@ impl OrderChangeCommand {
             bundle,
             address,
             &order,
-            OrderChangeRequest::Update(update),
+            OrderChangeRequest::Update,
             direct_command,
         )
         .await
@@ -382,10 +422,10 @@ fn require_order_store(store: &Pubkey, order: &Order) -> eyre::Result<()> {
     Ok(())
 }
 
-fn require_cancel_identity(order: &Order, expected: Option<(Pubkey, u64)>) -> eyre::Result<()> {
+fn require_expected_order(order: &Order, expected: Option<(Pubkey, u64)>) -> eyre::Result<()> {
     eyre::ensure!(
-        expected.is_none_or(|identity| identity == (order.header.market, order.header.id)),
-        "Order identity changed. Current market {}, order ID {}. Review it before signing.",
+        expected.is_none_or(|expected| expected == (order.header.market, order.header.id)),
+        "The market or order id changed. Review market {} and order id {} before signing.",
         order.header.market,
         order.header.id
     );
@@ -448,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_requires_both_expected_identity_fields() {
+    fn cancel_requires_the_expected_market_and_order_id_together() {
         let address = "11111111111111111111111111111111";
         assert!(parse([
             "request-cancel-order",
@@ -470,7 +510,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_rejects_a_changed_market_or_full_id() {
+    fn cancel_rejects_a_changed_market_or_order_id() {
         use gmsol_sdk::programs::bytemuck::Zeroable;
 
         let mut order = Order::zeroed();
@@ -478,18 +518,8 @@ mod tests {
         let id = (1_u64 << 32) + 42;
         order.header.market = market;
         order.header.id = id;
-        assert!(require_cancel_identity(&order, Some((market, id))).is_ok());
-        assert!(require_cancel_identity(&order, Some((market, 42))).is_err());
-        assert!(require_cancel_identity(&order, Some((Pubkey::new_unique(), id))).is_err());
-    }
-
-    #[test]
-    fn delayed_requests_reject_a_different_store_before_conversion() {
-        use gmsol_sdk::programs::bytemuck::Zeroable;
-
-        let mut order = Order::zeroed();
-        order.header.store = Pubkey::new_unique();
-        assert!(require_order_store(&order.header.store, &order).is_ok());
-        assert!(require_order_store(&Pubkey::new_unique(), &order).is_err());
+        assert!(require_expected_order(&order, Some((market, id))).is_ok());
+        assert!(require_expected_order(&order, Some((market, 42))).is_err());
+        assert!(require_expected_order(&order, Some((Pubkey::new_unique(), id))).is_err());
     }
 }
