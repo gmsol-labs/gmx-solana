@@ -2386,18 +2386,24 @@ pub mod gmsol_store {
 
     /// Update an order by the owner.
     ///
-    /// # Note
-    /// At zero request change delay, a successful direct update discards any
-    /// pending cancel or update. Setting the delay to zero alone does not
-    /// discard it. A discarded update's `OrderUpdate` account still holds its
-    /// deposit and rent; anyone can return its balance to the owner with
-    /// [`close_order_update`](crate::gmsol_store::close_order_update).
-    ///
     /// # Accounts
     /// *[See the documentation for the accounts.](UpdateOrderV2)*
     ///
     /// # Arguments
     /// - `params`: Update Order Parameters.
+    ///
+    /// # Note
+    /// While the store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay)
+    /// is zero, a successful direct update drops any pending cancel or update.
+    /// Setting the delay to zero alone leaves the pending change in place.
+    /// The `OrderUpdate` account of a dropped update keeps its deposit and rent
+    /// until anyone closes it with
+    /// [`close_order_update`](crate::gmsol_store::close_order_update), which returns
+    /// that balance to the owner.
+    ///
+    /// With a nonzero delay, the owner can use
+    /// [`request_update_order`](crate::gmsol_store::request_update_order) only when
+    /// the order has no pending cancel or update.
     ///
     /// # Errors
     /// - The [`owner`](UpdateOrderV2::owner) must be a signer and the owner of the `order`.
@@ -2411,8 +2417,7 @@ pub mod gmsol_store {
     /// - The feature must be enabled in the `store` for updating the given kind of `order`.
     /// - The updated parameters must be valid for the order type.
     /// - The store's [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay)
-    ///   must be zero, whether or not a cancel or update is pending on the `order`.
-    ///   Otherwise the owner uses [`request_update_order`](crate::gmsol_store::request_update_order).
+    ///   must be zero.
     pub fn update_order_v2(ctx: Context<UpdateOrderV2>, params: UpdateOrderParams) -> Result<()> {
         UpdateOrderV2::invoke(ctx, &params)
     }
