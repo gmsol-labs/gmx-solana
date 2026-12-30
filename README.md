@@ -191,6 +191,10 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 
 - GM tokens could become illiquid due to high pnl factor or high reserved usd. Users can deposit illiquid GM tokens into GLV and withdraw liquidity from a different market, leaving the GLV with illiquid tokens. The glv_max_market_token_value and glv_max_market_token_amount parameters should account for the riskiness of a market to avoid having too many GM tokens from a risky market.
 
+### Request Change Delay Rollback
+
+- A Store version from before request change delay support does not honor pending changes or the position's invalidated order ids. Before rolling back, set `RequestChangeDelay` to `0` on a version that supports it. Confirm no order has a pending cancel or update, all `OrderUpdate` accounts are closed, and no position has a nonzero `invalidated_increase_order_id` or `invalidated_decrease_order_id`. At zero delay, anyone can apply a due update with `apply_order_update` or close a left-over update with `close_order_update`. The owner can also drop a pending update with `update_order_v2` or close the order with `close_order_v2`, including one with a pending cancel. Invalidation ids persist until the position account closes. At zero delay, the owner can close an empty position after its minimum age, or a full close can remove the account if `should_keep_position_account` is unset.
+
 ## Development
 
 ### Prerequisites
