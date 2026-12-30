@@ -2123,7 +2123,7 @@ impl super::Command for Exchange {
                         }
                         executor.execute(builder, options).await?;
                     }
-                    GMSOLAccountData::Order(_) => {
+                    GMSOLAccountData::Order(order) => {
                         let mut builder = client.execute_order(
                             store,
                             oracle,
@@ -2136,7 +2136,7 @@ impl super::Command for Exchange {
                         }
                         builder.close(!*skip_close);
                         if let Err(error) = executor.execute(builder, options).await {
-                            order_change::execution_failure(client, address, &error).await;
+                            order_change::execution_failure(client, address, &order, &error).await;
                             return Err(error.into());
                         }
                     }

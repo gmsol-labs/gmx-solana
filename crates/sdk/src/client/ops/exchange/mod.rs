@@ -356,9 +356,15 @@ pub trait ExchangeOps<C> {
     fn close_order(&self, order: &Pubkey) -> crate::Result<CloseOrderBuilder<C>>;
 
     /// Request cancellation of the order identified by the captured market and ID.
+    ///
+    /// The owner signs for the market and full order ID in the supplied snapshot.
+    /// Use a Store that supports the market-and-ID cancel instruction.
     fn request_cancel_order(&self, address: &Pubkey, order: &Order) -> TransactionBuilder<'_, C>;
 
     /// Request a delayed update using the captured order to derive the update account.
+    ///
+    /// The owner signs and funds the update PDA's rent plus a separate deposit equal
+    /// to the order's maximum execution lamports. Requesting does not apply the edit.
     fn request_update_order(
         &self,
         address: &Pubkey,
@@ -366,14 +372,20 @@ pub trait ExchangeOps<C> {
         params: UpdateOrderParams,
     ) -> TransactionBuilder<'_, C>;
 
-    /// Apply the requested update. The Store caps a keeper's fee claim at the deposit.
+    /// Apply the update at the given update PDA.
+    ///
+    /// A keeper can sign from the effective time. Other signers wait for the Store's
+    /// completion window. The Store caps a keeper's lamport claim at the deposit
+    /// and returns the remaining balance to the original owner.
     fn apply_order_update(
         &self,
         address: &Pubkey,
         execution_fee: u64,
     ) -> impl Future<Output = crate::Result<TransactionBuilder<'_, C>>>;
 
-    /// Close an obsolete update and return the balance to its original owner.
+    /// Close an obsolete update at the given update PDA and refund its original owner.
+    ///
+    /// Any payer can submit cleanup once the order no longer waits for that update.
     fn close_order_update(
         &self,
         address: &Pubkey,

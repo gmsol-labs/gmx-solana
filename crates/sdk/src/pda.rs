@@ -67,6 +67,9 @@ pub const SHIFT_SEED: &[u8] = b"shift";
 /// Seed for [`Order`](store_accounts::Order).
 pub const ORDER_SEED: &[u8] = b"order";
 
+/// Seed for a delayed order update account.
+pub const ORDER_UPDATE_SEED: &[u8] = b"order_update";
+
 /// Seed for [`Position`](store_accounts::Position).
 pub const POSITION_SEED: &[u8] = b"position";
 
@@ -282,7 +285,7 @@ pub fn find_order_update_address(
 ) -> (Pubkey, u8) {
     Pubkey::find_program_address(
         &[
-            b"order_update",
+            ORDER_UPDATE_SEED,
             order.as_ref(),
             market.as_ref(),
             &order_id.to_le_bytes(),

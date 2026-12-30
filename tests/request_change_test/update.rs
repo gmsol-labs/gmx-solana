@@ -5,6 +5,7 @@ use gmsol_programs::{anchor_lang::error::ErrorCode, gmsol_store::types::UpdateOr
 use gmsol_sdk::{client::ops::ExchangeOps, constants::MARKET_USD_UNIT};
 use gmsol_store::CoreError;
 use gmsol_utils::{action::ActionState, config::ActionDisabledFlag};
+use solana_sdk::pubkey::Pubkey;
 
 use super::{
     assert_core_error, assert_execution_error, request_change_deployment, setup::Deployment,
@@ -24,6 +25,30 @@ const UPDATED_LIMIT_TRIGGER_PRICE_USD: u128 = 500_000;
 /// The trigger price an update sets on a stop loss, in USD. The stop loss still
 /// does not execute.
 const UPDATED_STOP_LOSS_TRIGGER_PRICE_USD: u128 = 2;
+
+#[test]
+fn delayed_order_errors_match_store_allocations() {
+    use gmsol_sdk::client::order_change::OrderChangeError as ClientError;
+
+    for (store, client) in [
+        (CoreError::RequestChangePending, ClientError::Pending),
+        (
+            CoreError::OrderUpdateNotApplied,
+            ClientError::UpdateNotApplied,
+        ),
+        (CoreError::RequestChangeDelayed, ClientError::Delayed),
+        (CoreError::RequestChangeNotDelayed, ClientError::NotDelayed),
+        (CoreError::OrderIdMismatched, ClientError::OrderIdMismatched),
+        (CoreError::MarketMismatched, ClientError::MarketMismatched),
+        (CoreError::PermissionDenied, ClientError::PermissionDenied),
+        (
+            CoreError::OracleTimestampsAreLargerThanRequired,
+            ClientError::OracleTimestampsTooNew,
+        ),
+    ] {
+        assert_eq!(ClientError::from_store_code(store.into()), Some(client));
+    }
+}
 
 fn trigger_update(trigger_price: u128) -> UpdateOrderParams {
     UpdateOrderParams {
@@ -87,6 +112,10 @@ async fn requesting_an_update_keeps_the_order_as_it_was() -> eyre::Result<()> {
     assert_eq!(after.header.id, before.header.id);
     assert_eq!(after.header.updated_at, before.header.updated_at);
     assert_eq!(after.params.trigger_price, before.params.trigger_price);
+    assert_eq!(
+        after.header.pending_change,
+        u8::from(gmsol_utils::action::PendingChange::Update)
+    );
     assert_eq!(after.header.pending_effective_at, requested.effective_at);
 
     Ok(())
@@ -478,8 +507,8 @@ async fn check_keeper_apply_payment(deployment: &Deployment, claim: u64) -> eyre
     let keeper_lamports = rpc.get_balance(&keeper.payer()).await?;
 
     wait_for_clock(&keeper, requested.effective_at).await?;
-    let signature = deployment
-        .apply_order_update(&keeper, &order, claim)
+    let signature = keeper
+        .apply_order_update(&update, claim)
         .await?
         .send()
         .await?;
@@ -530,7 +559,7 @@ async fn others_apply_unpaid() -> eyre::Result<()> {
     let _enter = span.enter();
 
     let anyone = deployment.funded_client().await?;
-    let (owner, order, update, requested) = requested_update(deployment).await?;
+    let (owner, _, update, requested) = requested_update(deployment).await?;
     let update_lamports = anyone.rpc().get_balance(&update).await?;
     let owner_lamports = anyone.rpc().get_balance(&owner.payer()).await?;
 
@@ -541,8 +570,8 @@ async fn others_apply_unpaid() -> eyre::Result<()> {
             .saturating_add_unsigned(TEST_ORACLE_MAX_AGE),
     )
     .await?;
-    deployment
-        .apply_order_update(&anyone, &order, EXECUTION_FEE_LAMPORTS)
+    anyone
+        .apply_order_update(&update, EXECUTION_FEE_LAMPORTS)
         .await?
         .send()
         .await?;
@@ -765,6 +794,24 @@ async fn leftover_update_is_closable_once_its_order_address_is_reused() -> eyre:
     let header = owner.order(&reused).await?.header;
     let own_update = deployment.order_update_address(&reused, &header.market, header.id);
     assert_ne!(own_update, update);
+    let updates = owner
+        .order_updates(&deployment.store, Some(&owner.payer()))
+        .await?
+        .into_value();
+    assert!(updates[&update].closable);
+    assert!(!updates[&own_update].closable);
+    let other_owner = Pubkey::new_unique();
+    let other_store = Pubkey::new_unique();
+    assert!(owner
+        .order_updates(&deployment.store, Some(&other_owner))
+        .await?
+        .into_value()
+        .is_empty());
+    assert!(owner
+        .order_updates(&other_store, Some(&owner.payer()))
+        .await?
+        .into_value()
+        .is_empty());
 
     deployment
         .close_order_update(&keeper, &owner.payer(), &order, &update)

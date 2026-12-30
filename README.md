@@ -230,14 +230,23 @@ gmsol -V
 #### Delayed order changes
 
 When the Store enables a request change delay, use `gmsol exchange request-cancel-order <ORDER>`
-to schedule a limit-order cancel. Run `gmsol exchange close-order <ORDER>` after the effective time
-plus the Store's completion window. For a delayed edit, use `request-update-order` or
-`request-update-swap` with the corresponding direct command's order update options.
-The confirmed request prints its effective time and, for an update, its update account address.
+to schedule a limit-order cancel as its owner. Review and confirm the Store, market account,
+and current order ID before sending. For automation, specify both `--expected-market` and
+`--expected-order-id` to approve that identity. Run `gmsol exchange close-order <ORDER>` at
+the effective time plus the Store's completion window, or immediately if the delay is disabled.
+
+For a delayed edit, use `gmsol exchange request-update-order <ORDER> --size 20` or
+`gmsol exchange request-update-swap <ORDER> --price 1.2`. The owner funds the update account's
+rent and a separate deposit equal to the order's maximum execution lamports. The delayed
+position edit does not accept `--keep-position` or `--close-position`. A direct request
+prints the effective time when its confirmed receipt is available. If the receipt is
+unavailable, check the printed signature before retrying. The current order status can
+help with recovery, while a serialized request or a buffered proposal still needs execution.
 
 Use `gmsol exchange apply-order-update <ORDER_UPDATE>` to apply the edit. A keeper can apply at the
-effective time. Other signers can apply after the completion window. A keeper may opt in to a fee
-with `--execution-fee-lamports`, capped at the deposit. The remainder returns to the owner.
+effective time. Other signers can apply at the effective time plus the completion window.
+A keeper's fee claim defaults to zero. Use `--execution-fee-lamports` to opt in to a claim
+capped at the deposit. The remainder returns to the owner.
 If keeper execution reports `OrderUpdateNotApplied`, apply the update and rebuild the execution
 against the updated order.
 
@@ -245,8 +254,10 @@ Use `gmsol exchange list-order-updates` to discover obsolete updates and
 `gmsol exchange close-order-update <ORDER_UPDATE>` to return their rent and deposit to the owner.
 At zero delay, use `close-order`, `update-order`, and `update-swap` directly.
 
-Rust callers can use the delayed methods on `ExchangeOps` and the lookup and receipt helpers on
-`Client`. Build the request using the order snapshot shown to the signer.
+Rust callers can use the delayed methods on `ExchangeOps` and the lookup helpers on
+`Client` with the `client` feature. Confirmed receipt decoding also needs `decode`. Build
+the request using the order snapshot approved by the signer. Cancel requires the Store
+interface that validates the specified market account and full order ID.
 
 ### Troubleshooting
 

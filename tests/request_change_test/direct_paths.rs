@@ -169,18 +169,32 @@ async fn a_cleared_delay_lets_the_owner_update_over_a_requested_update() -> eyre
     let order = deployment
         .create_limit_increase(&owner, &market_token, false)
         .await?;
-    let params = UpdateOrderParams {
-        trigger_price: Some(UPDATED_TRIGGER_PRICE),
+    let requested_params = UpdateOrderParams {
+        trigger_price: Some(UPDATED_TRIGGER_PRICE + 1),
         ..Default::default()
     };
     let before = owner.order(&order).await?;
     owner
-        .request_update_order(&order, &before, params.clone())
+        .request_update_order(&order, &before, requested_params)
         .send()
         .await?;
+    let update = owner.find_order_update_address(&order, &before.header.market, before.header.id);
+    let reserved_id = owner
+        .order_update(&update)
+        .await?
+        .expect("requested update")
+        .next_id;
+    assert_eq!(
+        owner.order(&order).await?.header.pending_change,
+        u8::from(gmsol_utils::action::PendingChange::Update)
+    );
 
     deployment
         .with_request_change_delay(0, async {
+            let params = UpdateOrderParams {
+                trigger_price: Some(UPDATED_TRIGGER_PRICE),
+                ..Default::default()
+            };
             owner
                 .update_order(&deployment.store, &market_token, &order, params, None)
                 .await?
@@ -193,9 +207,9 @@ async fn a_cleared_delay_lets_the_owner_update_over_a_requested_update() -> eyre
     assert_eq!(directly_updated.header.pending_change, 0);
     assert_eq!(directly_updated.params.trigger_price, UPDATED_TRIGGER_PRICE);
     assert_ne!(directly_updated.header.id, before.header.id);
+    assert_ne!(directly_updated.header.id, reserved_id);
 
     // The requested update was dropped, so anyone may clean it up.
-    let update = owner.find_order_update_address(&order, &before.header.market, before.header.id);
     let updates = owner
         .order_updates(&deployment.store, Some(&owner.payer()))
         .await?

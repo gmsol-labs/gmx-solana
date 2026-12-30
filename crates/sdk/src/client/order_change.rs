@@ -16,7 +16,7 @@ use solana_account_decoder::{UiAccount, UiAccountEncoding};
 use solana_client::{
     rpc_config::RpcAccountInfoConfig,
     rpc_filter::{Memcmp, RpcFilterType},
-    rpc_request::RpcRequest,
+    rpc_request::{RpcRequest, MAX_MULTIPLE_ACCOUNTS},
     rpc_response::Response,
 };
 use solana_sdk::{account::Account, pubkey::Pubkey, signer::Signer};
@@ -143,7 +143,7 @@ impl<C: Deref<Target = impl Signer> + Clone> Client<C> {
             ..Default::default()
         };
         let mut orders = BTreeMap::new();
-        for addresses in addresses.chunks(100) {
+        for addresses in addresses.chunks(MAX_MULTIPLE_ACCOUNTS) {
             let keys = addresses
                 .iter()
                 .map(ToString::to_string)
@@ -228,6 +228,8 @@ pub enum OrderChangeError {
     MarketMismatched,
     /// The caller is not permitted to apply yet.
     PermissionDenied,
+    /// The oracle timestamps exceed the order's allowed upper bound.
+    OracleTimestampsTooNew,
 }
 
 impl OrderChangeError {
@@ -242,6 +244,7 @@ impl OrderChangeError {
             6146 => Self::OrderIdMismatched,
             6024 => Self::MarketMismatched,
             6004 => Self::PermissionDenied,
+            6045 => Self::OracleTimestampsTooNew,
             _ => return None,
         })
     }
@@ -300,6 +303,77 @@ impl OrderChangeError {
             }
         }
         None
+    }
+}
+
+/// Logs and Store-attributed error for a rejected order change or execution.
+pub struct OrderChangeFailure {
+    /// Store error when the transaction status and logs support attribution.
+    pub kind: Option<OrderChangeError>,
+    /// Preflight or confirmed transaction logs.
+    pub logs: Vec<String>,
+}
+
+impl<C: Deref<Target = impl Signer> + Clone> Client<C> {
+    /// Read diagnostics for a preflight rejection or the exact failed signature.
+    ///
+    /// Returns no diagnostics when the outcome is unresolved or confirmed metadata is unavailable.
+    pub async fn order_change_failure(&self, error: &crate::Error) -> Option<OrderChangeFailure> {
+        use gmsol_solana_utils::Error as UtilsError;
+        use solana_client::{
+            client_error::ClientErrorKind,
+            rpc_config::RpcTransactionConfig,
+            rpc_request::{RpcError, RpcResponseErrorData},
+        };
+        use solana_sdk::commitment_config::CommitmentConfig;
+        use solana_transaction_status::{
+            option_serializer::OptionSerializer, UiTransactionEncoding,
+        };
+
+        let store = self.store_program_id();
+        match error {
+            crate::Error::Anchor(anchor) => Some(OrderChangeFailure {
+                kind: OrderChangeError::from_preflight(error, store),
+                logs: anchor.logs.clone(),
+            }),
+            crate::Error::SolanaUtils(UtilsError::Client(error)) => {
+                let ClientErrorKind::RpcError(RpcError::RpcResponseError {
+                    data: RpcResponseErrorData::SendTransactionPreflightFailure(simulation),
+                    ..
+                }) = error.kind()
+                else {
+                    return None;
+                };
+                Some(OrderChangeFailure {
+                    kind: None,
+                    logs: simulation.logs.clone()?,
+                })
+            }
+            crate::Error::SolanaUtils(UtilsError::TransactionFailed { signature, source }) => {
+                let transaction = self
+                    .rpc()
+                    .get_transaction_with_config(
+                        signature,
+                        RpcTransactionConfig {
+                            encoding: Some(UiTransactionEncoding::Base64),
+                            commitment: Some(CommitmentConfig::confirmed()),
+                            max_supported_transaction_version: Some(0),
+                        },
+                    )
+                    .await
+                    .ok()?;
+                let meta = transaction.transaction.meta?;
+                if meta.err.as_ref() != Some(source) {
+                    return None;
+                }
+                let kind = OrderChangeError::from_confirmed(&meta, store);
+                let OptionSerializer::Some(logs) = meta.log_messages else {
+                    return None;
+                };
+                Some(OrderChangeFailure { kind, logs })
+            }
+            _ => None,
+        }
     }
 }
 
@@ -505,6 +579,15 @@ mod tests {
             OrderChangeError::from_confirmed(&meta(failure(6139)), &store),
             Some(OrderChangeError::Pending)
         );
+        assert_eq!(
+            OrderChangeError::from_confirmed(&meta(failure(6139)), &Pubkey::new_unique()),
+            None
+        );
+        let no_logs = UiTransactionStatusMeta::from(TransactionStatusMeta {
+            status: failure(6139),
+            ..Default::default()
+        });
+        assert_eq!(OrderChangeError::from_confirmed(&no_logs, &store), None);
         assert_eq!(
             OrderChangeError::from_confirmed(&meta(failure(6140)), &store),
             None
