@@ -698,10 +698,6 @@ pub mod gmsol_store {
     ///   [`ActionDisabledFlag`](crate::states::feature::ActionDisabledFlag).
     /// - `enable`: If true, enables the feature. If false, disables it.
     ///
-    /// # Note
-    /// For orders, disabling `Cancel` still lets the owner cancel an order that
-    /// a present position shows was invalidated by a full close or position cut.
-    ///
     /// # Errors
     /// - The [`authority`](ToggleFeature::authority) must be a signer and have the
     ///   FEATURE_KEEPER role in the store.
@@ -2277,8 +2273,8 @@ pub mod gmsol_store {
     ///     delay is not zero. With a cancel requested,
     ///     [`Store::request_change_completion_delay`](crate::states::Store::request_change_completion_delay)
     ///     must have passed since it took effect.
-    /// - For a pending order, the order kind's `Cancel` flag must be enabled unless the
-    ///   owner is completing a cancel previously requested with
+    /// - The feature must be enabled for closing the given kind of `order`, unless the owner
+    ///   completes a cancel requested with
     ///   [`request_cancel_order`](crate::gmsol_store::request_cancel_order).
     /// - The accounts related to callback must be provided if
     ///   [`callback_authority`](CloseOrderV2::callback_authority) is provided.
@@ -2348,11 +2344,11 @@ pub mod gmsol_store {
     ///   outdated by a cluster restart.
     /// - The [`order`](CancelOrderIfNoPosition::order) must be initialized and owned by the
     ///   `store`. It must be in the pending state.
-    /// - If the position is missing and the owner is the authority, the order kind's
-    ///   `Cancel` flag must be enabled.
     /// - The [`position`](CancelOrderIfNoPosition::position) must be recorded in the order.
     ///   It must be owned by the system program (i.e., considered to be missing), or be a
     ///   position account that invalidated the `order`.
+    /// - If the position is missing and the owner is the authority, the order kind's
+    ///   `Cancel` flag must be enabled.
     pub fn cancel_order_if_no_position(ctx: Context<CancelOrderIfNoPosition>) -> Result<()> {
         CancelOrderIfNoPosition::invoke(ctx)
     }

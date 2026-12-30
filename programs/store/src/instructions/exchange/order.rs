@@ -745,7 +745,15 @@ impl<'info> internal::Close<'info, Order> for CloseOrderV2<'info> {
                 .pending_effective_at(PendingChange::Cancel)?
                 .is_none()
             {
-                validate_order_cancel_enabled(store, order.params().kind()?)?;
+                store.validate_feature_enabled(
+                    order
+                        .params()
+                        .kind()?
+                        .try_into()
+                        .map_err(CoreError::from)
+                        .map_err(|err| error!(err))?,
+                    ActionDisabledFlag::Cancel,
+                )?;
             }
         }
         Ok(())
@@ -1183,14 +1191,6 @@ impl UpdateOrderV2<'_> {
     }
 }
 
-fn validate_order_cancel_enabled(store: &Store, kind: OrderKind) -> Result<()> {
-    let domain = kind
-        .try_into()
-        .map_err(CoreError::from)
-        .map_err(|err| error!(err))?;
-    store.validate_feature_enabled(domain, ActionDisabledFlag::Cancel)
-}
-
 /// The accounts definition for the [`cancel_order_if_no_position`](crate::gmsol_store::cancel_order_if_no_position)
 /// instruction.
 #[derive(Accounts)]
@@ -1247,10 +1247,18 @@ impl CancelOrderIfNoPosition<'_> {
                 CoreError::OrderNotInvalidatedByPosition
             );
         } else if is_owner {
-            // Apply the `Cancel` flag only to owner cancels through a missing position.
             let order = accounts.order.load()?;
+            // Keep the pending-state error for orders that cannot be cancelled again.
             if order.header.action_state()?.is_pending() {
-                validate_order_cancel_enabled(store, order.params().kind()?)?;
+                store.validate_feature_enabled(
+                    order
+                        .params()
+                        .kind()?
+                        .try_into()
+                        .map_err(CoreError::from)
+                        .map_err(|err| error!(err))?,
+                    ActionDisabledFlag::Cancel,
+                )?;
             }
         }
 
@@ -1307,8 +1315,8 @@ impl CloseEmptyPosition<'_> {
         let closable_after = position.created_at.saturating_add(min_age);
         require_gte!(now, closable_after, CoreError::PreconditionsAreNotMet);
 
-        // Closing the account would let the owner cancel the pending orders on it
-        // at once, so it is refused while the request change delay is not zero.
+        // Closing the account cancels every pending order on the position at
+        // once, so it is refused while the request change delay is not zero.
         require_eq!(
             store.request_change_delay(),
             0,

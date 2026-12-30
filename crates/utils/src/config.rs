@@ -9,8 +9,6 @@ pub enum ConfigError {
 }
 
 /// Domain Disabled Flag.
-///
-/// For orders, the domain is selected by the kind of the order.
 #[derive(Clone, Copy, strum::EnumString, strum::Display)]
 #[repr(u8)]
 #[non_exhaustive]

@@ -60,7 +60,10 @@ static LIQUIDATION_LOCK: Mutex<()> = Mutex::const_new(());
 
 /// Give `owner` the lamports of another funded client, for the rent of the
 /// orders a test keeps open.
-async fn add_lamports(deployment: &Deployment, owner: &Client<SignerRef>) -> eyre::Result<()> {
+pub(super) async fn add_lamports(
+    deployment: &Deployment,
+    owner: &Client<SignerRef>,
+) -> eyre::Result<()> {
     deployment
         .client
         .transfer(&owner.payer(), Deployment::FUNDED_CLIENT_LAMPORTS)?
@@ -76,7 +79,7 @@ async fn rent_exempt_balance(client: &Client<SignerRef>, account: &Pubkey) -> ey
 }
 
 /// Create a market decrease of the whole long position of `owner`.
-async fn create_full_decrease(
+pub(super) async fn create_full_decrease(
     deployment: &Deployment,
     owner: &Client<SignerRef>,
     market_token: &Pubkey,
@@ -97,7 +100,7 @@ async fn create_full_decrease(
 }
 
 /// Execute `order` as the keeper with prices from after its last update.
-async fn execute(
+pub(super) async fn execute(
     deployment: &Deployment,
     owner: &Client<SignerRef>,
     order: &Pubkey,
