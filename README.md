@@ -143,11 +143,9 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 [treasury-program-link]: https://explorer.solana.com/address/GTuvYD5SxkTq4FLG6JV1FQ5dkczr1AfgDcBHaFsBdtBg/anchor-program
 [gmx-solana-programs-link]: https://github.com/gmsol-labs/gmx-solana-programs
 
-### Programs that own limit-type orders
+## Enabling Request Change Delay
 
-Before enabling `RequestChangeDelay`, including re-enabling it, verify that every known integration owning limit-type orders through a PDA can sign or forward `request_cancel_order` for that PDA and then close the order after the completion delay. An integration that cannot do this must close its open limit-type orders while the delay is zero and stop placing them before the delay is enabled. This applies to existing and newly placed orders.
-
-While the delay is not zero, a pending limit-type order cannot be closed directly by its owner without a requested cancel. An integration that cannot request one may leave collateral in escrow until the order executes or can otherwise be cancelled. The Treasury creates only market swaps; under a delay, its `cancel_swap` waits for `RequestExpiration` instead.
+Before setting `RequestChangeDelay` above zero, including after it has been turned off, verify every known program that owns limit-type orders through a program-derived address (PDA). Each program must demonstrate that it can sign `request_cancel_order` for its PDA with `invoke_signed` and sign `close_order_v2` once the cancel can be completed. If it cannot, stop new placement and close its open limit-type orders while the delay is zero. Require the same demonstration before a program starts or resumes placing these orders while the delay is enabled.
 
 ## Known Issues
 
@@ -164,6 +162,8 @@ While the delay is not zero, a pending limit-type order cannot be closed directl
 - Orders may be prevented from execution by a malicious user intentionally causing a market to be unbalanced resulting in a high price impact, this should be costly and difficult to benefit from.
 
 ### Request Change Delay
+
+- While `RequestChangeDelay` is not zero, a program that owns a pending limit-type order through a PDA needs that PDA's signature to request its cancellation. Without that route, collateral can remain in escrow until the order executes, a keeper can cancel it, or the owner closes it after the delay returns to zero. The Treasury only places market swaps, and its `cancel_swap` waits for `RequestExpiration` while the delay is not zero.
 
 - While `RequestChangeDelay` is not zero, a liquidation or auto-deleveraging that empties a position invalidates the pending orders on it at once, without waiting for the delay. An owner who gets their own position liquidated cancels its orders this way, at the cost of the liquidation.
 
