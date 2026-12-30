@@ -7,6 +7,8 @@ use gmsol_sdk::{
     solana_utils::solana_sdk::signer::Signer,
 };
 
+mod upgrade_reserved_bytes;
+
 /// Inspects protocol data.
 #[derive(Debug, clap::Args)]
 pub struct Inspect {
@@ -23,6 +25,10 @@ enum Command {
     },
     /// Inspect an account.
     Account { address: Pubkey },
+    /// Check the request-change reserves before the first Store upgrade that reads them.
+    ///
+    /// Uses finalized RPC reads and reports coverage as JSON.
+    UpgradeReservedBytes,
     /// Inspect events that related to the given account.
     Events {
         address: Pubkey,
@@ -115,14 +121,18 @@ impl SelectProgram {
 
 impl super::Command for Inspect {
     fn is_client_required(&self) -> bool {
-        true
+        !matches!(self.command, Command::UpgradeReservedBytes)
     }
 
     async fn execute(&self, ctx: super::Context<'_>) -> eyre::Result<()> {
+        if matches!(self.command, Command::UpgradeReservedBytes) {
+            return upgrade_reserved_bytes::execute(ctx.config(), *ctx.store()).await;
+        }
         let client = ctx.client()?;
         let store = ctx.store();
 
         match &self.command {
+            Command::UpgradeReservedBytes => unreachable!(),
             Command::Address { kind } => {
                 let address = match kind {
                     AddressKind::EventAuthority => client.store_event_authority(),
