@@ -157,6 +157,12 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 
 - Orders may be prevented from execution by a malicious user intentionally causing a market to be unbalanced resulting in a high price impact, this should be costly and difficult to benefit from.
 
+### Pending Request Timing
+
+- While `RequestChangeDelay` is not zero, the earliest owner close time for a pending market order, deposit, withdrawal, shift, GLV deposit or GLV withdrawal is `updated_at + RequestExpiration`. Changing the store's `RequestExpiration` moves that time even for requests already pending.
+
+- For a requested cancel of a limit-type order or a requested update, the effective time is fixed at the request. While the delay is not zero, the owner can close an order with a pending cancel and anyone but an ORDER_KEEPER can apply a requested update from the effective time plus the current `OracleMaxAge`. Changing `OracleMaxAge` moves those earliest times. Setting the delay to `0` removes both waits. An update can still only be applied from its effective time.
+
 ### Request Change Delay
 
 - While `RequestChangeDelay` is not zero, a liquidation or auto-deleveraging that empties a position invalidates the pending orders on it at once, without waiting for the delay. An owner who gets their own position liquidated cancels its orders this way, at the cost of the liquidation.
