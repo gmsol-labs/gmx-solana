@@ -154,10 +154,10 @@
 //! - [`prepare_trade_event_buffer`](gmsol_store::prepare_trade_event_buffer): Prepare trade event buffer.
 //! - [`create_order_v2`]: Create an order by the owner.
 //! - [`update_order_v2`]: Update an order by the owner.
-//! - [`request_cancel_order`]: Request a delayed cancel of a limit-type order by the owner.
-//! - [`request_update_order`]: Request a delayed update of a limit-type order by the owner.
-//! - [`apply_order_update`]: Apply a requested order update.
-//! - [`close_order_update`]: Close an obsolete order update and return its balance to the owner.
+//! - [`request_cancel_order`]: Request cancellation of a pending limit-type order by the owner.
+//! - [`request_update_order`]: Request an update of a pending limit-type order by the owner.
+//! - [`apply_order_update`]: Apply an update the owner requested, once it has taken effect.
+//! - [`close_order_update`]: Close an order update the order no longer waits for, returning its rent and deposit to the owner.
 //! - [`execute_increase_or_swap_order_v2`]: Execute an order by keepers.
 //! - [`execute_decrease_order_v2`]: Execute a decrease order by keepers.
 //! - [`close_order_v2`]: Close an order, either by the owner or by keepers.
@@ -2319,19 +2319,16 @@ pub mod gmsol_store {
 
     /// Cancel an order that its position no longer accepts.
     ///
-    /// The position does not exist, or, while the store's
-    /// [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay) was
-    /// not zero, a full close of it invalidated the order: its current id is at
-    /// or below the position's `invalidated_decrease_order_id` for a decrease,
-    /// or `invalidated_increase_order_id` for an increase. An applied update
-    /// replaces the order's id. A full close does not record invalidation if
-    /// the closing order's `should_keep_position_account` flag is set. Under
-    /// the delay, a liquidation or auto-deleveraging that empties the position
-    /// releases the position cut rent and blocks all increases. Restoring the
-    /// rent with [`prepare_position`](crate::gmsol_store::prepare_position)
-    /// sets `invalidated_increase_order_id` to the greater of its saved value
-    /// and the market's last allocated order id. An increase whose current id
-    /// is at or below that id remains invalid.
+    /// The position must be missing or have invalidated the order. Invalidation
+    /// compares the order's current id to the position's recorded id. A decrease
+    /// is invalid at or below `invalidated_decrease_order_id`, and an increase
+    /// is invalid at or below `invalidated_increase_order_id` or while the
+    /// position cut rent is released. See
+    /// [`prepare_position`](crate::gmsol_store::prepare_position) for rent restoration.
+    ///
+    /// While [`RequestChangeDelay`](crate::states::AmountKey::RequestChangeDelay)
+    /// is not zero, a full close records invalidation unless the closing order
+    /// sets `should_keep_position_account`.
     ///
     /// # Accounts
     /// *[See the documentation for the accounts.](CancelOrderIfNoPosition)*
@@ -2435,11 +2432,13 @@ pub mod gmsol_store {
     /// has passed since then. A market order is not cancelled this way: its
     /// owner can close it once it expires.
     ///
-    /// The price boundaries use oracle timestamps after subtracting the token
-    /// feed's timestamp adjustment, which defaults to `0`.
-    ///
     /// # Accounts
     /// *[See the documentation for the accounts.](RequestCancelOrder)*
+    ///
+    /// # Note
+    /// To determine whether a price is from before the effective time, Store
+    /// subtracts the token feed's timestamp adjustment from its oracle timestamp.
+    /// The token feed config builder defaults the adjustment to `0`.
     ///
     /// # Errors
     /// - The [`owner`](RequestCancelOrder::owner) must be a signer and the owner of the `order`.
@@ -2467,14 +2466,16 @@ pub mod gmsol_store {
     /// executes only after the update is applied with
     /// [`apply_order_update`](crate::gmsol_store::apply_order_update).
     ///
-    /// The price boundaries use oracle timestamps after subtracting the token
-    /// feed's timestamp adjustment, which defaults to `0`.
-    ///
     /// # Accounts
     /// *[See the documentation for the accounts.](RequestUpdateOrder)*
     ///
     /// # Arguments
     /// - `params`: Update Order Parameters.
+    ///
+    /// # Note
+    /// To determine whether a price is from before the effective time, Store
+    /// subtracts the token feed's timestamp adjustment from its oracle timestamp.
+    /// The token feed config builder defaults the adjustment to `0`.
     ///
     /// # Errors
     /// - The [`owner`](RequestUpdateOrder::owner) must be a signer and the owner of the `order`.
