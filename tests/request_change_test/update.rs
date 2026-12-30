@@ -4,12 +4,16 @@
 use gmsol_programs::{anchor_lang::error::ErrorCode, gmsol_store::types::UpdateOrderParams};
 use gmsol_sdk::{client::ops::ExchangeOps, constants::MARKET_USD_UNIT};
 use gmsol_store::CoreError;
-use gmsol_utils::{action::ActionState, config::ActionDisabledFlag};
+use gmsol_utils::{
+    action::{ActionState, PendingChange},
+    config::ActionDisabledFlag,
+};
 
 use super::{
-    assert_core_error, assert_execution_error, request_change_deployment, setup::Deployment,
-    transaction_fee, wait_for_clock, COLLATERAL_AMOUNT, COLLATERAL_TOKEN, EXECUTION_FEE_LAMPORTS,
-    PRICE_AFTER_CREATION_SECS, SIZE_USD, TEST_ORACLE_MAX_AGE, TEST_REQUEST_CHANGE_DELAY,
+    assert_core_error, assert_execution_error, request_change_deployment,
+    request_change_deployment_alone, setup::Deployment, transaction_fee, wait_for_clock,
+    COLLATERAL_AMOUNT, COLLATERAL_TOKEN, EXECUTION_FEE_LAMPORTS, PRICE_AFTER_CREATION_SECS,
+    SIZE_USD, TEST_ORACLE_MAX_AGE, TEST_REQUEST_CHANGE_DELAY,
 };
 
 /// How far past a change's effective time an execution meant to land after it
@@ -548,6 +552,77 @@ async fn others_apply_unpaid() -> eyre::Result<()> {
         anyone.rpc().get_balance(&owner.payer()).await?,
         owner_lamports + update_lamports
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn owner_close_reports_a_pending_update_under_a_delay() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("owner_close_reports_a_pending_update_under_a_delay");
+    let _enter = span.enter();
+
+    let (owner, order, update, requested) = requested_update(deployment).await?;
+    let err = owner
+        .close_order(&order)?
+        .build()
+        .await?
+        .send()
+        .await
+        .expect_err("the order still has a requested update");
+    assert_core_error(err, CoreError::RequestChangePending);
+
+    // A requested update stays pending even after an equivalent cancel could complete.
+    wait_for_clock(
+        &owner,
+        requested
+            .effective_at
+            .saturating_add_unsigned(TEST_ORACLE_MAX_AGE)
+            .saturating_add(LANDING_MARGIN_SECS),
+    )
+    .await?;
+    let err = owner
+        .close_order(&order)?
+        .build()
+        .await?
+        .send()
+        .await
+        .expect_err("the update is still pending");
+    assert_core_error(err, CoreError::RequestChangePending);
+
+    let after = owner.order(&order).await?;
+    assert_eq!(after.header.pending_change, u8::from(PendingChange::Update));
+    assert!(deployment.order_update(&owner, &update).await?.is_some());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cleared_delay_lets_the_owner_close_after_a_requested_update() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment_alone().await?;
+    let span = tracing::info_span!("a_cleared_delay_lets_the_owner_close_after_a_requested_update");
+    let _enter = span.enter();
+
+    let (owner, order, update, _) = requested_update(deployment).await?;
+    deployment
+        .with_request_change_delay(0, async {
+            assert_eq!(
+                owner.order(&order).await?.header.pending_change,
+                u8::from(PendingChange::Update)
+            );
+            owner.close_order(&order)?.build().await?.send().await?;
+            Ok(())
+        })
+        .await?;
+    assert!(owner
+        .order_with_config(&order, Default::default())
+        .await?
+        .into_value()
+        .is_none());
+    deployment
+        .close_order_update(&owner, &owner.payer(), &order, &update)
+        .send()
+        .await?;
 
     Ok(())
 }
