@@ -509,7 +509,8 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
     /// All transactions are built before any RPC submission. Build errors cause
     /// no sends and never fall back to v0 or split transactions. Results retain
     /// the same per-index, unresolved-send and abort semantics as
-    /// [`Self::send_all_with_opts_detailed`]. The caller supplies the blockhash so
+    /// [`Self::send_all_with_opts_detailed`], including signatures for confirmed failures.
+    /// The caller supplies the blockhash so
     /// its lifetime can be tracked when reconciling an unresolved signature.
     pub async fn send_all_v1_with_options(
         &self,
@@ -596,7 +597,7 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
                         .into_iter()
                         .map(|with_slot| with_slot.into_value())
                         .collect(),
-                    err,
+                    err.into_legacy_send_error(),
                 )),
             },
             Err(err) => Err((vec![], err)),
@@ -613,8 +614,9 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
     /// |---|---|---|
     /// | `Ok(signature)` | sent and confirmed | no, it landed |
     /// | [`crate::Error::SendAborted`] | never sent: an earlier batch failed and `continue_on_error` is `false` | yes |
+    /// | [`crate::Error::TransactionFailed`] | landed and failed, with its signature | after addressing the on-chain error |
     /// | [`crate::Error::SendUnresolved`] | may have been sent, outcome unknown (e.g. send timed out, blockhash expired) | only after looking up `signature` |
-    /// | any other `Err` | rejected by the RPC node (e.g. preflight), or failed on-chain | yes |
+    /// | any other `Err` | rejected before confirmation (e.g. preflight) | after addressing the rejection |
     ///
     /// Transactions in one parallel batch are sent together, so when `continue_on_error` is
     /// `false` the failing batch still reports every real outcome; only later batches are
@@ -700,6 +702,7 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
     /// Legacy behavior is preserved: successful signatures are collected in send order, and when
     /// multiple transactions fail the returned error is the **last** real send failure (not
     /// [`crate::Error::SendAborted`] placeholders for unsent txs).
+    /// Confirmed on-chain failures return [`crate::Error::Client`].
     ///
     /// `before_sign` runs once per built transaction, before it is signed.
     #[deprecated(
@@ -712,7 +715,8 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
         before_sign: impl FnMut(&VersionedMessage) -> crate::Result<()>,
     ) -> SendAllSignaturesResult {
         match self.send_all_with_opts_detailed(opts, before_sign).await {
-            Ok(results) => compress_send_results(results),
+            Ok(results) => compress_send_results(results)
+                .map_err(|(signatures, err)| (signatures, err.into_legacy_send_error())),
             Err(err) => Err((vec![], err)),
         }
     }
@@ -837,6 +841,7 @@ async fn send_transaction_batches_detailed<T: SerializableTransaction>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use solana_sdk::{instruction::InstructionError, transaction::TransactionError};
 
     fn ok_sig(slot: u64) -> Result<WithSlot<Signature>, crate::Error> {
         Ok(WithSlot::new(slot, Signature::new_unique()))
@@ -874,7 +879,13 @@ mod tests {
             let signature = *transaction.get_signature();
             match self.0[&signature] {
                 Outcome::Landed => Ok(WithSlot::new(1, signature)),
-                Outcome::Failed => Err(crate::Error::custom("failed")),
+                Outcome::Failed => Err(crate::Error::TransactionFailed {
+                    signature,
+                    source: TransactionError::InstructionError(
+                        0,
+                        InstructionError::InvalidAccountData,
+                    ),
+                }),
                 Outcome::Unresolved => Err(crate::Error::SendUnresolved {
                     signature,
                     source: Box::new(
@@ -996,6 +1007,31 @@ mod tests {
         let (sigs, err) = compress_send_results(results).unwrap_err();
         assert_eq!(sigs.len(), 1);
         assert_eq!(err.unresolved_signature(), Some(&signature));
+    }
+
+    #[tokio::test]
+    async fn failed_transaction_signature_survives_a_successful_setup() {
+        let (client, txns) = scripted_bundle(&[&[Outcome::Landed], &[Outcome::Failed]]);
+        let setup = txns[0][0].signatures[0];
+        let failed = txns[1][0].signatures[0];
+        let results = send_all_txns_detailed(
+            &client,
+            txns,
+            RpcSendTransactionConfig::default(),
+            false,
+            false,
+            None,
+        )
+        .await;
+        let (signatures, error) = compress_send_results(results).unwrap_err();
+        assert_eq!(*signatures[0].value(), setup);
+        assert!(matches!(
+            error,
+            crate::Error::TransactionFailed {
+                signature,
+                source: TransactionError::InstructionError(0, InstructionError::InvalidAccountData)
+            } if signature == failed
+        ));
     }
 
     #[test]
@@ -1390,6 +1426,15 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(tags(&results), expected_tags);
+            if matches!(outcome, Outcome::Failed) {
+                assert!(matches!(
+                    &results[0],
+                    Err(crate::Error::TransactionFailed {
+                        signature,
+                        source: TransactionError::AccountNotFound,
+                    }) if signature == &first
+                ));
+            }
             assert_eq!(
                 submitted.lock().unwrap().len(),
                 if continue_on_error { 3 } else { 2 }

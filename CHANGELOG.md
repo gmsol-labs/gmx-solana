@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- sdk(solana-utils): Added `Error::TransactionFailed { signature, source }` for transactions that landed and failed. Exhaustive matches on `Error` need an arm for this variant.
+
 - sdk(solana-utils): Added `BundleBuilder::from_shared_rpc_client_with_options`, which builds a bundle on an `RpcClient` the caller already has.
 - programs(store): Added the `RequestChangeDelay` store amount, `0` by default and at most one hour. While it is not zero, the owner cancels or updates a pending limit-type order only through a request that takes effect after the delay, cannot close any other pending request before it expires, and cannot close an empty position account; a full close keeps the position account, and `set_builder_fee` accepts a checkpoint only in the slot the order was created or last updated in. Setting it back to `0` turns these rules off. The README's Known Issues lists the accepted limits.
 - programs(store): Added `request_cancel_order`, `request_update_order`, `apply_order_update` and `close_order_update`, and the `OrderUpdate` account. They emit `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed`.
@@ -22,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - sdk(decode): Added the `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed` CPI events and the `OrderUpdate` account.
 
 ### Changed
+
+- sdk(solana-utils): Detailed V0 and V1 sends return `TransactionFailed` for confirmed failures. Legacy send methods still return their client error.
 
 - programs(store): `cancel_order_if_no_position` checks that the store is not outdated by a cluster restart.
 - sdk(sdk): V1 bundles from `Client::bundle_with_options`, including the price update bundles of a V1 build, use the client of `Client::rpc` instead of each creating one. Other bundles are unchanged, and `Client::try_clone` still gets its own client.
