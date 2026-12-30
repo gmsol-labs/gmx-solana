@@ -25,7 +25,9 @@ enum Command {
     },
     /// Inspect an account.
     Account { address: Pubkey },
-    /// Check reserved bytes before upgrading the Store program.
+    /// Check the request-change reserves before the first Store upgrade that reads them.
+    ///
+    /// Uses finalized RPC reads and reports coverage as JSON.
     UpgradeReservedBytes,
     /// Inspect events that related to the given account.
     Events {

@@ -1,6 +1,11 @@
-use std::{collections::BTreeMap, io, mem::size_of, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io,
+    mem::size_of,
+    time::Duration,
+};
 
-use eyre::{ensure, eyre, WrapErr};
+use eyre::{ensure, eyre};
 use gmsol_sdk::{
     core::action::ActionState,
     decode::{value::ZeroCopyVisitor, Visitor},
@@ -31,6 +36,17 @@ use serde::Serialize;
 use crate::config::Config;
 
 const MAX_ATTEMPTS: usize = 3;
+const SLOT_RETRY_DELAY: Duration = Duration::from_millis(200);
+const ACTION_HEADER_FIELDS: [&str; 3] = [
+    "header.action_state",
+    "header.pending_change",
+    "header.pending_effective_at",
+];
+const GLV_SHIFT_HEADER_FIELDS: [&str; 3] = [
+    "shift.header.action_state",
+    "shift.header.pending_change",
+    "shift.header.pending_effective_at",
+];
 
 #[derive(Default, Serialize)]
 struct Coverage {
@@ -45,6 +61,15 @@ struct Coverage {
     failed_to_decode: usize,
     accounts_with_exceptions: usize,
     findings: Vec<Finding>,
+    #[serde(skip)]
+    addresses: Vec<Pubkey>,
+}
+
+#[derive(Serialize)]
+struct DuplicateAccount {
+    slot: u64,
+    address: String,
+    kinds: Vec<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -68,20 +93,20 @@ impl Coverage {
 
     fn check(&mut self, address: Pubkey, fields: Fields) {
         self.checked += 1;
-        if let Some(state) = fields.action_state {
+        if let Some((field, state)) = fields.action_state {
             match state {
                 Ok(ActionState::Pending) => self.pending_actions += 1,
                 Ok(_) => self.terminal_actions += 1,
                 Err(raw) => self.findings.push(Finding {
                     address: address.to_string(),
-                    field: Some("header.action_state"),
+                    field: Some(field),
                     value: Some(raw.to_string()),
                     reason: "unknown action state".into(),
                 }),
             }
         }
 
-        let mut exception = matches!(fields.action_state, Some(Err(_)));
+        let mut exception = matches!(fields.action_state, Some((_, Err(_))));
         for (name, value) in fields.require_zero {
             if value != 0 {
                 exception = true;
@@ -99,19 +124,19 @@ impl Coverage {
 
 #[derive(Default)]
 struct Fields {
-    action_state: Option<Result<ActionState, u8>>,
+    action_state: Option<(&'static str, Result<ActionState, u8>)>,
     require_zero: Vec<(&'static str, i128)>,
 }
 
-fn action_fields(header: &ActionHeader) -> Fields {
+fn action_fields(header: &ActionHeader, names: [&'static str; 3]) -> Fields {
     Fields {
-        action_state: Some(header.action_state().map_err(|_| header.action_state)),
+        action_state: Some((
+            names[0],
+            header.action_state().map_err(|_| header.action_state),
+        )),
         require_zero: vec![
-            ("header.pending_change", header.pending_change.into()),
-            (
-                "header.pending_effective_at",
-                i128::from(header.pending_effective_at),
-            ),
+            (names[1], header.pending_change.into()),
+            (names[2], header.pending_effective_at.into()),
         ],
     }
 }
@@ -138,6 +163,7 @@ struct Report {
     coverage_complete: bool,
     passed: bool,
     coverage: BTreeMap<&'static str, Coverage>,
+    duplicate_accounts: Vec<DuplicateAccount>,
     coverage_scope: &'static str,
 }
 
@@ -179,14 +205,15 @@ async fn scan(rpc: &RpcClient, program: Pubkey, store: Pubkey) -> Report {
         if !mixed_slots || attempt_slots.len() == MAX_ATTEMPTS {
             break coverage;
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(SLOT_RETRY_DELAY).await;
     };
 
     let first = coverage["Store"].slot;
     let snapshot_slot = first.filter(|&slot| coverage.values().all(|row| row.slot == Some(slot)));
+    let duplicate_accounts = duplicate_accounts(&coverage);
     let coverage_complete = snapshot_slot.is_some()
         && genesis_hash.is_some()
-        && coverage["Store"].decoded == 1
+        && duplicate_accounts.is_empty()
         && coverage
             .values()
             .all(|row| row.query_error.is_none() && row.failed_to_decode == 0);
@@ -207,8 +234,34 @@ async fn scan(rpc: &RpcClient, program: Pubkey, store: Pubkey) -> Report {
         coverage_complete,
         passed,
         coverage,
+        duplicate_accounts,
         coverage_scope: "Known account discriminators and extant TradeData buffers only. External archives and historical events are outside coverage.",
     }
+}
+
+fn duplicate_accounts(coverage: &BTreeMap<&'static str, Coverage>) -> Vec<DuplicateAccount> {
+    let mut first_kind = HashMap::new();
+    let mut duplicates = BTreeMap::new();
+    for (&kind, row) in coverage {
+        let Some(slot) = row.slot else { continue };
+        for &address in &row.addresses {
+            let key = (slot, address);
+            if let Some(previous_kind) = first_kind.insert(key, kind) {
+                duplicates
+                    .entry(key)
+                    .or_insert_with(|| vec![previous_kind])
+                    .push(kind);
+            }
+        }
+    }
+    duplicates
+        .into_iter()
+        .map(|((slot, address), kinds)| DuplicateAccount {
+            slot,
+            address: address.to_string(),
+            kinds,
+        })
+        .collect()
 }
 
 async fn read_snapshot(
@@ -235,7 +288,13 @@ async fn read_snapshot(
         read_actions(rpc, program, store, |a: &Shift| &a.header),
         read_actions(rpc, program, store, |a: &GlvDeposit| &a.header),
         read_actions(rpc, program, store, |a: &GlvWithdrawal| &a.header),
-        read_actions(rpc, program, store, |a: &GlvShift| &a.shift.header),
+        read_program_accounts(
+            rpc,
+            program,
+            store,
+            |a: &GlvShift| &a.shift.header.store,
+            |a| action_fields(&a.shift.header, GLV_SHIFT_HEADER_FIELDS)
+        ),
         read_program_accounts(
             rpc,
             program,
@@ -322,6 +381,7 @@ async fn read_store(rpc: &RpcClient, program: &Pubkey, address: Pubkey) -> Cover
             coverage.slot = Some(response.context.slot);
             coverage.returned = Some(usize::from(response.value.is_some()));
             let decoded = response.value.map(|value| decode::<Store>(value, program));
+            coverage.addresses.extend(decoded.as_ref().map(|_| address));
             match decoded {
                 Some(Ok(store)) => {
                     coverage.decoded = 1;
@@ -356,7 +416,7 @@ async fn read_actions<T: ZeroCopy>(
         program,
         store,
         |action| &header(action).store,
-        |action| action_fields(header(action)),
+        |action| action_fields(header(action), ACTION_HEADER_FIELDS),
     )
     .await
 }
@@ -397,6 +457,7 @@ async fn read_program_accounts<T: ZeroCopy>(
                     coverage.decode_failed(pubkey, "invalid RPC account address");
                     continue;
                 };
+                coverage.addresses.push(address);
                 match decode::<T>(account, program) {
                     Ok(value) => {
                         coverage.decoded += 1;
@@ -430,7 +491,9 @@ fn decode<T: ZeroCopy>(account: UiAccount, program: &Pubkey) -> eyre::Result<T> 
         "expected {expected} bytes, got {}",
         account.data.len()
     );
-    ZeroCopyVisitor::<T>::default()
-        .visit_bytes(&account.data)
-        .wrap_err("invalid account layout")
+    ensure!(
+        account.data.starts_with(T::DISCRIMINATOR),
+        "account discriminator mismatch"
+    );
+    Ok(ZeroCopyVisitor::<T>::default().visit_bytes(&account.data)?)
 }

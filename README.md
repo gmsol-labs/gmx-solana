@@ -227,7 +227,7 @@ Use the following command to verify the CLI is installed properly:
 gmsol -V
 ```
 
-### Before upgrading the Store program
+### Before the first Store upgrade that interprets the request-change reserves
 
 Run the reserved-byte check against the intended deployment while the old
 program is still active. For a local validator, for example:
@@ -242,14 +242,17 @@ wallet. The JSON report records the cluster genesis hash, program and Store
 addresses, response slots, and counts for each scanned account type. It checks
 the Store delay, open and surviving terminal action headers, positions, and
 both position snapshots in each extant on-chain trade buffer. Discovery uses
-known account discriminators. External archives, historical events, and accounts
-with an unrecognizable discriminator are outside this coverage.
+known account discriminators. Repeated addresses at the same slot are reported
+as incomplete coverage. External archives, historical events, and accounts with
+an unrecognizable discriminator are outside this coverage.
 
-Keep the report with the rollout record. Proceed only after a zero exit status
-for the intended deployment. A nonzero exit indicates an exception or incomplete
-coverage, including failure to obtain one shared finalized slot. Hold the upgrade,
-reconcile the reported accounts or RPC failures, and rerun the full check. Rerun
-if relevant accounts change between the scan and the upgrade.
+For each Store in scope, record the active deployment and the slot of the last
+relevant write. Wait for that slot to finalize and require a zero exit status
+with `snapshot_slot` at or beyond it. Keep the report with the rollout record
+and prevent further relevant writes until activation. If a write occurs, wait
+for its slot to finalize and repeat the check. Hold the upgrade on an exception
+or incomplete coverage, reconcile the cause, and rerun. Retain any required
+archive review separately.
 
 ### Troubleshooting
 
