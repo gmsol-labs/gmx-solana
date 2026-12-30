@@ -1,12 +1,17 @@
 //! An owner's update of a pending limit-type order takes effect at a time
 //! fixed when it is requested, and an order keeper, or anyone later, applies it.
 
-use gmsol_programs::{anchor_lang::error::ErrorCode, gmsol_store::types::UpdateOrderParams};
+use gmsol_programs::{
+    anchor_lang::{error::ErrorCode, event::EVENT_IX_TAG_LE, Discriminator},
+    gmsol_store::{events::OrderUpdateRequested, types::UpdateOrderParams},
+};
 use gmsol_sdk::{
+    builders::order::MIN_EXECUTION_LAMPORTS_FOR_ORDER,
     client::ops::ExchangeOps,
     constants::MARKET_USD_UNIT,
     decode::{
         decoder::{
+            solana_decoder::solana_transaction_status::UiInstruction,
             solana_decoder::solana_transaction_status::UiTransactionEncoding, TransactionDecoder,
         },
         gmsol::programs::GMSOLCPIEvent,
@@ -16,7 +21,7 @@ use gmsol_sdk::{
 use gmsol_store::CoreError;
 use gmsol_utils::{action::ActionState, config::ActionDisabledFlag};
 use solana_client::rpc_config::RpcTransactionConfig;
-use solana_sdk::commitment_config::CommitmentConfig;
+use solana_sdk::{bs58, commitment_config::CommitmentConfig, system_instruction};
 
 use super::{
     assert_core_error, assert_execution_error, request_change_deployment, setup::Deployment,
@@ -28,6 +33,8 @@ use super::{
 /// How far past a change's effective time an execution meant to land after it
 /// is sent.
 const LANDING_MARGIN_SECS: i64 = 1;
+/// Separate creation and the update request so their slots cannot coincide.
+const REQUEST_AFTER_CREATION_SECS: i64 = 1;
 /// How long past an update's effective time the keeper applies it, so that the
 /// bounds the update sets are later than the effective time.
 const APPLY_MARGIN_SECS: i64 = 1;
@@ -52,7 +59,8 @@ async fn requesting_an_update_keeps_the_order_as_it_was() -> eyre::Result<()> {
     let _enter = span.enter();
 
     let (owner, market_token) = deployment.funded_owner().await?;
-    let deposit = 450_000;
+    // Use a non-default fee so a hard-coded cap cannot satisfy the assertions.
+    let nondefault_deposit = 450_000;
     let (builder, order) = owner
         .limit_increase(
             &deployment.store,
@@ -63,7 +71,7 @@ async fn requesting_an_update_keeps_the_order_as_it_was() -> eyre::Result<()> {
             true,
             COLLATERAL_AMOUNT,
         )
-        .execution_fee(deposit)
+        .execution_fee(nondefault_deposit)
         .prepare_final_output_token_escrow(true)
         .build_with_address()
         .await?;
@@ -72,7 +80,11 @@ async fn requesting_an_update_keeps_the_order_as_it_was() -> eyre::Result<()> {
     let order_lamports = owner.rpc().get_balance(&order).await?;
     let new_trigger_price = deployment.collateral_unit_price(UPDATED_LIMIT_TRIGGER_PRICE_USD);
 
-    wait_for_clock(&owner, before.header.updated_at + 1).await?;
+    wait_for_clock(
+        &owner,
+        before.header.updated_at + REQUEST_AFTER_CREATION_SECS,
+    )
+    .await?;
     let signature = deployment
         .request_update_order(
             &owner,
@@ -84,6 +96,7 @@ async fn requesting_an_update_keeps_the_order_as_it_was() -> eyre::Result<()> {
         .send()
         .await?;
 
+    // Keep the raw trace to compare the deposit transfer with the Store event.
     let transaction = owner
         .rpc()
         .get_transaction_with_config(
@@ -128,6 +141,56 @@ async fn requesting_an_update_keeps_the_order_as_it_was() -> eyre::Result<()> {
     let update_address =
         deployment.order_update_address(&order, &before.header.market, before.header.id);
     assert_eq!(requested.order_update, update_address);
+
+    let deposit_transfer =
+        system_instruction::transfer(&owner.payer(), &update_address, nondefault_deposit);
+    let signed_transaction = transaction
+        .transaction
+        .transaction
+        .decode()
+        .expect("the request transaction must decode");
+    // This request does not use address lookup tables.
+    let keys = signed_transaction.message.static_account_keys();
+    let mut trace = Option::<&Vec<_>>::from(status.inner_instructions.as_ref())
+        .expect("the request must have inner instructions")
+        .iter()
+        .flat_map(|group| &group.instructions)
+        .filter_map(|instruction| match instruction {
+            UiInstruction::Compiled(instruction) => Some(instruction),
+            UiInstruction::Parsed(_) => None,
+        });
+    let deposit_data = bs58::encode(&deposit_transfer.data).into_string();
+    let mut event_discriminator = EVENT_IX_TAG_LE.to_vec();
+    event_discriminator.extend_from_slice(OrderUpdateRequested::DISCRIMINATOR);
+    let deposit_index = trace
+        .clone()
+        .position(|instruction| {
+            keys[usize::from(instruction.program_id_index)] == deposit_transfer.program_id
+                && instruction.data == deposit_data
+                && instruction
+                    .accounts
+                    .iter()
+                    .map(|index| keys[usize::from(*index)])
+                    .eq(deposit_transfer
+                        .accounts
+                        .iter()
+                        .map(|account| account.pubkey))
+        })
+        .expect("the owner must deposit the execution cap in the update account");
+    let event_index = trace
+        .position(|instruction| {
+            keys[usize::from(instruction.program_id_index)] == *owner.store_program_id()
+                && bs58::decode(&instruction.data)
+                    .into_vec()
+                    .expect("the inner instruction must be base58")
+                    .starts_with(&event_discriminator)
+        })
+        .expect("the request must emit a Store event");
+    assert!(
+        deposit_index < event_index,
+        "the deposit must precede the event"
+    );
+
     let update = deployment
         .order_update(&owner, &update_address)
         .await?
@@ -144,18 +207,18 @@ async fn requesting_an_update_keeps_the_order_as_it_was() -> eyre::Result<()> {
         requested.max_execution_lamports,
         update.max_execution_lamports
     );
-    assert_eq!(requested.max_execution_lamports, deposit);
+    assert_eq!(requested.max_execution_lamports, nondefault_deposit);
     assert_eq!(
         requested.max_execution_lamports,
         before.header.max_execution_lamports
     );
     let rpc = owner.rpc();
-    let update_data_len = rpc.get_account(&update_address).await?.data.len();
+    let update_account = rpc.get_account(&update_address).await?;
     let update_rent = rpc
-        .get_minimum_balance_for_rent_exemption(update_data_len)
+        .get_minimum_balance_for_rent_exemption(update_account.data.len())
         .await?;
     assert_eq!(
-        rpc.get_balance(&update_address).await?,
+        update_account.lamports,
         update_rent + requested.max_execution_lamports
     );
     assert_eq!(rpc.get_balance(&order).await?, order_lamports);
@@ -163,6 +226,7 @@ async fn requesting_an_update_keeps_the_order_as_it_was() -> eyre::Result<()> {
     let after = owner.order(&order).await?;
     assert_eq!(after.header.id, before.header.id);
     assert_eq!(after.header.updated_at, before.header.updated_at);
+    assert_eq!(after.header.updated_at_slot, before.header.updated_at_slot);
     assert_eq!(after.params.trigger_price, before.params.trigger_price);
     assert_eq!(after.header.pending_effective_at, requested.effective_at);
 
@@ -537,10 +601,7 @@ async fn requested_update(
 /// Apply a new update as a fresh order keeper claiming `claim`, and check that
 /// the keeper is paid the claim capped at the deposit and the owner gets the
 /// rest of the update account.
-async fn check_keeper_apply_payment(
-    deployment: &Deployment,
-    claim: impl FnOnce(u64) -> u64,
-) -> eyre::Result<()> {
+async fn check_keeper_apply_payment(deployment: &Deployment, claim: u64) -> eyre::Result<()> {
     let keeper = deployment.funded_order_keeper().await?;
     let (owner, order, update, requested) = requested_update(deployment).await?;
     let deposit = deployment
@@ -552,9 +613,8 @@ async fn check_keeper_apply_payment(
         deposit,
         owner.order(&order).await?.header.max_execution_lamports
     );
-    assert!(deposit > 0);
+    assert_eq!(deposit, MIN_EXECUTION_LAMPORTS_FOR_ORDER);
     assert_eq!(requested.max_execution_lamports, deposit);
-    let claim = claim(deposit);
     let rpc = keeper.rpc();
     let update_lamports = rpc.get_balance(&update).await?;
     let owner_lamports = rpc.get_balance(&owner.payer()).await?;
@@ -586,11 +646,7 @@ async fn keeper_is_paid_its_claim_out_of_the_deposit() -> eyre::Result<()> {
     let span = tracing::info_span!("keeper_is_paid_its_claim_out_of_the_deposit");
     let _enter = span.enter();
 
-    check_keeper_apply_payment(deployment, |deposit| {
-        assert!(EXECUTION_FEE_LAMPORTS < deposit);
-        EXECUTION_FEE_LAMPORTS
-    })
-    .await
+    check_keeper_apply_payment(deployment, MIN_EXECUTION_LAMPORTS_FOR_ORDER - 1).await
 }
 
 #[tokio::test]
@@ -599,19 +655,19 @@ async fn keeper_claim_above_the_deposit_is_capped() -> eyre::Result<()> {
     let span = tracing::info_span!("keeper_claim_above_the_deposit_is_capped");
     let _enter = span.enter();
 
-    check_keeper_apply_payment(deployment, |_| u64::MAX).await
+    check_keeper_apply_payment(deployment, MIN_EXECUTION_LAMPORTS_FOR_ORDER + 1).await
 }
 
 #[tokio::test]
 async fn zero_keeper_claim_leaves_the_full_deposit_for_the_owner() -> eyre::Result<()> {
     let (deployment, _guard) = request_change_deployment().await?;
-    check_keeper_apply_payment(deployment, |_| 0).await
+    check_keeper_apply_payment(deployment, 0).await
 }
 
 #[tokio::test]
 async fn keeper_claim_at_the_cap_is_paid_in_full() -> eyre::Result<()> {
     let (deployment, _guard) = request_change_deployment().await?;
-    check_keeper_apply_payment(deployment, |deposit| deposit).await
+    check_keeper_apply_payment(deployment, MIN_EXECUTION_LAMPORTS_FOR_ORDER).await
 }
 
 #[tokio::test]

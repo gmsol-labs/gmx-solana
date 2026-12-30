@@ -145,6 +145,7 @@ pub mod programs {
         #[test]
         fn order_update_request_decodes_full_width_slot_and_deposit() {
             const ABOVE_JS_SAFE_INTEGER: u64 = (1 << 53) + 1;
+            const REQUEST_DISCRIMINATOR: [u8; 8] = [96, 63, 191, 224, 183, 231, 172, 241];
 
             for (slot, deposit) in [
                 (ABOVE_JS_SAFE_INTEGER, u64::MAX),
@@ -159,15 +160,27 @@ pub mod programs {
                     owner: Default::default(),
                     order_update: Default::default(),
                     next_id: 2,
-                    params: UpdateOrderParams::default(),
+                    params: UpdateOrderParams {
+                        trigger_price: Some(50),
+                        ..Default::default()
+                    },
                     requested_at: 10,
                     effective_at: 20,
                     requested_at_slot: slot,
                     max_execution_lamports: deposit,
                 };
 
+                let event_data = event.data();
+                let suffix_start = event_data.len() - 16;
+                assert_eq!(event_data[..8], REQUEST_DISCRIMINATOR);
+                assert_eq!(
+                    event_data[suffix_start..suffix_start + 8],
+                    slot.to_le_bytes()
+                );
+                assert_eq!(event_data[suffix_start + 8..], deposit.to_le_bytes());
+
                 let mut instruction_data = EVENT_IX_TAG_LE.to_vec();
-                instruction_data.extend_from_slice(&event.data());
+                instruction_data.extend_from_slice(&event_data);
                 let decoder = OwnedDataDecoder::new(&ID, &instruction_data);
                 let GMSOLCPIEvent::OrderUpdateRequested(decoded) =
                     GMSOLCPIEvent::decode(decoder).expect("decode the typed request event")
