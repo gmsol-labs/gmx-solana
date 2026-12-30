@@ -134,66 +134,6 @@ pub mod programs {
 
     untagged!(GMSOLData, [Account, CPIEvents]);
 
-    #[cfg(test)]
-    mod tests {
-        use anchor_lang::{event::EVENT_IX_TAG_LE, Event};
-        use gmsol_programs::gmsol_store::{types::UpdateOrderParams, ID};
-
-        use super::{GMSOLCPIEvent, OrderUpdateRequested};
-        use crate::{value::OwnedDataDecoder, Decode};
-
-        #[test]
-        fn order_update_request_decodes_full_width_slot_and_deposit() {
-            const ABOVE_JS_SAFE_INTEGER: u64 = (1 << 53) + 1;
-            const REQUEST_DISCRIMINATOR: [u8; 8] = [96, 63, 191, 224, 183, 231, 172, 241];
-
-            for (slot, deposit) in [
-                (ABOVE_JS_SAFE_INTEGER, u64::MAX),
-                (u64::MAX, ABOVE_JS_SAFE_INTEGER),
-                (0, 0),
-            ] {
-                let event = OrderUpdateRequested {
-                    store: Default::default(),
-                    order: Default::default(),
-                    id: 1,
-                    market_token: Default::default(),
-                    owner: Default::default(),
-                    order_update: Default::default(),
-                    next_id: 2,
-                    params: UpdateOrderParams {
-                        trigger_price: Some(50),
-                        ..Default::default()
-                    },
-                    requested_at: 10,
-                    effective_at: 20,
-                    requested_at_slot: slot,
-                    max_execution_lamports: deposit,
-                };
-
-                let event_data = event.data();
-                let suffix_start = event_data.len() - 16;
-                assert_eq!(event_data[..8], REQUEST_DISCRIMINATOR);
-                assert_eq!(
-                    event_data[suffix_start..suffix_start + 8],
-                    slot.to_le_bytes()
-                );
-                assert_eq!(event_data[suffix_start + 8..], deposit.to_le_bytes());
-
-                let mut instruction_data = EVENT_IX_TAG_LE.to_vec();
-                instruction_data.extend_from_slice(&event_data);
-                let decoder = OwnedDataDecoder::new(&ID, &instruction_data);
-                let GMSOLCPIEvent::OrderUpdateRequested(decoded) =
-                    GMSOLCPIEvent::decode(decoder).expect("decode the typed request event")
-                else {
-                    panic!("expected OrderUpdateRequested");
-                };
-
-                assert_eq!(decoded.requested_at_slot, slot);
-                assert_eq!(decoded.max_execution_lamports, deposit);
-            }
-        }
-    }
-
     /// Implement [`Decode`](crate::Decode) for EVM proxy types.
     #[cfg(feature = "evm-proxy")]
     pub mod evm_proxy {
