@@ -2454,29 +2454,37 @@ pub mod gmsol_store {
     /// executes only after the update is applied with
     /// [`apply_order_update`](crate::gmsol_store::apply_order_update).
     ///
-    /// # Note
-    /// Amending an order invalidated by a full close or position cut waits for
-    /// this delay and application, so an invalidated stop-loss provides no
-    /// protection while the update waits. Execution checks that the new id
-    /// exceeds the position's invalidated id for the order kind. If a position
-    /// cut released the rent, restore it before requesting an update to an
-    /// increase order. An update requested before restoration can still be
-    /// applied, but its id remains invalid. The owner funds a separate update
-    /// deposit, from which an ORDER_KEEPER is paid for applying it.
-    ///
-    /// Alternatively, the owner can cancel the invalidated order with
-    /// [`cancel_order_if_no_position`](crate::gmsol_store::cancel_order_if_no_position)
-    /// and create a new one with [`create_order_v2`](crate::gmsol_store::create_order_v2).
-    /// A new order gets a fresh id without waiting for an update delay or
-    /// funding an update deposit, subject to the usual execution checks.
-    /// Creating a new increase order requires restoring any released
-    /// position cut rent first.
-    ///
     /// # Accounts
     /// *[See the documentation for the accounts.](RequestUpdateOrder)*
     ///
     /// # Arguments
     /// - `params`: Update Order Parameters.
+    ///
+    /// # Note
+    /// An update to an order invalidated by a full close or position cut takes
+    /// effect after the request change delay and must be applied. The old
+    /// stop-loss provides no protection while the update is pending. An
+    /// ORDER_KEEPER can cancel the invalidated order in that time with
+    /// [`cancel_order_if_no_position`](crate::gmsol_store::cancel_order_if_no_position)
+    /// or by executing it with `throw_on_execution_error` set to false. Anyone
+    /// can then close the left-over update with
+    /// [`close_order_update`](crate::gmsol_store::close_order_update).
+    ///
+    /// The updated order can execute only if the id allocated when it was
+    /// requested exceeds the position's invalidated id for the order kind.
+    /// If the position cut rent was released, restore it with
+    /// [`prepare_position`](crate::gmsol_store::prepare_position) before
+    /// requesting an increase-order update, because the restoration invalidates
+    /// ids allocated before it. An ORDER_KEEPER who applies the update is paid
+    /// from its separate deposit.
+    ///
+    /// The owner can also cancel the invalidated order with
+    /// [`cancel_order_if_no_position`](crate::gmsol_store::cancel_order_if_no_position)
+    /// and place a fresh order with [`create_order_v2`](crate::gmsol_store::create_order_v2).
+    /// The new order gets a fresh id and uses its own execution deposit.
+    /// It has no request change delay or update deposit. Normal trigger and
+    /// price checks still apply. Restore any released position cut rent before
+    /// creating a new increase order.
     ///
     /// # Errors
     /// - The [`owner`](RequestUpdateOrder::owner) must be a signer and the owner of the `order`.
