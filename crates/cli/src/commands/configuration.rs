@@ -15,8 +15,6 @@ pub struct Configuration {
 #[derive(Debug, clap::Subcommand)]
 enum Command {
     /// Insert an amount to the config.
-    ///
-    /// Request expiration must cover a nonzero request change delay (both in seconds).
     InsertAmount {
         amount: u64,
         #[arg(long)]

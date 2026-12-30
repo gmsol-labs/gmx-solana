@@ -121,8 +121,8 @@ pub enum AmountKey {
     ClaimableTimeWindow,
     /// Recent time window (seconds).
     RecentTimeWindow,
-    /// Request expiration (seconds). At least `RequestChangeDelay` while the
-    /// delay is nonzero.
+    /// Request expiration (seconds).
+    /// When setting `RequestExpiration`, use at least the current `RequestChangeDelay`.
     RequestExpiration,
     /// Oracle max age (seconds).
     OracleMaxAge,
@@ -137,8 +137,7 @@ pub enum AmountKey {
     /// Maximum prices staleness allowed when the market is closed (in seconds).
     MarketClosedPricesMaxStaleness,
     /// Delay before an owner's cancel or update of a pending limit-type order
-    /// takes effect (seconds, at most one hour). A nonzero delay must not
-    /// exceed `RequestExpiration`. Executions priced from the
+    /// takes effect (seconds, at most one hour). Executions priced from the
     /// effective time on see the change. An ORDER_KEEPER applies a requested
     /// update from the effective time. The owner completes a requested cancel,
     /// and anyone applies an update, once `OracleMaxAge` has passed since
@@ -149,6 +148,7 @@ pub enum AmountKey {
     /// liquidation or auto-deleveraging also pays the position cut rent out
     /// and invalidates its increase orders until the cut rent is restored. `0`
     /// turns these rules off, also for changes already requested.
+    /// When setting `RequestChangeDelay`, use at most the current `RequestExpiration`.
     RequestChangeDelay,
 }
 

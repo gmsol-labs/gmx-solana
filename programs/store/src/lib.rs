@@ -592,11 +592,9 @@ pub mod gmsol_store {
     /// - `amount`: The amount value to store for this configuration key.
     ///
     /// # Note
-    /// Before enabling or raising the delay, make sure `RequestExpiration` is
-    /// at least the proposed delay. Before shortening expiration, lower
-    /// `RequestChangeDelay` to at most the new expiration if needed.
-    /// Before upgrading, correct any existing store whose expiration is shorter
-    /// than its nonzero delay.
+    /// Before enabling or raising `RequestChangeDelay`, make sure
+    /// `RequestExpiration` is at least the proposed delay. Before shortening
+    /// expiration, lower `RequestChangeDelay` to at most the new expiration if needed.
     ///
     /// # Errors
     /// - The [`authority`](InsertConfig::authority) must be a signer and have the CONFIG_KEEPER role
@@ -606,7 +604,6 @@ pub mod gmsol_store {
     ///   [`MAX_REQUEST_CHANGE_DELAY`](crate::constants::MAX_REQUEST_CHANGE_DELAY).
     /// - A write to `RequestExpiration` or `RequestChangeDelay` must leave the
     ///   expiration at least as long as the delay while the delay is nonzero.
-    ///   Violations return `InvalidArgument`.
     /// - The store must be initialized and owned by this program.
     #[access_control(internal::Authenticate::only_config_keeper(&ctx))]
     pub fn insert_amount(ctx: Context<InsertConfig>, key: String, amount: u64) -> Result<()> {
