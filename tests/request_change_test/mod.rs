@@ -11,6 +11,7 @@ mod builder_fee;
 mod cancel;
 mod direct_paths;
 mod expiry;
+mod missing_position_cancel;
 mod position;
 mod update;
 
@@ -595,26 +596,30 @@ impl Deployment {
         Fut: Future<Output = eyre::Result<T>>,
     {
         let _lock = self.lock_stop_loss_decrease_flags().await;
+        self.with_order_flag_disabled(DomainDisabledFlag::StopLossDecrease, action, fut)
+            .await
+    }
+
+    /// The caller holds the order kind's flag lock or the exclusive deployment guard.
+    async fn with_order_flag_disabled<Fut, T>(
+        &self,
+        domain: DomainDisabledFlag,
+        action: ActionDisabledFlag,
+        fut: Fut,
+    ) -> eyre::Result<T>
+    where
+        Fut: Future<Output = eyre::Result<T>>,
+    {
         let keeper = self.user_client(Self::DEFAULT_KEEPER)?;
         keeper
-            .toggle_feature(
-                &self.store,
-                DomainDisabledFlag::StopLossDecrease,
-                action,
-                false,
-            )
+            .toggle_feature(&self.store, domain, action, false)
             .send_without_preflight()
             .await?;
 
         let result = AssertUnwindSafe(fut).catch_unwind().await;
 
         let restored = keeper
-            .toggle_feature(
-                &self.store,
-                DomainDisabledFlag::StopLossDecrease,
-                action,
-                true,
-            )
+            .toggle_feature(&self.store, domain, action, true)
             .send_without_preflight()
             .await;
 

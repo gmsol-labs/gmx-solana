@@ -2326,6 +2326,17 @@ pub mod gmsol_store {
     /// # Accounts
     /// *[See the documentation for the accounts.](CancelOrderIfNoPosition)*
     ///
+    /// # Note
+    /// When the position is missing, this instruction checks the order kind's
+    /// `Cancel` flag for the owner, even if the owner also has the ORDER_KEEPER
+    /// role. An ORDER_KEEPER other than the owner may still cancel the order
+    /// while the flag is disabled. A present position that invalidated the order
+    /// lets either authority cancel it while the flag is disabled.
+    ///
+    /// A requested cancel provides no exemption from the flag in this
+    /// instruction. Use [`close_order_v2`](crate::gmsol_store::close_order_v2)
+    /// to complete it.
+    ///
     /// # Errors
     /// - The [`authority`](CancelOrderIfNoPosition::authority) must be a signed ORDER_KEEPER
     ///   in the store, or the owner of the `order`.
@@ -2336,6 +2347,8 @@ pub mod gmsol_store {
     /// - The [`position`](CancelOrderIfNoPosition::position) must be recorded in the order.
     ///   It must be owned by the system program (i.e., considered to be missing), or be a
     ///   position account that invalidated the `order`.
+    /// - If the position is missing and the owner is the authority, the order kind's
+    ///   `Cancel` flag must be enabled.
     pub fn cancel_order_if_no_position(ctx: Context<CancelOrderIfNoPosition>) -> Result<()> {
         CancelOrderIfNoPosition::invoke(ctx)
     }

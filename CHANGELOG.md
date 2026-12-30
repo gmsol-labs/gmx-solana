@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking Changes
 
 - programs(treasury): While Store's `RequestChangeDelay` is not zero, `cancel_swap` cannot cancel a pending swap before it expires and fails with `RequestNotExpired`.
+- programs(store): An ORDER_KEEPER can no longer use `cancel_order_if_no_position` on its own order while the position is missing and the order kind's `Cancel` flag is disabled.
 
 ### Added
 
@@ -18,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - programs(store): Added `request_cancel_order`, `request_update_order`, `apply_order_update` and `close_order_update`, and the `OrderUpdate` account. They emit `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed`.
 - programs(store): Added `ActionHeader::pending_change` and `ActionHeader::pending_effective_at`, and `PositionState::invalidated_increase_order_id`, `PositionState::invalidated_decrease_order_id` and `PositionState::flags`, taken from reserved space, so account layouts and sizes are unchanged.
 - programs(store): `cancel_order_if_no_position` also cancels an order its position invalidated, and the order's owner may send it.
+- programs(store): An order's owner may use `cancel_order_if_no_position` when the position is missing only if the order kind's `Cancel` flag is enabled.
 - programs(utils): Added `action::PendingChange`, `order::OrderUpdateFlag` and `order::PositionFlag`.
 - sdk(decode): Added the `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed` CPI events and the `OrderUpdate` account.
 

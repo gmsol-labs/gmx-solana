@@ -1217,8 +1217,10 @@ impl CancelOrderIfNoPosition<'_> {
         use internal::Authentication;
 
         let accounts = &ctx.accounts;
-        accounts.store.load()?.validate_not_restarted()?;
-        if accounts.order.load()?.header.owner != accounts.authority.key() {
+        let store = accounts.store.load()?;
+        let store = store.validate_not_restarted()?;
+        let is_owner = accounts.order.load()?.header.owner == accounts.authority.key();
+        if !is_owner {
             accounts.only_role(RoleKey::ORDER_KEEPER)?;
         }
 
@@ -1244,6 +1246,20 @@ impl CancelOrderIfNoPosition<'_> {
                 position.invalidates(kind, order_id),
                 CoreError::OrderNotInvalidatedByPosition
             );
+        } else if is_owner {
+            let order = accounts.order.load()?;
+            // Keep the pending-state error for orders that cannot be cancelled again.
+            if order.header.action_state()?.is_pending() {
+                store.validate_feature_enabled(
+                    order
+                        .params()
+                        .kind()?
+                        .try_into()
+                        .map_err(CoreError::from)
+                        .map_err(|err| error!(err))?,
+                    ActionDisabledFlag::Cancel,
+                )?;
+            }
         }
 
         // Order must be in the pending state which is checked before the transition.

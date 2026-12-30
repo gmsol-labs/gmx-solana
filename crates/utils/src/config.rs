@@ -96,6 +96,13 @@ pub enum ActionDisabledFlag {
     /// Execute.
     Execute = 3,
     /// Cancel.
+    ///
+    /// When disabled for an order kind, the owner cannot close a pending
+    /// order of that kind, request its cancel, or cancel it through a missing
+    /// position. The owner can still complete a requested cancel with
+    /// `close_order_v2` and cancel an order that a present position
+    /// invalidated. An ORDER_KEEPER other than the owner can still cancel an
+    /// order whose position is missing.
     Cancel = 4,
 }
 
