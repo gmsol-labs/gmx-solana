@@ -143,10 +143,6 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 [treasury-program-link]: https://explorer.solana.com/address/GTuvYD5SxkTq4FLG6JV1FQ5dkczr1AfgDcBHaFsBdtBg/anchor-program
 [gmx-solana-programs-link]: https://github.com/gmsol-labs/gmx-solana-programs
 
-## Enabling Request Change Delay
-
-Before setting `RequestChangeDelay` above zero, including after it has been turned off, verify every known program that owns limit-type orders through a program-derived address (PDA). Each program must demonstrate that it can sign `request_cancel_order` for its PDA with `invoke_signed` and sign `close_order_v2` once the cancel can be completed. If it cannot, stop new placement and close its open limit-type orders while the delay is zero. Require the same demonstration before a program starts or resumes placing these orders while the delay is enabled.
-
 ## Known Issues
 
 ### Keepers
@@ -163,7 +159,7 @@ Before setting `RequestChangeDelay` above zero, including after it has been turn
 
 ### Request Change Delay
 
-- While `RequestChangeDelay` is not zero, a program that owns a pending limit-type order through a PDA needs that PDA's signature to request its cancellation. Without that route, collateral can remain in escrow until the order executes, a keeper can cancel it, or the owner closes it after the delay returns to zero. The Treasury only places market swaps, and its `cancel_swap` waits for `RequestExpiration` while the delay is not zero.
+- For a program that owns a limit-type order through a PDA, the owner PDA must sign the cancel request. Collateral can remain in escrow if the program cannot request cancellation. The Treasury only places market swaps, and its `cancel_swap` uses `RequestExpiration` while the delay is not zero. Before enabling or re-enabling the delay, and before a program starts or resumes placing these orders while it is not zero, verify cancellation in a Store where the delay is not zero. Confirm the program signs the request for its PDA, closes the same order once eligible, and returns any escrowed collateral. If a program cannot do this, stop placing those orders and close its open orders while the delay is zero.
 
 - While `RequestChangeDelay` is not zero, a liquidation or auto-deleveraging that empties a position invalidates the pending orders on it at once, without waiting for the delay. An owner who gets their own position liquidated cancels its orders this way, at the cost of the liquidation.
 
