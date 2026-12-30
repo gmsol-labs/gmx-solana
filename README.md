@@ -159,6 +159,8 @@ For a working implementation, check out the [gmx-solana-programs][gmx-solana-pro
 
 ### Request Change Delay
 
+- For a program that owns a limit-type order through a PDA, the owner PDA must sign the cancel request. Collateral can remain in escrow if the program cannot request cancellation. The Treasury only places market swaps, and its `cancel_swap` uses `RequestExpiration` while the delay is not zero. Before enabling or re-enabling the delay, and before a program starts or resumes placing these orders while it is not zero, verify cancellation in a Store where the delay is not zero. Confirm the program signs the request for its PDA, closes the same order once eligible, and returns any escrowed collateral. If a program cannot do this, stop placing those orders and close its open orders while the delay is zero.
+
 - While `RequestChangeDelay` is not zero, a liquidation or auto-deleveraging that empties a position invalidates the pending orders on it at once, without waiting for the delay. An owner who gets their own position liquidated cancels its orders this way, at the cost of the liquidation.
 
 - An ORDER_KEEPER completes a requested cancel by executing the order, which cannot happen before the order's `valid_from_ts`. If `valid_from_ts` is later than the cancel's effective time, the cancel waits for it, unless the owner closes the order once `OracleMaxAge` has passed since the effective time.
