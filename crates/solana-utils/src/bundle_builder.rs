@@ -699,10 +699,9 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
     /// Compatibility wrapper around [`Self::send_all_with_opts_detailed`]. Prefer the detailed
     /// API when you need per-transaction outcomes (stable bundle indices).
     ///
-    /// Legacy behavior is preserved: successful signatures are collected in send order, and when
-    /// multiple transactions fail the returned error is the **last** real send failure (not
-    /// [`crate::Error::SendAborted`] placeholders for unsent txs).
-    /// Confirmed on-chain failures return [`crate::Error::Client`].
+    /// Collects signatures and selects the error as described by [`compress_send_results`].
+    /// If the selected error is [`crate::Error::TransactionFailed`], this wrapper returns
+    /// [`crate::Error::Client`] with the underlying transaction error.
     ///
     /// `before_sign` runs once per built transaction, before it is signed.
     #[deprecated(
@@ -727,16 +726,17 @@ impl<C: Deref<Target = impl Signer> + Clone> Bundle<'_, C> {
 pub type SendAllSignaturesResult =
     Result<Vec<WithSlot<Signature>>, (Vec<WithSlot<Signature>>, crate::Error)>;
 
-/// Compress detailed per-tx results into the legacy success-signature list.
+/// Collect successful signatures in send order and select one error from detailed results.
 ///
-/// Matches pre-detailed `send_all_with_opts` semantics: each real failure overwrites
-/// the pending error (last failure wins and gets returned). [`crate::Error::SendAborted`] entries are
-/// ignored when selecting the returned error so early-abort padding does not replace
-/// the real failure.
+/// Selects the last failure, ignoring [`crate::Error::SendAborted`] entries for unsent transactions.
 ///
 /// Exception: a [`crate::Error::SendUnresolved`] is only replaced by a later unresolved one, so
 /// its signature stays visible for reconciliation. Callers that need every unresolved signature
 /// should inspect the detailed results with [`crate::Error::unresolved_signature`] instead.
+///
+/// A selected [`crate::Error::TransactionFailed`] retains its signature. The legacy
+/// [`Bundle::send_all`] and [`Bundle::send_all_with_opts`] wrappers convert it to
+/// [`crate::Error::Client`].
 pub fn compress_send_results(
     results: Vec<Result<WithSlot<Signature>, crate::Error>>,
 ) -> SendAllSignaturesResult {
@@ -1083,6 +1083,53 @@ mod tests {
         let (sigs, err) = compress_send_results(results).unwrap_err();
         assert!(sigs.is_empty());
         assert_eq!(err.to_string(), "custom: first");
+    }
+
+    #[tokio::test]
+    #[allow(deprecated)]
+    async fn legacy_bundle_sends_preserve_the_client_transaction_error() {
+        use std::sync::Arc;
+
+        use solana_sdk::{
+            instruction::InstructionError, signature::Keypair, system_instruction, system_program,
+            transaction::TransactionError,
+        };
+
+        use crate::transaction_builder::Config;
+
+        let payer = Arc::new(Keypair::new());
+        let cfg = Config::new(
+            Cluster::Devnet,
+            payer.clone(),
+            CommitmentConfig::confirmed(),
+        );
+        let bundle = || {
+            let transfer = system_instruction::transfer(&payer.pubkey(), &payer.pubkey(), 1);
+            let txn =
+                TransactionBuilder::new(system_program::ID, &cfg).pre_instruction(transfer, false);
+            let mut builder =
+                BundleBuilder::from_rpc_client(RpcClient::new_mock("instruction_error".into()));
+            builder.push(txn).unwrap();
+            builder.build().unwrap()
+        };
+        let cause = TransactionError::InstructionError(0, InstructionError::UninitializedAccount);
+
+        let (signatures, error) = bundle().send_all(true).await.unwrap_err();
+        assert!(signatures.is_empty());
+        let crate::Error::Client(error) = error else {
+            panic!("send_all returned {error:?}");
+        };
+        assert_eq!(error.get_transaction_error(), Some(cause.clone()));
+
+        let (signatures, error) = bundle()
+            .send_all_with_opts(SendBundleOptions::default(), |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(signatures.is_empty());
+        let crate::Error::Client(error) = error else {
+            panic!("send_all_with_opts returned {error:?}");
+        };
+        assert_eq!(error.get_transaction_error(), Some(cause));
     }
 
     #[tokio::test]

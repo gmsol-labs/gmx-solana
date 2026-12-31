@@ -25,11 +25,11 @@ pub trait SendAndConfirm {
         config: RpcSendTransactionConfig,
     ) -> impl Future<Output = std::result::Result<WithSlot<Signature>, SolanaClientError>>;
 
-    /// Send and confirm a transaction, keeping the signature on landed or unresolved sends.
+    /// Send and confirm a transaction, keeping the signature if it failed on-chain or its outcome is unknown.
     ///
     /// Errors split by whether the transaction may have reached the cluster:
     /// - [`crate::Error::Client`]: the RPC node rejected it (e.g. preflight failure).
-    /// - [`crate::Error::TransactionFailed`]: the transaction landed and failed on-chain.
+    /// - [`crate::Error::TransactionFailed`]: the transaction failed on-chain at the client's commitment.
     /// - [`crate::Error::SendUnresolved`]: anything else (send timed out, connection dropped,
     ///   bad signature in the send response, or confirmation failed). The node may have
     ///   accepted it, so the outcome must be looked up by signature before retrying.
