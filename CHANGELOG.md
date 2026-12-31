@@ -27,7 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - sdk(sdk): V1 bundles from `Client::bundle_with_options`, including the price update bundles of a V1 build, use the client of `Client::rpc` instead of each creating one. Other bundles are unchanged, and `Client::try_clone` still gets its own client.
 - sdk(sdk): `PriceUpdateInstructions` creates its post and close bundles on first use instead of in `new`, so an oracle with nothing to post (for example Pyth with no updates) no longer builds two bundles with their own RPC clients that `merge` then discards. The built instructions, signers, lookup tables and bundle options are unchanged.
 - sdk(sdk): Building Pyth price update instructions reads the rent-exempt minimum once per encoded VAA size in each build, instead of once per VAA.
-- programs(store): `request_cancel_order` requires the order's market account and current id.
 
 ## [0.12.0] - 2026-12-24
 
