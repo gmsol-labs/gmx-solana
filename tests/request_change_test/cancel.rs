@@ -4,12 +4,15 @@
 use gmsol_programs::gmsol_store::types::UpdateOrderParams;
 use gmsol_sdk::{client::ops::ExchangeOps, constants::MARKET_USD_UNIT};
 use gmsol_store::CoreError;
-use gmsol_utils::{action::ActionState, config::ActionDisabledFlag};
+use gmsol_utils::{
+    action::{ActionState, PendingChange},
+    config::ActionDisabledFlag,
+};
 
 use super::{
-    assert_core_error, assert_execution_error, request_change_deployment, setup::Deployment,
-    wait_for_clock, COLLATERAL_AMOUNT, EXECUTION_FEE_LAMPORTS, PRICE_AFTER_CREATION_SECS, SIZE_USD,
-    TEST_REQUEST_CHANGE_DELAY,
+    assert_core_error, assert_execution_error, request_change_deployment,
+    request_change_deployment_alone, setup::Deployment, wait_for_clock, COLLATERAL_AMOUNT,
+    EXECUTION_FEE_LAMPORTS, PRICE_AFTER_CREATION_SECS, SIZE_USD, TEST_REQUEST_CHANGE_DELAY,
 };
 
 /// How far past a change's effective time an execution meant to land after it
@@ -17,6 +20,8 @@ use super::{
 const LANDING_MARGIN_SECS: i64 = 1;
 /// The trigger price an update would set, as a unit price.
 const UPDATED_TRIGGER_PRICE: u128 = 1;
+const OTHER_MARKET: [&str; 3] = ["SOL", "WSOL", "USDG"];
+const REUSED_NONCE: [u8; 32] = [2; 32];
 
 #[tokio::test]
 async fn requesting_a_cancel_changes_nothing_but_the_header() -> eyre::Result<()> {
@@ -37,7 +42,7 @@ async fn requesting_a_cancel_changes_nothing_but_the_header() -> eyre::Result<()
     let escrowed_before = deployment.get_token_account_amount(&escrow).await?;
 
     deployment
-        .request_cancel_order(&owner, &order)
+        .request_cancel_order(&owner, &order, &before.header.market, before.header.id)
         .send()
         .await?;
 
@@ -87,14 +92,15 @@ async fn a_pending_cancel_cannot_be_replaced() -> eyre::Result<()> {
     let order = deployment
         .create_limit_increase(&owner, &market_token, false)
         .await?;
+    let approved = owner.order(&order).await?.header;
     deployment
-        .request_cancel_order(&owner, &order)
+        .request_cancel_order(&owner, &order, &approved.market, approved.id)
         .send()
         .await?;
     let effective_at = owner.order(&order).await?.header.pending_effective_at;
 
     let err = deployment
-        .request_cancel_order(&owner, &order)
+        .request_cancel_order(&owner, &order, &approved.market, approved.id)
         .send()
         .await
         .expect_err("a second cancel must be refused");
@@ -136,9 +142,10 @@ async fn only_the_owner_can_request_a_cancel() -> eyre::Result<()> {
         .create_limit_increase(&owner, &market_token, true)
         .await?;
     let (other, _) = deployment.funded_owner().await?;
+    let approved = owner.order(&order).await?.header;
 
     let err = deployment
-        .request_cancel_order(&other, &order)
+        .request_cancel_order(&other, &order, &approved.market, approved.id)
         .send()
         .await
         .expect_err("only the order's owner may request a cancel");
@@ -158,11 +165,11 @@ async fn execution_priced_before_the_cancel_still_executes() -> eyre::Result<()>
     let order = deployment
         .create_limit_increase(&owner, &market_token, true)
         .await?;
-    let created_at = owner.order(&order).await?.header.updated_at;
-    wait_for_clock(&owner, created_at + PRICE_AFTER_CREATION_SECS).await?;
+    let approved = owner.order(&order).await?.header;
+    wait_for_clock(&owner, approved.updated_at + PRICE_AFTER_CREATION_SECS).await?;
 
     deployment
-        .request_cancel_order(&owner, &order)
+        .request_cancel_order(&owner, &order, &approved.market, approved.id)
         .send()
         .await?;
     let effective_at = owner.order(&order).await?.header.pending_effective_at;
@@ -203,8 +210,9 @@ async fn execution_priced_from_the_cancel_expires() -> eyre::Result<()> {
         .create_limit_increase(&owner, &market_token, true)
         .await?;
 
+    let approved = owner.order(&order).await?.header;
     deployment
-        .request_cancel_order(&owner, &order)
+        .request_cancel_order(&owner, &order, &approved.market, approved.id)
         .send()
         .await?;
     let effective_at = owner.order(&order).await?.header.pending_effective_at;
@@ -261,8 +269,9 @@ async fn market_orders_cannot_request_a_cancel() -> eyre::Result<()> {
         .await?;
     rpc.send().await?;
 
+    let approved = owner.order(&order).await?.header;
     let err = deployment
-        .request_cancel_order(&owner, &order)
+        .request_cancel_order(&owner, &order, &approved.market, approved.id)
         .send()
         .await
         .expect_err("a market order must not take a cancel request");
@@ -280,11 +289,12 @@ async fn disabled_cancel_flag_blocks_the_request() -> eyre::Result<()> {
 
     let (owner, market_token) = deployment.funded_owner().await?;
     let order = deployment.create_stop_loss(&owner, &market_token).await?;
+    let approved = owner.order(&order).await?.header;
 
     deployment
         .with_stop_loss_decrease_flag_disabled(ActionDisabledFlag::Cancel, async {
             let err = deployment
-                .request_cancel_order(&owner, &order)
+                .request_cancel_order(&owner, &order, &approved.market, approved.id)
                 .send()
                 .await
                 .expect_err("a disabled Cancel flag must block the request");
@@ -293,6 +303,157 @@ async fn disabled_cancel_flag_blocks_the_request() -> eyre::Result<()> {
         })
         .await?;
     assert_eq!(owner.order(&order).await?.header.pending_change, 0);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancel_for_a_different_market_leaves_the_order_unchanged() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("a_cancel_for_a_different_market_leaves_the_order_unchanged");
+    let _enter = span.enter();
+
+    let (owner, market_token) = deployment.funded_owner().await?;
+    let order = deployment
+        .create_limit_increase(&owner, &market_token, false)
+        .await?;
+    let approved = owner.order(&order).await?.header;
+    let [index, long, short] = OTHER_MARKET;
+    let other_market_token = deployment
+        .market_token(index, long, short)
+        .expect("the second market must be initialized");
+    let other_market = owner.find_market_address(&deployment.store, other_market_token);
+    assert_ne!(other_market, approved.market);
+    let before = owner.rpc().get_account(&order).await?;
+
+    let err = deployment
+        .request_cancel_order(&owner, &order, &other_market, approved.id)
+        .send()
+        .await
+        .expect_err("the market must match the order");
+    assert_core_error(err, CoreError::MarketMismatched);
+    assert_eq!(owner.rpc().get_account(&order).await?, before);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancel_for_the_previous_id_cannot_cancel_an_updated_order() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment().await?;
+    let span = tracing::info_span!("a_cancel_for_the_previous_id_cannot_cancel_an_updated_order");
+    let _enter = span.enter();
+
+    let (owner, market_token) = deployment.funded_owner().await?;
+    let keeper = deployment.funded_order_keeper().await?;
+    let order = deployment
+        .create_limit_increase(&owner, &market_token, false)
+        .await?;
+    let approved = owner.order(&order).await?.header;
+    let cancel = deployment.request_cancel_order(&owner, &order, &approved.market, approved.id);
+
+    deployment
+        .request_update_order(
+            &owner,
+            &market_token,
+            &order,
+            UpdateOrderParams {
+                trigger_price: Some(UPDATED_TRIGGER_PRICE),
+                ..Default::default()
+            },
+        )
+        .await?
+        .send()
+        .await?;
+    let effective_at = owner.order(&order).await?.header.pending_effective_at;
+    wait_for_clock(&keeper, effective_at + LANDING_MARGIN_SECS).await?;
+    deployment
+        .apply_order_update(&keeper, &order, EXECUTION_FEE_LAMPORTS)
+        .await?
+        .send()
+        .await?;
+
+    let updated = owner.order(&order).await?;
+    assert_ne!(updated.header.id, approved.id);
+    assert_eq!(updated.header.market, approved.market);
+    assert_eq!(updated.params.trigger_price, UPDATED_TRIGGER_PRICE);
+    assert!(updated.header.action_state()?.is_pending());
+    assert_eq!(updated.header.pending_change, PendingChange::None as u8);
+    let before = owner.rpc().get_account(&order).await?;
+
+    let err = cancel
+        .send()
+        .await
+        .expect_err("the previous id must fail after the update was applied");
+    assert_core_error(err, CoreError::OrderIdMismatched);
+    assert_eq!(owner.rpc().get_account(&order).await?, before);
+
+    let larger_id = updated
+        .header
+        .id
+        .checked_add(1u64 << 32)
+        .expect("the fixture id must leave room for another high word");
+    let err = deployment
+        .request_cancel_order(&owner, &order, &updated.header.market, larger_id)
+        .send()
+        .await
+        .expect_err("a larger id with the same low 32 bits must fail");
+    assert_core_error(err, CoreError::OrderIdMismatched);
+    assert_eq!(owner.rpc().get_account(&order).await?, before);
+
+    deployment
+        .request_cancel_order(&owner, &order, &updated.header.market, updated.header.id)
+        .send()
+        .await?;
+    assert_eq!(
+        owner.order(&order).await?.header.pending_change,
+        PendingChange::Cancel as u8
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancel_for_a_closed_order_cannot_cancel_its_replacement() -> eyre::Result<()> {
+    let (deployment, _guard) = request_change_deployment_alone().await?;
+    let span = tracing::info_span!("a_cancel_for_a_closed_order_cannot_cancel_its_replacement");
+    let _enter = span.enter();
+
+    let (owner, market_token) = deployment.funded_owner().await?;
+    let order = deployment
+        .create_limit_increase_at(&owner, &market_token, false, Some(REUSED_NONCE))
+        .await?;
+    let approved = owner.order(&order).await?.header;
+    let cancel = deployment.request_cancel_order(&owner, &order, &approved.market, approved.id);
+
+    deployment
+        .with_request_change_delay(0, async {
+            owner.close_order(&order)?.build().await?.send().await?;
+            Ok(())
+        })
+        .await?;
+    assert!(owner
+        .order_with_config(&order, Default::default())
+        .await?
+        .into_value()
+        .is_none());
+
+    let replacement = deployment
+        .create_limit_increase_at(&owner, &market_token, false, Some(REUSED_NONCE))
+        .await?;
+    assert_eq!(replacement, order);
+    let replacement = owner.order(&order).await?.header;
+    assert_ne!(replacement.id, approved.id);
+    assert_eq!(replacement.market, approved.market);
+    assert!(replacement.action_state()?.is_pending());
+    assert_eq!(replacement.pending_change, PendingChange::None as u8);
+    let before = owner.rpc().get_account(&order).await?;
+
+    let err = cancel
+        .send()
+        .await
+        .expect_err("the id of the closed order must fail for its replacement");
+    assert_core_error(err, CoreError::OrderIdMismatched);
+    assert_eq!(owner.rpc().get_account(&order).await?, before);
 
     Ok(())
 }

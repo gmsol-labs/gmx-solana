@@ -44,22 +44,28 @@ pub struct RequestCancelOrder<'info> {
     pub owner: Signer<'info>,
     /// Store.
     pub store: AccountLoader<'info, Store>,
+    /// The market of the order the owner signed the cancel for.
+    #[account(has_one = store)]
+    pub market: AccountLoader<'info, Market>,
     /// The limit-type order to cancel.
     #[account(
         mut,
         constraint = order.load()?.header.store == store.key() @ CoreError::StoreMismatched,
+        constraint = order.load()?.header.market == market.key() @ CoreError::MarketMismatched,
         constraint = order.load()?.header.owner == owner.key() @ CoreError::OwnerMismatched,
     )]
     pub order: AccountLoader<'info, Order>,
 }
 
 impl RequestCancelOrder<'_> {
-    pub(crate) fn invoke(ctx: Context<Self>) -> Result<()> {
+    pub(crate) fn invoke(ctx: Context<Self>, order_id: u64) -> Result<()> {
         let accounts = &ctx.accounts;
         let clock = Clock::get()?;
         let delay = {
+            let order = accounts.order.load()?;
+            require_eq!(order.header.id(), order_id, CoreError::OrderIdMismatched);
             let store = accounts.store.load()?;
-            validate_order_change(&store, &*accounts.order.load()?, ActionDisabledFlag::Cancel)?;
+            validate_order_change(&store, &order, ActionDisabledFlag::Cancel)?;
             store.request_change_delay()
         };
         let effective_at = accounts.order.load_mut()?.header.request_change(

@@ -54,8 +54,9 @@ async fn owner_completes_a_requested_cancel_after_the_completion_delay() -> eyre
     let order = deployment
         .create_limit_increase(&owner, &market_token, false)
         .await?;
+    let approved = owner.order(&order).await?.header;
     deployment
-        .request_cancel_order(&owner, &order)
+        .request_cancel_order(&owner, &order, &approved.market, approved.id)
         .send()
         .await?;
     let effective_at = owner.order(&order).await?.header.pending_effective_at;
@@ -115,8 +116,9 @@ async fn a_cleared_delay_lets_the_owner_close_after_a_requested_cancel() -> eyre
     let order = deployment
         .create_limit_increase(&owner, &market_token, false)
         .await?;
+    let approved = owner.order(&order).await?.header;
     deployment
-        .request_cancel_order(&owner, &order)
+        .request_cancel_order(&owner, &order, &approved.market, approved.id)
         .send()
         .await?;
 
@@ -188,10 +190,11 @@ async fn owner_completes_a_requested_cancel_with_the_cancel_flag_disabled() -> e
 
     let (owner, market_token) = deployment.funded_owner().await?;
     let order = deployment.create_stop_loss(&owner, &market_token).await?;
+    let approved = owner.order(&order).await?.header;
     {
         let _flags = deployment.lock_stop_loss_decrease_flags().await;
         deployment
-            .request_cancel_order(&owner, &order)
+            .request_cancel_order(&owner, &order, &approved.market, approved.id)
             .send()
             .await?;
     }
@@ -280,11 +283,12 @@ async fn requests_are_refused_without_a_delay() -> eyre::Result<()> {
     let order = deployment
         .create_limit_increase(&owner, &market_token, false)
         .await?;
+    let approved = owner.order(&order).await?.header;
 
     deployment
         .with_request_change_delay(0, async {
             let err = deployment
-                .request_cancel_order(&owner, &order)
+                .request_cancel_order(&owner, &order, &approved.market, approved.id)
                 .send()
                 .await
                 .expect_err("without a delay the owner cancels directly");

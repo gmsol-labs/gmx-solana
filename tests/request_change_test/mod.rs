@@ -399,18 +399,21 @@ impl Deployment {
         Ok(())
     }
 
-    /// Build `request_cancel_order` for `order`, signed by `owner`.
+    /// Build `request_cancel_order` with the market and id captured for approval.
     pub(crate) fn request_cancel_order<'a>(
         &self,
         owner: &'a Client<SignerRef>,
         order: &Pubkey,
+        market: &Pubkey,
+        order_id: u64,
     ) -> TransactionBuilder<'a, SignerRef> {
         owner
             .store_transaction()
-            .anchor_args(args::RequestCancelOrder {})
+            .anchor_args(args::RequestCancelOrder { order_id })
             .anchor_accounts(accounts::RequestCancelOrder {
                 owner: owner.payer(),
                 store: self.store,
+                market: *market,
                 order: *order,
                 event_authority: owner.store_event_authority(),
                 program: *owner.store_program_id(),
