@@ -377,8 +377,8 @@ pub trait ExchangeOps<C> {
     /// completion delay. The Store caps a keeper's lamport claim at the deposit
     /// and returns the remaining balance to the original owner.
     ///
-    /// Reads the update and its order. Returns [`crate::Error::NotFound`] if the update
-    /// is absent or the order no longer waits for it.
+    /// Reads the update and its order at or after the update's slot. Returns
+    /// [`crate::Error::NotFound`] if the update is absent or the order no longer waits for it.
     fn apply_order_update(
         &self,
         order_update: &Pubkey,
@@ -694,14 +694,12 @@ impl<C: Deref<Target = impl Signer> + Clone> ExchangeOps<C> for Client<C> {
         order_update: &Pubkey,
         execution_fee: u64,
     ) -> crate::Result<TransactionBuilder<'_, C>> {
-        let update = self
-            .order_update(order_update)
+        let (update, order) = self
+            .order_update_and_waiting_order(order_update)
             .await?
             .ok_or(crate::Error::NotFound)?;
-        let order = self
-            .order_waiting_for_update(&update)
-            .await?
-            .ok_or(crate::Error::NotFound)?;
+        let order = order.ok_or(crate::Error::NotFound)?;
+        // Cross-check the decoded RPC accounts before using them to build a transaction.
         if order.header.store != update.store || order.header.owner != update.owner {
             return Err(crate::Error::custom(
                 "order update has a different Store or owner",

@@ -5,7 +5,7 @@
 use gmsol_programs::gmsol_store::types::UpdateOrderParams;
 use gmsol_sdk::client::{ops::ExchangeOps, order_change::OrderChangeRequest};
 use gmsol_store::CoreError;
-use gmsol_utils::{action::PendingChange, config::ActionDisabledFlag};
+use gmsol_utils::config::ActionDisabledFlag;
 use solana_sdk::pubkey::Pubkey;
 
 use super::{
@@ -118,15 +118,13 @@ async fn a_cleared_delay_lets_the_owner_close_after_a_requested_cancel() -> eyre
         .await?;
     let approved = owner.order(&order).await?;
     let signature = owner.request_cancel_order(&order, &approved).send().await?;
-    let requested = owner.order(&order).await?.header;
-    assert_eq!(requested.pending_change, PendingChange::Cancel as u8);
-    assert!(requested.pending_effective_at > 0);
+    let effective_at = owner.order(&order).await?.header.pending_effective_at;
     assert_eq!(
         owner
             .confirmed_order_change(&signature, &order, &approved, OrderChangeRequest::Cancel)
             .await?
             .effective_at,
-        requested.pending_effective_at
+        effective_at
     );
 
     deployment

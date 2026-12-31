@@ -65,8 +65,6 @@ pub struct Exchange {
 
 #[derive(Debug, clap::Subcommand)]
 enum Command {
-    #[command(flatten)]
-    OrderChange(OrderChangeCommand),
     /// Fetches market accounts.
     Markets {
         #[arg(group = "market-address")]
@@ -223,6 +221,8 @@ enum Command {
         /// Whether to skip callback.
         skip_callabck: bool,
     },
+    #[command(flatten)]
+    OrderChange(OrderChangeCommand),
     /// Create a market increase order.
     MarketIncrease {
         /// The address of the market token of the position's market.

@@ -69,18 +69,29 @@ impl<C: Deref<Target = impl Signer> + Clone> Client<C> {
 
     /// Fetch an update account at its address, if it exists.
     pub async fn order_update(&self, address: &Pubkey) -> crate::Result<Option<OrderUpdate>> {
-        let account = self
-            .raw_account_with_config(
-                address,
-                RpcAccountInfoConfig {
-                    encoding: Some(UiAccountEncoding::Base64),
-                    commitment: Some(self.commitment()),
-                    ..Default::default()
-                },
+        Ok(self.order_update_with_slot(address).await?.into_value())
+    }
+
+    async fn order_update_with_slot(
+        &self,
+        address: &Pubkey,
+    ) -> crate::Result<WithSlot<Option<OrderUpdate>>> {
+        let config = RpcAccountInfoConfig {
+            encoding: Some(UiAccountEncoding::Base64),
+            commitment: Some(self.commitment()),
+            ..Default::default()
+        };
+        // Preserve the distinction between a missing account and malformed RPC data.
+        let response = self
+            .rpc()
+            .send::<Response<Option<UiAccount>>>(
+                RpcRequest::GetAccountInfo,
+                serde_json::json!([address.to_string(), config]),
             )
-            .await?
-            .into_value();
-        account
+            .await
+            .map_err(crate::Error::custom)?;
+        let account = decode_rpc_account(response.value, address)?;
+        let update = account
             .map(|account| {
                 if account.owner != *self.store_program_id() {
                     return Err(crate::Error::custom(
@@ -98,30 +109,41 @@ impl<C: Deref<Target = impl Signer> + Clone> Client<C> {
                 }
                 Ok(update)
             })
-            .transpose()
+            .transpose()?;
+        Ok(WithSlot::new(response.context.slot, update))
     }
 
-    pub(crate) async fn order_waiting_for_update(
+    /// Read one update and whether its order still needs it, at the client's commitment.
+    /// Returns `None` if the update account is absent.
+    pub async fn order_update_status(
         &self,
-        update: &OrderUpdate,
-    ) -> crate::Result<Option<Order>> {
-        let account = self
-            .raw_account_with_config(
-                &update.order,
-                RpcAccountInfoConfig {
-                    encoding: Some(UiAccountEncoding::Base64),
-                    commitment: Some(self.commitment()),
-                    ..Default::default()
-                },
-            )
+        address: &Pubkey,
+    ) -> crate::Result<Option<OrderUpdateStatus>> {
+        Ok(self
+            .order_update_and_waiting_order(address)
             .await?
-            .into_value();
-        let order = decode_order(account.as_ref(), self.store_program_id())?;
-        if order_waits_for_update(order.as_ref(), update)? {
-            Ok(order)
-        } else {
-            Ok(None)
-        }
+            .map(|(update, order)| OrderUpdateStatus {
+                update,
+                closable: order.is_none(),
+            }))
+    }
+
+    pub(crate) async fn order_update_and_waiting_order(
+        &self,
+        address: &Pubkey,
+    ) -> crate::Result<Option<(OrderUpdate, Option<Order>)>> {
+        let snapshot = self.order_update_with_slot(address).await?;
+        let slot = snapshot.slot();
+        let Some(update) = snapshot.into_value() else {
+            return Ok(None);
+        };
+        let order = self
+            .orders_for_updates(&[update.order], slot.max(update.requested_at_slot))
+            .await?
+            .pop()
+            .flatten();
+        let waiting = order_waits_for_update(order.as_ref(), &update)?;
+        Ok(Some((update, order.filter(|_| waiting))))
     }
 
     /// List updates for a store and optionally one owner, with their observed cleanup status.
@@ -159,46 +181,10 @@ impl<C: Deref<Target = impl Signer> + Clone> Client<C> {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let config = RpcAccountInfoConfig {
-            encoding: Some(UiAccountEncoding::Base64),
-            commitment,
-            min_context_slot: Some(slot),
-            ..Default::default()
-        };
         let mut orders = BTreeMap::new();
         for addresses in addresses.chunks(MAX_MULTIPLE_ACCOUNTS) {
-            let keys = addresses
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>();
-            let response = self
-                .rpc()
-                .send::<Response<Vec<Option<UiAccount>>>>(
-                    RpcRequest::GetMultipleAccounts,
-                    serde_json::json!([keys, config]),
-                )
-                .await
-                .map_err(crate::Error::custom)?;
-            if addresses.len() != response.value.len() || response.context.slot < slot {
-                return Err(crate::Error::custom(
-                    "incomplete order lookup for pending updates",
-                ));
-            }
-            for (address, account) in addresses.iter().zip(response.value) {
-                let account = account
-                    .map(|account| {
-                        account.decode().ok_or_else(|| {
-                            crate::Error::custom(format!(
-                                "could not decode referenced order {address}"
-                            ))
-                        })
-                    })
-                    .transpose()?;
-                orders.insert(
-                    *address,
-                    decode_order(account.as_ref(), self.store_program_id())?,
-                );
-            }
+            let batch = self.orders_for_updates(addresses, slot).await?;
+            orders.extend(addresses.iter().copied().zip(batch));
         }
 
         let statuses = updates
@@ -211,6 +197,58 @@ impl<C: Deref<Target = impl Signer> + Clone> Client<C> {
             .collect::<crate::Result<_>>()?;
         Ok(WithSlot::new(slot, statuses))
     }
+
+    async fn orders_for_updates(
+        &self,
+        addresses: &[Pubkey],
+        min_context_slot: u64,
+    ) -> crate::Result<Vec<Option<Order>>> {
+        let keys = addresses
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        let config = RpcAccountInfoConfig {
+            encoding: Some(UiAccountEncoding::Base64),
+            commitment: Some(self.commitment()),
+            min_context_slot: Some(min_context_slot),
+            ..Default::default()
+        };
+        // The RPC client method maps undecodable accounts to absence, which would advise cleanup.
+        let response = self
+            .rpc()
+            .send::<Response<Vec<Option<UiAccount>>>>(
+                RpcRequest::GetMultipleAccounts,
+                serde_json::json!([keys, config]),
+            )
+            .await
+            .map_err(crate::Error::custom)?;
+        if addresses.len() != response.value.len() || response.context.slot < min_context_slot {
+            return Err(crate::Error::custom(
+                "incomplete order lookup for pending updates",
+            ));
+        }
+        addresses
+            .iter()
+            .zip(response.value)
+            .map(|(address, account)| {
+                let account = decode_rpc_account(account, address)?;
+                decode_order(account.as_ref(), self.store_program_id())
+            })
+            .collect()
+    }
+}
+
+fn decode_rpc_account(
+    account: Option<UiAccount>,
+    address: &Pubkey,
+) -> crate::Result<Option<Account>> {
+    account
+        .map(|account| {
+            account
+                .decode()
+                .ok_or_else(|| crate::Error::custom(format!("could not decode account {address}")))
+        })
+        .transpose()
 }
 
 fn decode_order(account: Option<&Account>, program: &Pubkey) -> crate::Result<Option<Order>> {
@@ -234,7 +272,7 @@ fn order_waits_for_update(order: Option<&Order>, update: &OrderUpdate) -> crate:
         .is_some_and(|pending| pending.kind == PendingChange::Update))
 }
 
-// Store allocations from the released instruction set. The SDK test checks the IDL.
+// Store error codes checked against the checked-in Store IDL.
 const PERMISSION_DENIED: u32 = 6004;
 const REQUEST_CHANGE_PENDING: u32 = 6139;
 const ORDER_UPDATE_NOT_APPLIED: u32 = 6140;
@@ -375,8 +413,8 @@ impl<C: Deref<Target = impl Signer> + Clone> Client<C> {
     /// shown for approval, and the derived update address for an update request.
     ///
     /// Returns [`crate::Error::NotFound`] if the transaction has no matching committed
-    /// event, including a failed transaction. RPC and decoding errors are returned
-    /// as errors, including when transaction history is not available yet.
+    /// event, including a failed transaction or an unrecognized event payload.
+    /// RPC and transaction decoding errors, including unavailable history, are returned.
     pub async fn confirmed_order_change(
         &self,
         signature: &solana_sdk::signature::Signature,
@@ -523,6 +561,115 @@ mod tests {
         assert!(!order_waits_for_update(Some(&order), &update)?);
         order.header.pending_change = u8::MAX;
         assert!(order_waits_for_update(Some(&order), &update).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn update_status_ignores_stale_reads_and_distinguishes_a_closed_order(
+    ) -> crate::Result<()> {
+        use serde_json::json;
+        use solana_account_decoder::encode_ui_account;
+        use solana_client::nonblocking::rpc_client::RpcClient;
+
+        let mut client = Client::new(Cluster::Localnet, Arc::new(Keypair::new()))?;
+        let program = *client.store_program_id();
+        let mut update = OrderUpdate::zeroed();
+        update.order = Pubkey::new_unique();
+        update.market = Pubkey::new_unique();
+        update.order_id = 19;
+        update.requested_at_slot = 25;
+        let address =
+            client.find_order_update_address(&update.order, &update.market, update.order_id);
+        let account = |key: &Pubkey, disc: &[u8], bytes: &[u8]| {
+            encode_ui_account(
+                key,
+                &Account {
+                    owner: program,
+                    data: [disc, bytes].concat(),
+                    ..Default::default()
+                },
+                UiAccountEncoding::Base64,
+                None,
+                None,
+            )
+        };
+        let update_account = json!(account(
+            &address,
+            OrderUpdate::DISCRIMINATOR,
+            bytemuck::bytes_of(&update)
+        ));
+        let mut order = Order::zeroed();
+        order.header.market = update.market;
+        order.header.id = update.order_id;
+        let old_order = account(
+            &update.order,
+            Order::DISCRIMINATOR,
+            bytemuck::bytes_of(&order),
+        );
+        order.header.pending_change = PendingChange::Update as u8;
+        let pending_order = account(
+            &update.order,
+            Order::DISCRIMINATOR,
+            bytemuck::bytes_of(&order),
+        );
+
+        let set_rpc = |client: &mut Client<Arc<Keypair>>, update_json, order_slot, order_json| {
+            let _ = client.rpc.take();
+            let mocks = [
+                (
+                    RpcRequest::GetAccountInfo,
+                    json!({"context": {"slot": 25}, "value": update_json}),
+                ),
+                (
+                    RpcRequest::GetMultipleAccounts,
+                    json!({"context": {"slot": order_slot}, "value": [order_json]}),
+                ),
+            ]
+            .into();
+            assert!(client
+                .rpc
+                .set(Arc::new(RpcClient::new_mock_with_mocks(
+                    "succeeds".into(),
+                    mocks
+                )))
+                .is_ok());
+        };
+        let stale = json!(old_order);
+        set_rpc(&mut client, update_account.clone(), 24, stale.clone());
+        assert!(client.apply_order_update(&address, 0).await.is_err());
+        set_rpc(&mut client, update_account.clone(), 24, stale);
+        assert!(client.order_update_status(&address).await.is_err());
+        set_rpc(
+            &mut client,
+            serde_json::Value::Null,
+            24,
+            serde_json::Value::Null,
+        );
+        assert!(matches!(
+            client.apply_order_update(&address, 0).await,
+            Err(crate::Error::NotFound)
+        ));
+        let pending = json!(pending_order);
+        set_rpc(&mut client, update_account.clone(), 25, pending.clone());
+        assert!(
+            !client
+                .order_update_status(&address)
+                .await?
+                .unwrap()
+                .closable
+        );
+        let mut malformed = pending;
+        malformed["data"] = json!(["!", "base64"]);
+        set_rpc(&mut client, update_account.clone(), 26, malformed);
+        assert!(client.order_update_status(&address).await.is_err());
+        set_rpc(&mut client, update_account, 26, serde_json::Value::Null);
+        assert!(
+            client
+                .order_update_status(&address)
+                .await?
+                .unwrap()
+                .closable
+        );
         Ok(())
     }
 

@@ -565,6 +565,11 @@ async fn close_order_update_waits_for_a_pending_update() -> eyre::Result<()> {
     let anyone = deployment.funded_client().await?;
     let (owner, order, update, _) = requested_update(deployment).await?;
 
+    let updates = anyone
+        .order_updates(&deployment.store, Some(&owner.payer()))
+        .await?
+        .into_value();
+    assert!(!updates[&update].closable);
     let err = deployment
         .close_order_update(&anyone, &owner.payer(), &order, &update)
         .send()

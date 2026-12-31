@@ -124,7 +124,6 @@ impl OrderUpdateArgs {
         client: &CommandClient,
         store: &Pubkey,
         order: &Order,
-        swap_command: &str,
     ) -> eyre::Result<UpdateOrderParams> {
         let kind = order.params.kind()?;
         let token_map = if self.price.is_some()
@@ -153,7 +152,9 @@ impl OrderUpdateArgs {
                     .map(Into::into)
                 })
                 .transpose()?,
-            OrderKind::LimitSwap => eyre::bail!("Use `exchange {swap_command}` for limit swaps"),
+            OrderKind::LimitSwap => {
+                eyre::bail!("Use `exchange request-update-swap` for limit swaps")
+            }
             _ => eyre::bail!("{kind:?} is not updatable"),
         };
         let (trigger_price, acceptable_price) =
@@ -284,9 +285,7 @@ impl OrderChangeCommand {
                 let order = client.order(&update.address).await?;
                 require_order_store(store, &order)?;
                 reject_pending_change(client, &update.address, &order).await?;
-                let params = update
-                    .params(client, store, &order, "request-update-swap")
-                    .await?;
+                let params = update.params(client, store, &order).await?;
                 (&update.address, order, params, "update-order")
             }
             Self::RequestUpdateSwap { update } => {
@@ -349,13 +348,15 @@ impl OrderChangeCommand {
                     .apply_order_update(order_update, *execution_fee_lamports)
                     .await
                 {
-                    Err(gmsol_sdk::Error::NotFound)
+                    Err(gmsol_sdk::Error::NotFound) => {
                         if client
-                            .order_update(order_update)
+                            .order_update_status(order_update)
                             .await
-                            .is_ok_and(|update| update.is_some()) =>
-                    {
-                        eyre::bail!("The order no longer waits for this update. Use `exchange close-order-update {order_update}`.");
+                            .is_ok_and(|status| status.is_some_and(|status| status.closable))
+                        {
+                            eyre::bail!("The order no longer waits for this update. Use `exchange close-order-update {order_update}`.");
+                        }
+                        eyre::bail!("Check the latest order and update status before retrying.");
                     }
                     result => result?,
                 };

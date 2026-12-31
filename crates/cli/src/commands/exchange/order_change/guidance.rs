@@ -87,7 +87,7 @@ pub(super) async fn send_request(
             }
             Err(error) => {
                 eprintln!("Request transaction {signature}. Confirmed effective time unavailable: {error}.");
-                eprintln!("Check the signature's status before retrying.");
+                eprintln!("Check the current order before submitting another request.");
                 if let Ok(current) = client.order(address).await {
                     eprintln!(
                         "Current order {address}, market {}, id {}:",
@@ -162,12 +162,16 @@ pub(in super::super) async fn direct_failure(
 }
 
 fn delayed_request_guidance(address: &Pubkey, request: &str) -> String {
-    let flags = if request == "request-cancel-order" {
-        ""
-    } else {
-        " with the same update flags"
-    };
-    format!("Use the delayed request: `exchange {request} {address}`{flags}.")
+    let command = format!("Use `exchange {request} {address}`.");
+    match request {
+        "request-update-order" => format!(
+            "{command} Repeat only `--price`, `--acceptable-price`, `--min-output`, `--size`, or `--valid-from-ts`. Set position retention separately with `exchange update-order {address}` and either `--keep-position` or `--close-position` alone."
+        ),
+        "request-update-swap" => {
+            format!("{command} Repeat only `--price` or `--valid-from-ts`.")
+        }
+        _ => command,
+    }
 }
 
 #[cfg(feature = "execute")]
@@ -202,6 +206,7 @@ pub(in super::super) async fn execution_failure(
         }
     }
 }
+
 async fn print_current_pending(client: &CommandClient, address: &Pubkey) {
     if let Ok(order) = client.order(address).await {
         if let Ok(Some(pending)) = PendingOrderChange::from_order(&order) {
@@ -295,7 +300,10 @@ fn update_timing(effective_at: i64, settings: Option<ChangeSettings>) -> String 
             "A keeper can apply from {effective}. Other signers can apply from {}.",
             format_effective_time(open_at)
         ),
-        None => format!("A keeper can apply from {effective}. Eligibility time for other signers is unavailable."),
+        None if settings.is_some() => format!(
+            "The update is effective at {effective}. The Store's completion time overflows, so no signer can apply it with the current settings."
+        ),
+        None => format!("The update is effective at {effective}. Check the Store settings for apply eligibility."),
     }
 }
 
@@ -321,6 +329,64 @@ pub(super) fn format_effective_time(timestamp: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_update_guidance_only_repeats_flags_accepted_by_the_request() {
+        use clap::Parser;
+
+        let address = Pubkey::new_from_array([1; 32]);
+        let address_arg = address.to_string();
+        let direct = [
+            "gmsol",
+            "exchange",
+            "update-order",
+            &address_arg,
+            "--price",
+            "2",
+            "--keep-position",
+        ];
+        crate::Inner::try_parse_from(direct).unwrap();
+        for request in ["request-update-order", "request-update-swap"] {
+            let advice = delayed_request_guidance(&address, request);
+            assert!(advice.starts_with(&format!("Use `exchange {request} {address}`.")));
+            let repeat = advice
+                .split_once("Repeat only ")
+                .unwrap()
+                .1
+                .split('.')
+                .next()
+                .unwrap();
+            let mut args = vec!["gmsol", "exchange", request, &address_arg];
+            for flag in repeat.split('`').skip(1).step_by(2) {
+                args.extend([
+                    flag,
+                    if flag == "--valid-from-ts" {
+                        "2026-01-01T00:00:00Z"
+                    } else {
+                        "2"
+                    },
+                ]);
+            }
+            assert!(args.contains(&"--price"));
+            assert!(!args.contains(&"--keep-position") && !args.contains(&"--close-position"));
+            crate::Inner::try_parse_from(args).unwrap();
+        }
+        assert!(delayed_request_guidance(&address, "request-update-order")
+            .contains("Set position retention separately"));
+    }
+
+    #[test]
+    fn overflowing_completion_time_does_not_promise_apply_to_any_signer() {
+        let timing = update_timing(
+            115,
+            Some(ChangeSettings {
+                delay: 60,
+                max_age: u64::MAX,
+            }),
+        );
+        assert!(timing.contains(&format_effective_time(115)));
+        assert!(timing.contains("no signer can apply"));
+    }
 
     #[test]
     fn clearing_the_delay_opens_close_without_changing_the_saved_update_time() {
