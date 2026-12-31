@@ -5,6 +5,8 @@ use gmsol_programs::{anchor_lang::error::ErrorCode, gmsol_store::types::UpdateOr
 use gmsol_sdk::{client::ops::ExchangeOps, constants::MARKET_USD_UNIT};
 use gmsol_store::CoreError;
 use gmsol_utils::{action::ActionState, config::ActionDisabledFlag};
+use solana_client::rpc_config::RpcTransactionConfig;
+use solana_sdk::commitment_config::CommitmentConfig;
 
 use super::{
     assert_core_error, assert_execution_error, request_change_deployment, setup::Deployment,
@@ -45,7 +47,7 @@ async fn requesting_an_update_keeps_the_order_as_it_was() -> eyre::Result<()> {
     let before = owner.order(&order).await?;
     let new_trigger_price = deployment.collateral_unit_price(UPDATED_LIMIT_TRIGGER_PRICE_USD);
 
-    deployment
+    let signature = deployment
         .request_update_order(
             &owner,
             &market_token,
@@ -79,6 +81,25 @@ async fn requesting_an_update_keeps_the_order_as_it_was() -> eyre::Result<()> {
     assert_eq!(update.order_id, before.header.id);
     assert_eq!(update.next_id, requested.next_id);
     assert_eq!(update.effective_at, requested.effective_at);
+
+    let rpc = owner.rpc();
+    let config = RpcTransactionConfig {
+        commitment: Some(CommitmentConfig::confirmed()),
+        max_supported_transaction_version: Some(0),
+        ..Default::default()
+    };
+    let transaction = rpc.get_transaction_with_config(&signature, config).await?;
+    assert_eq!(requested.requested_at_slot, transaction.slot);
+    assert_eq!(requested.requested_at_slot, update.requested_at_slot);
+    assert_eq!(
+        requested.max_execution_lamports,
+        update.max_execution_lamports
+    );
+    let account = rpc.get_account(&update_address).await?;
+    let rent = rpc
+        .get_minimum_balance_for_rent_exemption(account.data.len())
+        .await?;
+    assert_eq!(account.lamports, rent + requested.max_execution_lamports);
 
     let after = owner.order(&order).await?;
     assert_eq!(after.header.id, before.header.id);
