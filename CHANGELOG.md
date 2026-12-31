@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - sdk(solana-utils): Added `BundleBuilder::from_shared_rpc_client_with_options`, which builds a bundle on an `RpcClient` the caller already has.
 - programs(store): Added the `RequestChangeDelay` store amount, `0` by default and at most one hour. While it is not zero, the owner cancels or updates a pending limit-type order only through a request that takes effect after the delay, cannot close any other pending request before it expires, and cannot close an empty position account; a full close keeps the position account, and `set_builder_fee` accepts a checkpoint only in the slot the order was created or last updated in. Setting it back to `0` turns these rules off. The README's Known Issues lists the accepted limits.
-- programs(store): Added `request_cancel_order`, `request_update_order`, `apply_order_update` and `close_order_update`, and the `OrderUpdate` account. `request_cancel_order` requires the order's market and current order id. These instructions emit `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed`.
+- programs(store): Added `request_cancel_order`, `request_update_order`, `apply_order_update` and `close_order_update`, and the `OrderUpdate` account. They emit `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed`.
 - programs(store): Added `ActionHeader::pending_change` and `ActionHeader::pending_effective_at`, and `PositionState::invalidated_increase_order_id`, `PositionState::invalidated_decrease_order_id` and `PositionState::flags`, taken from reserved space, so account layouts and sizes are unchanged.
 - programs(store): `cancel_order_if_no_position` also cancels an order its position invalidated, and the order's owner may send it.
 - programs(utils): Added `action::PendingChange`, `order::OrderUpdateFlag` and `order::PositionFlag`.
@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - sdk(sdk): V1 bundles from `Client::bundle_with_options`, including the price update bundles of a V1 build, use the client of `Client::rpc` instead of each creating one. Other bundles are unchanged, and `Client::try_clone` still gets its own client.
 - sdk(sdk): `PriceUpdateInstructions` creates its post and close bundles on first use instead of in `new`, so an oracle with nothing to post (for example Pyth with no updates) no longer builds two bundles with their own RPC clients that `merge` then discards. The built instructions, signers, lookup tables and bundle options are unchanged.
 - sdk(sdk): Building Pyth price update instructions reads the rent-exempt minimum once per encoded VAA size in each build, instead of once per VAA.
+- programs(store): `request_cancel_order` requires the order's market account and current id.
 
 ## [0.12.0] - 2026-12-24
 
