@@ -437,8 +437,8 @@ pub struct OrderUpdateRequested {
     pub effective_at: i64,
     /// The slot in which the update was requested.
     pub requested_at_slot: u64,
-    /// The execution lamports deposited with the request, excluding account rent.
-    /// This caps the keeper's payout when the update is applied.
+    /// The execution lamports deposited with the request, excluding account
+    /// rent. The order keeper applying the update is paid at most this amount.
     pub max_execution_lamports: u64,
 }
 

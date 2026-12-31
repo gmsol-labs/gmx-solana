@@ -32811,8 +32811,8 @@
           {
             "name": "max_execution_lamports",
             "docs": [
-              "The execution lamports deposited with the request, excluding account rent.",
-              "This caps the keeper's payout when the update is applied."
+              "The execution lamports deposited with the request, excluding account",
+              "rent. The order keeper applying the update is paid at most this amount."
             ],
             "type": "u64"
           }
