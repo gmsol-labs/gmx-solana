@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - programs(store): `cancel_order_if_no_position` also cancels an order its position invalidated, and the order's owner may send it.
 - programs(utils): Added `action::PendingChange`, `order::OrderUpdateFlag` and `order::PositionFlag`.
 - sdk(decode): Added the `OrderCancelRequested`, `OrderUpdateRequested` and `OrderUpdateClosed` CPI events and the `OrderUpdate` account.
+- sdk(sdk): Added `ExchangeOps` builders and `gmsol exchange` commands to request order cancels and updates, apply updates and close `OrderUpdate` accounts the order no longer needs. The CLI shows effective times and guides users through pending changes.
 
 ### Changed
 

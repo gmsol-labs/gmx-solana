@@ -1,6 +1,8 @@
 #[cfg(feature = "execute")]
 pub(crate) mod executor;
 
+mod order_change;
+
 use std::{
     collections::{HashMap, HashSet},
     ops::Deref,
@@ -35,6 +37,7 @@ use gmsol_sdk::{
     utils::{Amount, GmAmount, Lamport, Value},
 };
 use indexmap::IndexMap;
+use order_change::OrderChangeCommand;
 
 use crate::{
     commands::utils::{get_token_amount_with_token_map, token_amount, unit_price},
@@ -218,6 +221,8 @@ enum Command {
         /// Whether to skip callback.
         skip_callabck: bool,
     },
+    #[command(flatten)]
+    OrderChange(OrderChangeCommand),
     /// Create a market increase order.
     MarketIncrease {
         /// The address of the market token of the position's market.
@@ -758,7 +763,8 @@ impl super::Command for Exchange {
         let store = ctx.store();
         let client = ctx.client()?;
         let mut token_map = match &self.command {
-            Command::CloseOrder { .. }
+            Command::OrderChange(_)
+            | Command::CloseOrder { .. }
             | Command::CloseDeposit { .. }
             | Command::CloseWithdrawal { .. }
             | Command::CreateShift { .. }
@@ -807,6 +813,7 @@ impl super::Command for Exchange {
         let owner = &client.payer();
         let output = ctx.config().output();
         let bundle = match &self.command {
+            Command::OrderChange(command) => return command.execute(ctx).await,
             Command::Markets {
                 market_token,
                 address,
@@ -2254,7 +2261,7 @@ impl super::Command for Exchange {
                         }
                         executor.execute(builder, options).await?;
                     }
-                    GMSOLAccountData::Order(_) => {
+                    GMSOLAccountData::Order(order) => {
                         let mut builder = client.execute_order(
                             store,
                             oracle,
@@ -2266,7 +2273,10 @@ impl super::Command for Exchange {
                             builder.add_alt(alt);
                         }
                         builder.close(!*skip_close);
-                        executor.execute(builder, options).await?;
+                        if let Err(error) = executor.execute(builder, options).await {
+                            order_change::execution_failure(client, address, &order, &error).await;
+                            return Err(error.into());
+                        }
                     }
                     _ => {
                         eyre::bail!("unsupported");
@@ -2440,7 +2450,18 @@ impl super::Command for Exchange {
             }
         };
 
-        client.send_or_serialize(bundle).await?;
+        if let Err(error) = client.send_or_serialize(bundle).await {
+            let request = match &self.command {
+                Command::CloseOrder { order, .. } => Some((order, "request-cancel-order")),
+                Command::UpdateOrder { address, .. } => Some((address, "request-update-order")),
+                Command::UpdateSwap { address, .. } => Some((address, "request-update-swap")),
+                _ => None,
+            };
+            if let Some((address, request)) = request {
+                order_change::direct_failure(client, address, &error, request).await;
+            }
+            return Err(error.into());
+        }
         Ok(())
     }
 }

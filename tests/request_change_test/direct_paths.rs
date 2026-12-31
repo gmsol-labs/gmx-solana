@@ -3,7 +3,7 @@
 //! position account, and while it is zero the owner does all of these directly.
 
 use gmsol_programs::gmsol_store::types::UpdateOrderParams;
-use gmsol_sdk::client::ops::ExchangeOps;
+use gmsol_sdk::client::{ops::ExchangeOps, order_change::OrderChangeRequest};
 use gmsol_store::CoreError;
 use gmsol_utils::config::ActionDisabledFlag;
 use solana_sdk::pubkey::Pubkey;
@@ -116,11 +116,16 @@ async fn a_cleared_delay_lets_the_owner_close_after_a_requested_cancel() -> eyre
     let order = deployment
         .create_limit_increase(&owner, &market_token, false)
         .await?;
-    let approved = owner.order(&order).await?.header;
-    deployment
-        .request_cancel_order(&owner, &order, &approved.market, approved.id)
-        .send()
-        .await?;
+    let approved = owner.order(&order).await?;
+    let signature = owner.request_cancel_order(&order, &approved).send().await?;
+    let effective_at = owner.order(&order).await?.header.pending_effective_at;
+    assert_eq!(
+        owner
+            .confirmed_order_change(&signature, &order, &approved, OrderChangeRequest::Cancel)
+            .await?
+            .effective_at,
+        effective_at
+    );
 
     deployment
         .with_request_change_delay(0, async {
